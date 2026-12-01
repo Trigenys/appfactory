@@ -146,8 +146,8 @@ async function putSubscription(request: Request, env: Env): Promise<Response> {
 async function activeSubscription(env: Env, type: SubjectType, id: string, productKey: string) {
   const now = new Date().toISOString();
   return env.DB.prepare(
-    "SELECT id, plan_key, ends_at FROM subscriptions WHERE subject_type=? AND subject_id=? AND product_key=? AND status IN ('active','trialing') AND (starts_at IS NULL OR starts_at<=?) AND (ends_at IS NULL OR ends_at>?) LIMIT 1"
-  ).bind(type, id, productKey, now, now).first<{ id: string; plan_key: string; ends_at: string | null }>();
+    "SELECT id, plan_key, starts_at, ends_at, status FROM subscriptions WHERE subject_type=? AND subject_id=? AND product_key=? AND status IN ('active','trialing') AND (starts_at IS NULL OR starts_at<=?) AND (ends_at IS NULL OR ends_at>?) LIMIT 1"
+  ).bind(type, id, productKey, now, now).first<{ id: string; plan_key: string; starts_at: string | null; ends_at: string | null; status: string }>();
 }
 
 async function check(request: Request, env: Env): Promise<Response> {
@@ -204,14 +204,17 @@ async function offlineGrant(request: Request, env: Env, extended = false): Promi
     return json({ error: "VALID_SUBSCRIPTION_END_REQUIRED" }, 403);
   }
   if (extended) {
-    const active = await env.DB.prepare("SELECT id FROM subscriptions WHERE id=? AND status='active' AND ends_at=? LIMIT 1").bind(subscription.id, subscription.ends_at).first();
-    if (!active) return json({ error: "ACTIVE_PAID_SUBSCRIPTION_REQUIRED" }, 403);
+    const canonicalUtc = (value: string) => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+    if (subscription.status !== "active" || !subscription.ends_at || !canonicalUtc(subscription.ends_at) || (subscription.starts_at !== null && !canonicalUtc(subscription.starts_at))) {
+      return json({ error: "ACTIVE_DATED_SUBSCRIPTION_REQUIRED" }, 403);
+    }
   }
   let exp = iat + Math.min(Math.max(requestedTtl, 300), extended ? EXTENDED_OFFLINE_TTL : STANDARD_OFFLINE_TTL);
   if (subscriptionEnd !== null) exp = Math.min(exp, Math.floor(subscriptionEnd / 1000));
   if (exp <= iat) return json({ error: "SUBSCRIPTION_EXPIRED" }, 403);
+  const jti = crypto.randomUUID();
   const payload = JSON.stringify({
-    v: 1, jti: crypto.randomUUID(), iss: "__SERVICE_SLUG__",
+    v: 1, jti, iss: "__SERVICE_SLUG__",
     sub: `${type}:${id}`, product: productKey, plan: subscription.plan_key,
     device: deviceId, iat, exp,
     features: (rows.results || []).map((row) => ({
@@ -225,17 +228,17 @@ async function offlineGrant(request: Request, env: Env, extended = false): Promi
   if (extended) {
     // Revalidate the exact subscription at commit; do not expose a signed grant until audit is durable.
     const catalogSnapshot = JSON.stringify((rows.results || []).map(row => [row.feature_key, row.limit_value, row.metadata_json]));
-    const guard = "EXISTS (SELECT 1 FROM subscriptions WHERE id=? AND subject_type='organization' AND subject_id=? AND product_key=? AND plan_key=? AND status='active' AND ends_at=? AND (starts_at IS NULL OR starts_at<=?) AND ends_at>?) AND (SELECT count(*) FROM plan_entitlements WHERE product_key=? AND plan_key=?)=json_array_length(?) AND NOT EXISTS (SELECT 1 FROM json_each(?) AS expected WHERE NOT EXISTS (SELECT 1 FROM plan_entitlements p WHERE p.product_key=? AND p.plan_key=? AND p.feature_key=json_extract(expected.value,'$[0]') AND p.limit_value IS json_extract(expected.value,'$[1]') AND p.metadata_json IS json_extract(expected.value,'$[2]')))";
-    const scope = [subscription.id, id, productKey, subscription.plan_key, subscription.ends_at, now, now, productKey, subscription.plan_key, catalogSnapshot, catalogSnapshot, productKey, subscription.plan_key];
+    const guard = "EXISTS (SELECT 1 FROM subscriptions WHERE id=? AND subject_type='organization' AND subject_id=? AND product_key=? AND plan_key=? AND status='active' AND ends_at=? AND starts_at IS ? AND (starts_at IS NULL OR starts_at<=?) AND ends_at>?) AND (SELECT count(*) FROM plan_entitlements WHERE product_key=? AND plan_key=?)=json_array_length(?) AND NOT EXISTS (SELECT 1 FROM json_each(?) AS expected WHERE NOT EXISTS (SELECT 1 FROM plan_entitlements p WHERE p.product_key=? AND p.plan_key=? AND p.feature_key=json_extract(expected.value,'$[0]') AND p.limit_value IS json_extract(expected.value,'$[1]') AND p.metadata_json IS json_extract(expected.value,'$[2]')))";
+    const scope = [subscription.id, id, productKey, subscription.plan_key, subscription.ends_at, subscription.starts_at, now, now, productKey, subscription.plan_key, catalogSnapshot, catalogSnapshot, productKey, subscription.plan_key];
     const result = await env.DB.batch([
       env.DB.prepare("INSERT INTO device_activations (id, subscription_id, device_id, first_seen_at, last_seen_at) SELECT ?, ?, ?, ?, ? WHERE " + guard + " ON CONFLICT(subscription_id, device_id) DO UPDATE SET last_seen_at=excluded.last_seen_at").bind(crypto.randomUUID(), subscription.id, deviceId, now, now, ...scope),
       env.DB.prepare("INSERT INTO audit_events (id, event_type, subject_type, subject_id, product_key, payload_json, created_at) SELECT ?, 'offline_grant.extended_issued', ?, ?, ?, ?, ? WHERE " + guard).bind(crypto.randomUUID(), type, id, productKey, JSON.stringify({ jti, deviceId, approvalReference, requestedTtl, exp, planKey: subscription.plan_key }), now, ...scope)
     ]);
     if (result.length !== 2 || result.some(row => !row.success || row.meta?.changes !== 1)) return json({ error: "SUBSCRIPTION_CHANGED_OR_ISSUANCE_NOT_CONFIRMED" }, 409);
   } else {
-  await env.DB.prepare(
-    "INSERT INTO device_activations (id, subscription_id, device_id, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(subscription_id, device_id) DO UPDATE SET last_seen_at=excluded.last_seen_at"
-  ).bind(crypto.randomUUID(), subscription.id, deviceId, now, now).run();
+    await env.DB.prepare(
+      "INSERT INTO device_activations (id, subscription_id, device_id, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(subscription_id, device_id) DO UPDATE SET last_seen_at=excluded.last_seen_at"
+    ).bind(crypto.randomUUID(), subscription.id, deviceId, now, now).run();
   }
   return json({ grant, algorithm: "Ed25519", expiresAt: new Date(exp * 1000).toISOString() }, 201);
 }
