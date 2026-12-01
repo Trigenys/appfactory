@@ -193,6 +193,7 @@ async function offlineGrant(request: Request, env: Env, extended = false): Promi
   const rows = await env.DB.prepare(
     "SELECT feature_key, limit_value, metadata_json FROM plan_entitlements WHERE product_key=? AND plan_key=? ORDER BY feature_key"
   ).bind(productKey, subscription.plan_key).all<{ feature_key: string; limit_value: string | null; metadata_json: string | null }>();
+  if (extended && (!rows.success || !rows.results?.length)) return json({ error: "NO_ENTITLEMENTS" }, 403);
   const iat = Math.floor(Date.now() / 1000);
   const requestedTtl = typeof value.ttlSeconds === "number" ? Math.floor(value.ttlSeconds) : 86400;
   if (extended && (typeof value.ttlSeconds !== "number" || !Number.isSafeInteger(value.ttlSeconds) || value.ttlSeconds <= STANDARD_OFFLINE_TTL || value.ttlSeconds > EXTENDED_OFFLINE_TTL)) {
@@ -223,8 +224,9 @@ async function offlineGrant(request: Request, env: Env, extended = false): Promi
   const now = new Date().toISOString();
   if (extended) {
     // Revalidate the exact subscription at commit; do not expose a signed grant until audit is durable.
-    const guard = "EXISTS (SELECT 1 FROM subscriptions WHERE id=? AND subject_type='organization' AND subject_id=? AND product_key=? AND plan_key=? AND status='active' AND ends_at=? AND (starts_at IS NULL OR starts_at<=?) AND ends_at>?)";
-    const scope = [subscription.id, id, productKey, subscription.plan_key, subscription.ends_at, now, now];
+    const catalogSnapshot = JSON.stringify((rows.results || []).map(row => [row.feature_key, row.limit_value, row.metadata_json]));
+    const guard = "EXISTS (SELECT 1 FROM subscriptions WHERE id=? AND subject_type='organization' AND subject_id=? AND product_key=? AND plan_key=? AND status='active' AND ends_at=? AND (starts_at IS NULL OR starts_at<=?) AND ends_at>?) AND (SELECT count(*) FROM plan_entitlements WHERE product_key=? AND plan_key=?)=json_array_length(?) AND NOT EXISTS (SELECT 1 FROM json_each(?) AS expected WHERE NOT EXISTS (SELECT 1 FROM plan_entitlements p WHERE p.product_key=? AND p.plan_key=? AND p.feature_key=json_extract(expected.value,'$[0]') AND p.limit_value IS json_extract(expected.value,'$[1]') AND p.metadata_json IS json_extract(expected.value,'$[2]')))";
+    const scope = [subscription.id, id, productKey, subscription.plan_key, subscription.ends_at, now, now, productKey, subscription.plan_key, catalogSnapshot, catalogSnapshot, productKey, subscription.plan_key];
     const result = await env.DB.batch([
       env.DB.prepare("INSERT INTO device_activations (id, subscription_id, device_id, first_seen_at, last_seen_at) SELECT ?, ?, ?, ?, ? WHERE " + guard + " ON CONFLICT(subscription_id, device_id) DO UPDATE SET last_seen_at=excluded.last_seen_at").bind(crypto.randomUUID(), subscription.id, deviceId, now, now, ...scope),
       env.DB.prepare("INSERT INTO audit_events (id, event_type, subject_type, subject_id, product_key, payload_json, created_at) SELECT ?, 'offline_grant.extended_issued', ?, ?, ?, ?, ? WHERE " + guard).bind(crypto.randomUUID(), type, id, productKey, JSON.stringify({ jti, deviceId, approvalReference, requestedTtl, exp, planKey: subscription.plan_key }), now, ...scope)
