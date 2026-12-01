@@ -100,3 +100,66 @@ test('ZAP temporary records are not completed HTTP transactions',()=>{
  for(const h of [[row,{...row,id:'2'}],[row,{...tmp,type:'3'}],[row,{...tmp,id:'1'}],[tmp,{...row,requestHeader:'GET /unexpected HTTP/1.1\r\n'}],[tmp,{...row,responseHeader:'HTTP/1.1 500 Error\r\n'}]])assert.equal(proxyCoverage(h,base,['/']).valid,false);
  assert.equal(proxyCoverage([row,tmp],base,['/','/missing']).valid,false);
 });
+
+import {generateKeyPairSync,sign,createHash} from 'node:crypto';
+import {trustedRelease} from '../security-assurance/trusted-release.mjs';
+const bytes=x=>Buffer.from(JSON.stringify(x));
+const hash=x=>createHash('sha256').update(x).digest('hex');
+const archive='c'.repeat(64),at='2026-12-01T12:00:00.000Z',now='2026-12-01T13:00:00.000Z';
+function signedFixture(){
+ const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+ const policy={schemaVersion:1,product:'synthetic-fixture',scope:'fixture API',standard:'OWASP ASVS',version:'5.0.0',minimumLevel:2,
+   additionalRequirements:[],maxEvidenceAgeDays:7,toolVersions:{gitleaks:'8.30.1',osv:'2.7.1',semgrep:'1.187.0',trivy:'0.77.0',zap:'2.17.1'},
+   reviewerId:'synthetic-reviewer',reviewerPublicKey:publicKey.export({type:'spki',format:'pem'}),requiredProfile:'WEB_CONTAINER_FULL_V1'};
+ const sbom={bomFormat:'CycloneDX',specVersion:'1.5',metadata:{component:{version:rev}},components:[{name:'fixture',version:'1.0.0','bom-ref':'fixture'}]};
+ const source={schemaVersion:1,revision:rev,generatedAt:at,scope:'HEAD reachable history and tracked Node lockfiles; not a full product assessment',
+   tools:Object.fromEntries(['gitleaks','osv','semgrep'].map(k=>[k,{version:policy.toolVersions[k]}])),
+   secrets:{status:'CLEAN',findings:0},dependencies:{status:'CLEAN',findings:0,packages:1,lockfiles:1,unsupportedKnownFiles:0},
+   sast:{status:'CLEAN',findings:0,files:1},sbom:{status:'GENERATED',components:1,specVersion:'1.5',sha256:hash(bytes(sbom))}};
+ const data={register:reviewed(),findings:findings(),source,sbom,
+   container:{schemaVersion:1,tool:{version:policy.toolVersions.trivy},archiveSha256:archive,generatedAt:at,scope:'Local image archive; OS/library known vulnerabilities; no execution, secret or configuration scan',
+     status:'CLEAN',packages:1,findings:0,imageId:'sha256:'+'d'.repeat(64),severity:{CRITICAL:0,HIGH:0,MEDIUM:0,LOW:0,UNKNOWN:0}},
+   dast:{schemaVersion:1,scope:'Passive checks on explicitly requested local HTTP paths only',status:'CLEAN',findings:0,requests:1,scannerCount:1,risk:{High:0,Medium:0,Low:0,Informational:0}}};
+ const policyBytes=bytes(policy),expectedPolicySha256=hash(policyBytes);
+ const manifest={schemaVersion:1,product:policy.product,scope:policy.scope,reviewerId:policy.reviewerId,policySha256:expectedPolicySha256,
+   revision:rev,archiveSha256:archive,reviewedAt:at,reviewKind:'MANUAL_VERIFIED_EVIDENCE',reviewReference:'synthetic fixture only',
+   dastArchiveSha256:archive,dastObservedAt:at,zapVersion:policy.toolVersions.zap,runtimeBindingReviewed:true,scannerCoverageReviewed:true,sbomSchemaReviewed:true,advisoryFreshnessReviewed:true};
+ function bundle(overrides={}){
+   const artifacts=Object.fromEntries(Object.entries(data).map(([k,v])=>[k,bytes(v)]));
+   const manifestBytes=bytes({...manifest,artifactDigests:Object.fromEntries(Object.entries(artifacts).map(([k,v])=>[k,hash(v)])),...overrides});
+   return {policyBytes,expectedPolicySha256,manifestBytes,signature:sign(null,manifestBytes,privateKey),artifacts,candidateRevision:rev,candidateArchiveSha256:archive,now};
+ }
+ return {policy,data,manifest,bundle};
+}
+test('signed synthetic release passes only with matching external trust roots; no certification',()=>{
+ const f=signedFixture(),r=trustedRelease(f.bundle());assert.equal(r.eligible,true);assert.equal(r.certification,false);
+ assert.equal(r.assurance,'SIGNED_MANUAL_REVIEW_NOT_AUTOMATIC_PROVENANCE');
+});
+test('reject tampered bytes, foreign key, policy downgrade and wrong candidate',()=>{
+ const f=signedFixture(),b=f.bundle();
+ assert.throws(()=>trustedRelease({...b,expectedPolicySha256:'0'.repeat(64)}),/UNTRUSTED_POLICY/);
+ assert.throws(()=>trustedRelease({...b,signature:signedFixture().bundle().signature}),/INVALID_REVIEW_SIGNATURE/);
+ assert.throws(()=>trustedRelease({...b,candidateRevision:other}),/CANDIDATE_MISMATCH/);
+ assert.throws(()=>trustedRelease({...b,candidateArchiveSha256:'e'.repeat(64)}),/CANDIDATE_MISMATCH/);
+ assert.throws(()=>trustedRelease({...b,artifacts:{...b.artifacts,sbom:bytes({})}}),/ARTIFACT_DIGEST_MISMATCH/);
+ f.data.register=fresh(1);assert.throws(()=>trustedRelease(f.bundle()),/REGISTER_SCOPE_OR_LEVEL_MISMATCH/);
+});
+test('signed missing scan, missing artifact, finding and incomplete SBOM cannot pass',()=>{
+ const f=signedFixture();
+ f.data.source.sast={status:'NOT_RUN'};assert.equal(trustedRelease(f.bundle()).eligible,false);
+ f.data.source.sast={status:'CLEAN',findings:0,files:1};f.data.container.status='FINDINGS';f.data.container.findings=1;
+ assert.ok(trustedRelease(f.bundle()).blockers.includes('CONTAINER_NOT_CLEAN'));
+ f.data.container.status='CLEAN';f.data.container.findings=0;f.data.sbom.components=[];assert.ok(trustedRelease(f.bundle()).blockers.includes('SBOM_NOT_BOUND'));
+ delete f.data.dast;assert.throws(()=>trustedRelease(f.bundle()),/MISSING_OR_EXTRA_ARTIFACT/);
+});
+test('reject stale scanner data, wrong versions, false attestations and future signatures',()=>{
+ const f=signedFixture();f.data.source.generatedAt='2026-11-01T12:00:00.000Z';assert.throws(()=>trustedRelease(f.bundle()),/STALE_SCANNER_EVIDENCE/);
+ f.data.source.generatedAt=at;f.data.source.tools.osv.version='wrong';assert.throws(()=>trustedRelease(f.bundle()),/SCANNER_VERSION_MISMATCH/);
+ f.data.source.tools.osv.version='2.7.1';assert.throws(()=>trustedRelease(f.bundle({runtimeBindingReviewed:false})),/REVIEW_ATTESTATIONS_REQUIRED/);
+ assert.throws(()=>trustedRelease(f.bundle({reviewedAt:'2026-12-02T12:00:00.000Z'})),/STALE_REVIEW/);
+});
+test('signed unassessed ASVS and stale assessment dates remain blockers',()=>{
+ const f=signedFixture();f.data.register=fresh();assert.ok(trustedRelease(f.bundle()).blockers.includes('ASVS_NOT_ELIGIBLE'));
+ f.data.register=reviewed();f.data.register.requirements[0].reviewedOn='2026-11-01';
+ assert.ok(trustedRelease(f.bundle()).blockers.includes('STALE_ASVS_REVIEW'));
+});
