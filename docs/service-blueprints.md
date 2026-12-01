@@ -47,7 +47,7 @@ The generated repository contains:
 - a Cloudflare Worker API;
 - a D1 migration for plan entitlements, subscriptions, device activations and audit events;
 - online entitlement checks;
-- Ed25519-signed short-lived offline grants;
+- Ed25519-signed standard offline grants (seven-day maximum), plus explicitly enabled administrative organization grants bounded to 366 days and subscription expiry;
 - CI;
 - AppFactory Project Automation configuration and zero-PAT OIDC broker workflow;
 - the shared AppFactory release workflow;
@@ -145,3 +145,6 @@ DB profile  <repo>-staging
 ```
 
 Ownership markers are environment-isolated, so staging cannot claim or overwrite a later production Worker/Hyperdrive. The repository still never sends database credentials: the selected profile must already exist in the AppFactory-owned `HYPERDRIVE_DATABASE_PROFILES` runtime secret.
+
+## Extended offline grant compatibility
+The entitlement blueprint preserves v1 and adds opt-in administrative issuance. See its [architecture](../blueprints/entitlements/docs/architecture.md). Existing generated repositories require a reviewed code adoption; provisioning replay does not overwrite their code. No new service or schema migration, no automatic flag enablement.
