@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { initialize, assess, evaluateRelease, expectedRequirements } from '../security-assurance/assurance.mjs';
+import { initialize, assess, evaluateRelease as release, expectedRequirements } from '../security-assurance/assurance.mjs';
 const rev='a'.repeat(40), other='b'.repeat(40), today='2026-12-01';
+const evaluateRelease=(r,f,revision,options={})=>release(r,f,revision,{asOf:today,...options});
 const fresh=(level=2)=>initialize({level,scope:'fixture API',initializedOn:today});
 const reviewed=()=>{const r=fresh();for(const row of r.requirements)Object.assign(row,{status:'PASS',applicability:'APPLICABLE',owner:'engineer',reviewer:'reviewer',reviewedOn:today,reviewedRevision:rev,evidence:[{commit:rev,environment:'isolated fixture',date:today,check:'test',reference:'test/fixture',reviewer:'reviewer'}]});return r};
 const findings=()=>({schemaVersion:1,revision:rev,status:'REVIEWED',scope:'fixture API',reviewer:'reviewer',reviewedOn:today,evidenceReference:'fixture report',findings:[]});
@@ -15,3 +16,5 @@ test('stale review and wrong findings candidate are not eligible',()=>{const r=r
 test('unresolved high/critical findings block, even accepted',()=>{for(const severity of ['HIGH','CRITICAL']){const f=findings();f.findings=[{id:'fixture',severity,status:'ACCEPTED',owner:'owner',reason:'fixture',expiresOn:'2027-01-01'}];assert.equal(evaluateRelease(reviewed(),f,rev).eligible,false)}});
 test('resolved finding requires retest and reviewed inventory',()=>{const f=findings();f.findings=[{id:'fixture',severity:'HIGH',status:'RESOLVED'}];assert.throws(()=>evaluateRelease(reviewed(),f,rev));f.findings[0].retestReference='fixture retest';assert.equal(evaluateRelease(reviewed(),f,rev).eligible,true);assert.throws(()=>evaluateRelease(reviewed(),null,rev))});
 test('complete synthetic reviewed fixture is eligible, never certified',()=>{const r=evaluateRelease(reviewed(),findings(),rev);assert.equal(r.eligible,true);assert.equal(r.certification,false)});
+
+test('expired exceptions, future evidence and policy downgrade fail',()=>{const f=findings();f.findings=[{id:'expired',severity:'MEDIUM',status:'ACCEPTED',owner:'owner',reason:'fixture',expiresOn:'2026-12-02'}];assert.equal(evaluateRelease(reviewed(),f,rev,{asOf:'2026-12-03'}).eligible,false);assert.throws(()=>evaluateRelease(reviewed(),findings(),rev,{asOf:'2026-11-30'}));assert.throws(()=>evaluateRelease(reviewed(),findings(),rev,{minimumLevel:3}))});

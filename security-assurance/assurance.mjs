@@ -62,13 +62,20 @@ export function assess(register, { revision } = {}) {
   }
   return {standard:catalog.standard,version:catalog.version,targetLevel:register.targetLevel,total:expected.length,counts,blocking,allRowsReviewed:blocking.length===0&&counts.PASS>0,revision:revision??null};
 }
-export function evaluateRelease(register, findings, revision) {
+export function evaluateRelease(register, findings, revision, { asOf = new Date().toISOString().slice(0,10), minimumLevel = register?.targetLevel } = {}) {
+  requireThat(date(asOf), 'valid assessment date required');
+  requireThat([1,2,3].includes(minimumLevel) && register?.targetLevel >= minimumLevel, 'target level below required policy');
   requireThat(sha(revision),'release gate requires immutable candidate commit SHA');
   const result=assess(register,{revision});
   requireThat(obj(findings) && findings.schemaVersion===1 && findings.revision===revision &&
     findings.status==='REVIEWED' && nonempty(findings.scope) && findings.scope===register.assessmentScope &&
     nonempty(findings.reviewer) && date(findings.reviewedOn) && nonempty(findings.evidenceReference) &&
     Array.isArray(findings.findings),'reviewed findings inventory for the same candidate/scope required');
+  requireThat(findings.reviewedOn<=asOf, 'findings review cannot be in the future');
+  for (const row of register.requirements) {
+    if(row.reviewedOn) requireThat(date(row.reviewedOn)&&row.reviewedOn<=asOf, 'future or invalid requirement review');
+    for (const e of row.evidence) requireThat(e.date<=asOf, 'future evidence date');
+  }
   const seen=new Set(), blockedFindings=[];
   for(const f of findings.findings) {
     requireThat(obj(f)&&nonempty(f.id)&&!seen.has(f.id)&&['CRITICAL','HIGH','MEDIUM','LOW','INFO'].includes(f.severity)&&['OPEN','RESOLVED','ACCEPTED'].includes(f.status),'invalid or duplicate finding');
@@ -76,7 +83,7 @@ export function evaluateRelease(register, findings, revision) {
     if(f.status==='RESOLVED') requireThat(nonempty(f.retestReference),'resolved finding needs retest evidence');
     if(f.status==='ACCEPTED') requireThat(nonempty(f.owner)&&nonempty(f.reason)&&date(f.expiresOn),'accepted finding needs owner, reason and expiry');
     if(['CRITICAL','HIGH'].includes(f.severity)&&f.status!=='RESOLVED') blockedFindings.push(f.id);
-    if(f.status==='ACCEPTED'&&f.expiresOn<findings.reviewedOn) blockedFindings.push(f.id);
+    if(f.status==='ACCEPTED'&&f.expiresOn<asOf) blockedFindings.push(f.id);
   }
   // A gate verifies evidence metadata and coverage, not the truth of the evidence.
   return {...result,blockedFindings,eligible:result.allRowsReviewed&&blockedFindings.length===0,certification:false};
