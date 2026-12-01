@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync,realpathSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createServer} from 'node:net';
+import {request} from 'node:http';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {passiveResult} from './runtime-results.mjs';
 const freePort=()=>new Promise((resolve,reject)=>{const s=createServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(e=>e?reject(e):resolve(p))})});
@@ -38,7 +39,19 @@ export async function passiveScan({launcher,targetPort,paths=['/'],confirmed=fal
     if(!ready)throw Error('daemon unavailable');
     const scannerList=await api('pscan/view/scanners');
     const enabled=scannerList.scanners.filter(s=>s.enabled===true||s.enabled==='true').length;
-    for(const path of paths)await api('core/action/accessUrl',{url:baseUrl+path,followRedirects:false});
+    // Use actual proxy traffic, not the manual-request API initiator.
+    for(const path of paths){
+      const target=new URL(baseUrl+path);
+      await new Promise((resolve,reject)=>{
+        const req=request({hostname:'127.0.0.1',port,method:'GET',path:target.href,
+          headers:{Host:target.host,Connection:'close'},agent:false,timeout:15000},res=>{
+          if(res.statusCode<200||res.statusCode>=300){res.destroy();reject(Error('fixture response not successful'));return}
+          let bytes=0;res.on('data',b=>{bytes+=b.length;if(bytes>1048576)req.destroy(Error('fixture response too large'))});
+          res.once('end',resolve);res.once('error',reject);
+        });
+        req.once('timeout',()=>req.destroy(Error('proxy timeout')));req.once('error',reject);req.end();
+      });
+    }
     let stable=0,pending=-1,observed=-1;
     for(let i=0;i<90;i++){
       pending=Number((await api('pscan/view/recordsToScan')).recordsToScan);
@@ -47,7 +60,13 @@ export async function passiveScan({launcher,targetPort,paths=['/'],confirmed=fal
       if(stable>=3)break;
       await sleep(1000);
     }
-    if(stable<3)throw Error('passive queue incomplete');
+    if(stable<3)throw Error('passive coverage incomplete (expected='+paths.length+', observed='+observed+', pending='+pending+', enabled='+enabled+')');
+    const history=(await api('core/view/messages',{baseurl:baseUrl,start:0,count:100})).messages;
+    if(!Array.isArray(history)||history.length!==paths.length)throw Error('history coverage incomplete');
+    const expectedLines=new Set(paths.flatMap(p=>['GET '+baseUrl+p+' HTTP/1.1','GET '+p+' HTTP/1.1']));
+    if(!history.every(m=>typeof m.requestHeader==='string'&&expectedLines.has(m.requestHeader.split(/\r?\n/)[0])))throw Error('unexpected history request');
+    const observedPaths=history.map(m=>{const path=m.requestHeader.split(' ')[1];return path.startsWith('http://')?new URL(path).pathname:path});
+    if(new Set(observedPaths).size!==paths.length||paths.some(p=>!observedPaths.includes(p)))throw Error('missing exact history path');
     const count=Number((await api('alert/view/numberOfAlerts',{baseurl:baseUrl})).numberOfAlerts);
     if(!Number.isInteger(count)||count<0||count>1000)throw Error('alert count invalid');
     const alerts=(await api('alert/view/alerts',{baseurl:baseUrl,start:0,count:1000})).alerts;
