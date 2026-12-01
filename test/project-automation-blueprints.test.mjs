@@ -55,3 +55,50 @@ test('generic TypeScript API release is manual-only until the product opts in', 
   assert.match(workflow, /workflow_dispatch:/);
   assert.doesNotMatch(workflow, /\n\s*push:/);
 });
+
+// TSES bootstrap metadata: not a security/compliance verification.
+const securityProfiles = {
+  "typescript-api": [
+    "BASE",
+    "WEB_API",
+    "INFRA_SUPPLY_CHAIN"
+  ],
+  "entitlements": [
+    "BASE",
+    "WEB_API",
+    "DATA_MULTITENANT",
+    "TRUSTED_SERVICES",
+    "INFRA_SUPPLY_CHAIN"
+  ],
+  "react-vite": [
+    "BASE",
+    "WEB_API",
+    "INFRA_SUPPLY_CHAIN"
+  ],
+  "tauri-react": [
+    "BASE",
+    "DESKTOP_OFFLINE",
+    "INFRA_SUPPLY_CHAIN"
+  ],
+  "android-compose": [
+    "BASE",
+    "MOBILE",
+    "INFRA_SUPPLY_CHAIN"
+  ]
+};
+for (const [preset, profiles] of Object.entries(securityProfiles)) {
+  test(`${preset} seeds an unevaluated TSES profile`, () => {
+    const policy = JSON.parse(fs.readFileSync(new URL(`blueprints/${preset}/.appfactory/security-profile.json`, root), 'utf8'));
+    assert.equal(policy.schemaVersion, 1);
+    assert.equal(policy.standard.id, 'TSES');
+    assert.equal(policy.standard.version, '1.0');
+    assert.match(policy.standard.revision, /^[0-9a-f]{40}$/);
+    assert.equal(policy.standard.url, `https://github.com/Trigenys/trigenys-engineering-os/blob/${policy.standard.revision}/docs/quality/SECURE_ENGINEERING_STANDARD.md`);
+    assert.equal(policy.preset, preset);
+    assert.deepEqual(policy.profiles, profiles);
+    assert.equal(policy.profileReviewRequired, true);
+    assert.equal(policy.verificationStatus, 'NOT_EVALUATED');
+    assert.equal(policy.enforcement, 'REVIEW_REQUIRED');
+    assert.deepEqual(policy.evidence, []);
+  });
+}
