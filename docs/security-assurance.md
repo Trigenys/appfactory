@@ -30,3 +30,5 @@ Findings input: schemaVersion:1, revision: full candidate SHA, status: REVIEWED,
 This foundation does not implement all future roadmap items. Keep product-specific threat models and findings in their own private repositories; central code contains only synthetic tests. No production or paid infrastructure.
 
 Phase 1 source scanner implementation: [manual opt-in source scans](security-source-scanning.md). Not a complete release pipeline.
+
+Phase 4: [signed manual-review release gate](trusted-release-security-gate.md). Automatic provenance and protected production enforcement remain pending.

@@ -66,6 +66,9 @@ export function trustedRelease({policyBytes,expectedPolicySha256,manifestBytes,s
   check([...requiredIds].every(x=>actualIds.has(x)),'MISSING_POLICY_REQUIREMENT');
   const asvs=evaluateRelease(a.register,a.findings,candidateRevision,{minimumLevel:policy.minimumLevel,asOf:now.slice(0,10)});
   if(!asvs.eligible)blockers.push('ASVS_NOT_ELIGIBLE');
+  const reviewDate=manifest.reviewedAt.slice(0,10);
+  const dateFresh=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&value<=reviewDate&&Date.parse(now.slice(0,10))-Date.parse(value)<=policy.maxEvidenceAgeDays*86400000;
+  if(!dateFresh(a.findings.reviewedOn)||a.register.requirements.some(r=>['PASS','NOT_APPLICABLE'].includes(r.status)&&!dateFresh(r.reviewedOn)))blockers.push('STALE_ASVS_REVIEW');
   const s=a.source,c=a.container,d=a.dast,b=a.sbom;
   check(s.schemaVersion===1&&s.revision===candidateRevision&&s.scope===fixedScopes.source,'SOURCE_SCOPE_MISMATCH');
   check(c.schemaVersion===1&&c.archiveSha256===candidateArchiveSha256&&c.scope===fixedScopes.container,'CONTAINER_SCOPE_MISMATCH');
