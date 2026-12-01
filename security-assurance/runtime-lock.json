@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "platform": "linux-x64",
+  "tools": {
+    "trivy": {
+      "version": "0.77.0",
+      "url": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",
+      "sha256": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+    },
+    "zap": {
+      "version": "2.17.1",
+      "url": "https://github.com/zaproxy/zaproxy/releases/download/v2.17.1/ZAP_2.17.1_Linux.tar.gz",
+      "sha256": "422ef5424c291a6ed7154894e83df3f4e6fbad511465c0ceaf0fc47b0eb24a58"
+    }
+  }
+}
