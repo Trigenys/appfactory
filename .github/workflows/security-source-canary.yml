@@ -1,0 +1,30 @@
+name: Security source scanner canary
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'security-assurance/scanner-lock.json'
+      - 'security-assurance/install-scanners.sh'
+      - 'security-assurance/scan-source.mjs'
+      - 'security-assurance/scanner-results.mjs'
+      - 'test/security-source-canary.mjs'
+      - '.github/workflows/security-source-canary.yml'
+      - '.github/workflows/reusable-security-source.yml'
+permissions:
+  contents: read
+concurrency:
+  group: security-source-canary-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  canary:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install checksum-pinned scanners
+        run: bash security-assurance/install-scanners.sh "$RUNNER_TEMP/appfactory-scanners"
+      - name: Exercise actual scanners against synthetic data only
+        run: node test/security-source-canary.mjs "$RUNNER_TEMP/appfactory-scanners"

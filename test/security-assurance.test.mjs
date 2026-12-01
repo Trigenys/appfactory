@@ -18,3 +18,35 @@ test('resolved finding requires retest and reviewed inventory',()=>{const f=find
 test('complete synthetic reviewed fixture is eligible, never certified',()=>{const r=evaluateRelease(reviewed(),findings(),rev);assert.equal(r.eligible,true);assert.equal(r.certification,false)});
 
 test('expired exceptions, future evidence and policy downgrade fail',()=>{const f=findings();f.findings=[{id:'expired',severity:'MEDIUM',status:'ACCEPTED',owner:'owner',reason:'fixture',expiresOn:'2026-12-02'}];assert.equal(evaluateRelease(reviewed(),f,rev,{asOf:'2026-12-03'}).eligible,false);assert.throws(()=>evaluateRelease(reviewed(),findings(),rev,{asOf:'2026-11-30'}));assert.throws(()=>evaluateRelease(reviewed(),findings(),rev,{minimumLevel:3}))});
+
+import { secretResult,dependencyResult,summarizeDependencies,sourceGate } from '../security-assurance/scanner-results.mjs';
+const pkg={package:{name:'fixture',version:'1.0.0'},vulnerabilities:[]};
+const osv=(packages)=>({results:[{source:{type:'lockfile',path:'package-lock.json'},packages}]});
+test('secret findings require consistent dedicated exit code and parseable report',()=>{
+ assert.equal(secretResult(0,[]).status,'CLEAN');
+ assert.equal(secretResult(42,[{RuleID:'test',Secret:'never emit me'}]).status,'FINDINGS');
+ for(const [code,data] of [[0,null],[0,[{RuleID:'test'}]],[42,[]],[1,[]],[0,[{}]]]) assert.equal(secretResult(code,data).status,'ERROR');
+ assert.equal(JSON.stringify(secretResult(42,[{RuleID:'test',Secret:'never emit me'}])).includes('never emit me'),false);
+});
+test('dependency scan cannot pass empty package coverage or errors',()=>{
+ assert.equal(dependencyResult(128,{}).status,'NO_COVERAGE');
+ assert.equal(dependencyResult(0,osv([])).status,'NO_COVERAGE');
+ assert.equal(dependencyResult(127,osv([pkg])).status,'ERROR');
+ assert.equal(dependencyResult(0,null).status,'ERROR');
+ assert.equal(dependencyResult(0,osv([pkg])).status,'CLEAN');
+});
+test('OSV findings cannot be hidden by exit code disagreement',()=>{
+ const vulnerable={...pkg,vulnerabilities:[{id:'CVE-fixture'}]};
+ assert.equal(dependencyResult(1,osv([vulnerable])).status,'FINDINGS');
+ assert.equal(dependencyResult(0,osv([vulnerable])).status,'ERROR');
+ assert.equal(dependencyResult(1,osv([pkg])).status,'ERROR');
+});
+test('every scoped lockfile must have coverage; never infer release eligibility',()=>{
+ const clean=dependencyResult(0,osv([pkg]));
+ const bad=dependencyResult(127,null);
+ assert.equal(summarizeDependencies([]).status,'NO_COVERAGE');
+ assert.equal(summarizeDependencies([clean,bad]).status,'ERROR');
+ assert.equal(summarizeDependencies([clean,dependencyResult(128,null)]).status,'NO_COVERAGE');
+ assert.equal(sourceGate({secrets:{status:'CLEAN'},dependencies:{status:'NOT_RUN'}}),false);
+ assert.equal(sourceGate({secrets:{status:'CLEAN'},dependencies:clean}),true);
+});
