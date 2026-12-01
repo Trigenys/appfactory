@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'security-assurance/scanner-lock.json'
+      - 'security-assurance/sast-sbom.mjs'
+      - 'security-assurance/semgrep-rules.yml'
       - 'security-assurance/install-scanners.sh'
       - 'security-assurance/scan-source.mjs'
       - 'security-assurance/scanner-results.mjs'
@@ -19,7 +21,7 @@ jobs:
   canary:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

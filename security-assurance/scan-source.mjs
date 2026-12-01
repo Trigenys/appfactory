@@ -4,8 +4,9 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync, statSync, lstatSync, 
 import { tmpdir } from 'node:os';
 import { resolve, relative, isAbsolute, join, basename } from 'node:path';
 import { secretResult, dependencyResult, summarizeDependencies, sourceGate } from './scanner-results.mjs';
+import { runSast, bomSummary } from './sast-sbom.mjs';
 const lock=JSON.parse(readFileSync(new URL('./scanner-lock.json',import.meta.url),'utf8'));
-const [rootArg,binArg,outArg,onlineArg]=process.argv.slice(2);
+const [rootArg,binArg,outArg,onlineArg,extendedArg='false',bomArg]=process.argv.slice(2);
 const safeEnv={...process.env,HOME:process.env.HOME};
 delete safeEnv.GITHUB_TOKEN; delete safeEnv.GH_TOKEN; delete safeEnv.ACTIONS_RUNTIME_TOKEN; delete safeEnv.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
 delete safeEnv.GITLEAKS_CONFIG; delete safeEnv.GITLEAKS_CONFIG_TOML;
@@ -24,7 +25,7 @@ function parse(path) {
 function within(root,file) {const p=relative(root,realpathSync(file));return p!==''&&!p.startsWith('..')&&!isAbsolute(p)}
 let tmp;
 try {
-  if(!rootArg||!binArg||!outArg||!['true','false'].includes(onlineArg))throw Error('arguments required');
+  if(!rootArg||!binArg||!outArg||!['true','false'].includes(onlineArg)||!['true','false'].includes(extendedArg)||(bomArg&&extendedArg!=='true'))throw Error('arguments required');
   const root=realpathSync(rootArg), bin=realpathSync(binArg), out=resolve(outArg);
   if(resolve(git(root,['rev-parse','--show-toplevel']).trim())!==root||
     git(root,['rev-parse','--is-shallow-repository']).trim()!=='false'||
@@ -41,6 +42,7 @@ try {
   // Phase 1 intentionally covers Node lockfiles only; do not infer other ecosystems are clean.
   const files=tracked.filter(x=>['package-lock.json','npm-shrinkwrap.json','pnpm-lock.yaml','yarn.lock'].includes(basename(x)));
   const unsupported=tracked.filter(x=>['Cargo.lock','go.mod','go.sum','poetry.lock','uv.lock','composer.lock','Gemfile.lock','Pipfile.lock','requirements.txt','gradle.lockfile','packages.lock.json'].includes(basename(x))).length;
+  const reports=[];
   let dependencies={status:'NOT_RUN',findings:0,packages:0,lockfiles:files.length};
   if(onlineArg==='true') {
     if(files.length>20) dependencies={status:'ERROR',findings:0,packages:0,lockfiles:files.length};
@@ -51,16 +53,19 @@ try {
         if(!within(root,absolute)||!lstatSync(absolute).isFile()) {scans.push({status:'ERROR',findings:0,packages:0});continue;}
         const raw=join(tmp,'osv-'+i+'.json');
         const exit=run(join(bin,'osv'),['scan','source','--config',osvConfig,'--all-packages','--format','json','--output-file',raw,'-L',absolute],root);
-        scans.push(dependencyResult(exit,parse(raw)));
+        const parsed=parse(raw);scans.push(dependencyResult(exit,parsed));reports.push(parsed);
       }
       dependencies=summarizeDependencies(scans);
       if(unsupported>0&&dependencies.status==='CLEAN')dependencies.status='NO_COVERAGE';
     }
   }
-  const report={schemaVersion:1,revision:rev,generatedAt:new Date().toISOString(),scope:'HEAD reachable history and tracked Node lockfiles; not a full product assessment',tools:lock.tools,secrets,dependencies:{...dependencies,unsupportedKnownFiles:unsupported},sast:'NOT_RUN',sbom:'NOT_RUN',container:'NOT_RUN',dast:'NOT_RUN',certification:false,releaseEligible:false};
+  const extended=extendedArg==='true';
+  const sast=extended?runSast(root,tracked,tmp,safeEnv):{status:'NOT_RUN',findings:0,files:0};
+  const sbom=extended?bomSummary(rev,reports,dependencies.status,bomArg?resolve(bomArg):undefined):{status:'NOT_RUN',components:0};
+  const report={schemaVersion:1,revision:rev,generatedAt:new Date().toISOString(),scope:'HEAD reachable history and tracked Node lockfiles; not a full product assessment',tools:lock.tools,secrets,dependencies:{...dependencies,unsupportedKnownFiles:unsupported},sast,sbom,container:'NOT_RUN',dast:'NOT_RUN',certification:false,releaseEligible:false};
   writeFileSync(out,JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});
-  console.log(JSON.stringify({revision:rev,secrets:secrets.status,dependencies:dependencies.status,sourceChecksClean:sourceGate(report),releaseEligible:false}));
-  if(!sourceGate(report))process.exitCode=2;
+  console.log(JSON.stringify({revision:rev,secrets:secrets.status,dependencies:dependencies.status,sourceChecksClean:sourceGate(report),sast:sast.status,sbom:sbom.status,releaseEligible:false}));
+  if(!sourceGate(report)||(extended&&(sast.status!=='CLEAN'||sbom.status!=='GENERATED')))process.exitCode=2;
 } catch {
   console.error('Source scanner execution or precondition failed. No security conclusion.');
   process.exitCode=1;
