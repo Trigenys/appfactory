@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "standard": {
+    "id": "TSES",
+    "version": "1.0",
+    "revision": "c50d9c677685c01c4a556865a2df63a714ea54cb",
+    "url": "https://github.com/Trigenys/trigenys-engineering-os/blob/c50d9c677685c01c4a556865a2df63a714ea54cb/docs/quality/SECURE_ENGINEERING_STANDARD.md"
+  },
+  "preset": "tauri-react",
+  "profiles": [
+    "BASE",
+    "DESKTOP_OFFLINE",
+    "INFRA_SUPPLY_CHAIN"
+  ],
+  "profileReviewRequired": true,
+  "verificationStatus": "NOT_EVALUATED",
+  "enforcement": "REVIEW_REQUIRED",
+  "evidence": []
+}
