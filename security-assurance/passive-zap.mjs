@@ -52,19 +52,19 @@ export async function passiveScan({launcher,targetPort,paths=['/'],confirmed=fal
         req.once('timeout',()=>req.destroy(Error('proxy timeout')));req.once('error',reject);req.end();
       });
     }
-    let stable=0,pending=-1,observed=-1,temporary=0,types={};
+    let stable=0,pending=-1,observed=-1,temporary=0,types={},reason='NOT_CHECKED';
     for(let i=0;i<90;i++){
       pending=Number((await api('pscan/view/recordsToScan')).recordsToScan);
       const history=(await api('core/view/messages',{baseurl:baseUrl,start:0,count:100})).messages;
       const total=Number((await api('core/view/numberOfMessages',{baseurl:baseUrl})).numberOfMessages);
       const coverage=proxyCoverage(history,baseUrl,paths);
-      observed=coverage.observed;temporary=coverage.temporary;
+      observed=coverage.observed;temporary=coverage.temporary;reason=coverage.reason;
       types={};for(const row of history??[]){const t=/^\d+$/.test(String(row.type))?String(row.type):'unknown';types[t]=(types[t]??0)+1}
       stable=pending===0&&coverage.valid&&total===history.length?stable+1:0;
       if(stable>=3)break;
       await sleep(1000);
     }
-    if(stable<3)throw Error('passive coverage incomplete (expected='+paths.length+', proxied='+observed+', temporary='+temporary+', pending='+pending+', enabled='+enabled+', historyTypes='+JSON.stringify(types)+')');
+    if(stable<3)throw Error('passive coverage incomplete (expected='+paths.length+', proxied='+observed+', temporary='+temporary+', pending='+pending+', enabled='+enabled+', reason='+reason+', historyTypes='+JSON.stringify(types)+')');
     const count=Number((await api('alert/view/numberOfAlerts',{baseurl:baseUrl})).numberOfAlerts);
     if(!Number.isInteger(count)||count<0||count>1000)throw Error('alert count invalid');
     const alerts=(await api('alert/view/alerts',{baseurl:baseUrl,start:0,count:1000})).alerts;

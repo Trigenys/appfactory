@@ -92,10 +92,11 @@ test('passive scan needs real request coverage, enabled scanners and drained que
 });
 
 import {proxyCoverage} from '../security-assurance/runtime-results.mjs';
-test('ZAP history distinguishes proxied and temporary rows without accepting unapproved requests',()=>{
+test('ZAP temporary records are not completed HTTP transactions',()=>{
  const base='http://127.0.0.1:9000',row={id:'1',type:'1',requestHeader:'GET '+base+'/ HTTP/1.1\r\nHost: 127.0.0.1:9000\r\n',responseHeader:'HTTP/1.1 200 OK\r\n'};
- const tmp={...row,id:'2',type:'0'};
- assert.deepEqual(proxyCoverage([row,tmp],base,['/']),{valid:true,observed:1,temporary:1});
- for(const h of [[tmp],[row,{...row,id:'2'}],[row,{...tmp,type:'3'}],[row,{...tmp,requestHeader:'GET /unexpected HTTP/1.1\r\n'}],[row,{...tmp,responseHeader:'HTTP/1.1 500 Error\r\n'}],[row,{...tmp,id:'1'}]])assert.equal(proxyCoverage(h,base,['/']).valid,false);
+ const tmp={id:'2',type:'0',requestHeader:'',responseHeader:''};
+ assert.deepEqual(proxyCoverage([tmp,row],base,['/']),{valid:true,observed:1,temporary:1,reason:'COMPLETE'});
+ assert.equal(proxyCoverage([tmp],base,['/']).reason,'MISSING_PROXY_PATH');
+ for(const h of [[row,{...row,id:'2'}],[row,{...tmp,type:'3'}],[row,{...tmp,id:'1'}],[tmp,{...row,requestHeader:'GET /unexpected HTTP/1.1\r\n'}],[tmp,{...row,responseHeader:'HTTP/1.1 500 Error\r\n'}]])assert.equal(proxyCoverage(h,base,['/']).valid,false);
  assert.equal(proxyCoverage([row,tmp],base,['/','/missing']).valid,false);
 });
