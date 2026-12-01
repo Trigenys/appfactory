@@ -10,7 +10,7 @@ The service keeps product plans and feature access on trusted infrastructure so 
 - user or organization subscriptions;
 - online feature checks;
 - device activation records;
-- short-lived Ed25519-signed offline grants;
+- Ed25519-signed offline grants, including opt-in extended organization grants;
 - audit events for entitlement-changing operations;
 - AppFactory Project Automation lifecycle and reusable release workflow.
 
@@ -30,6 +30,7 @@ Admin automation (`Authorization: Bearer $ADMIN_API_KEY`):
 
 - `PUT /v1/admin/catalog`
 - `PUT /v1/admin/subscriptions`
+- `POST /v1/admin/offline-grants/issue` (explicitly enabled, extended organization grants)
 
 ## Bootstrap
 
@@ -45,7 +46,7 @@ Do not create a second Cloudflare deployment token in this repository. Cloudflar
 
 ## Offline licensing rule
 
-The desktop client gets only the Ed25519 public key. The private signing key remains a Worker secret. Offline grants expire after at most seven days and can be renewed only through trusted server infrastructure.
+The desktop client gets only the Ed25519 public key. The private signing key remains a Worker secret. Standard grants remain capped at seven days. An explicitly enabled, admin-only extended issuance path supports organization subscriptions with a finite active term, up to 366 days and never beyond subscription expiry. See [architecture](docs/architecture.md) for approval, audit and offline revocation limits. No client receives a server credential.
 
 ## Non-goals for v1
 
