@@ -1,4 +1,4 @@
-interface D1Result<T = unknown> { success: boolean; results?: T[]; }
+interface D1Result<T = unknown> { success: boolean; results?: T[]; meta?: { changes?: number }; }
 interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
   first<T = Record<string, unknown>>(): Promise<T | null>;
@@ -16,6 +16,7 @@ interface Env {
   LICENSE_PRIVATE_KEY_PKCS8_B64?: string;
   LICENSE_PUBLIC_KEY_SPKI_B64?: string;
   ENVIRONMENT?: string;
+  EXTENDED_OFFLINE_GRANTS_ENABLED?: string;
 }
 
 type SubjectType = "user" | "organization";
@@ -172,13 +173,21 @@ async function check(request: Request, env: Env): Promise<Response> {
   });
 }
 
-async function offlineGrant(request: Request, env: Env): Promise<Response> {
-  const denied = await auth(request, env.SERVICE_API_KEY); if (denied) return denied;
+const STANDARD_OFFLINE_TTL = 7 * 86400;
+const EXTENDED_OFFLINE_TTL = 366 * 86400;
+
+async function offlineGrant(request: Request, env: Env, extended = false): Promise<Response> {
+  const denied = await auth(request, extended ? env.ADMIN_API_KEY : env.SERVICE_API_KEY); if (denied) return denied;
+  if (extended && (env.EXTENDED_OFFLINE_GRANTS_ENABLED !== "true" || !env.SERVICE_API_KEY || env.ADMIN_API_KEY === env.SERVICE_API_KEY)) {
+    return json({ error: "EXTENDED_GRANTS_DISABLED" }, 403);
+  }
   const value = await body(request);
   const type = subjectType(value.subjectType);
   const id = text(value.subjectId, "subjectId");
   const productKey = text(value.productKey, "productKey", 100);
   const deviceId = text(value.deviceId, "deviceId");
+  const approvalReference = extended ? text(value.approvalReference, "approvalReference", 100) : null;
+  if (extended && type !== "organization") return json({ error: "ORGANIZATION_REQUIRED" }, 403);
   const subscription = await activeSubscription(env, type, id, productKey);
   if (!subscription) return json({ error: "ACTIVE_SUBSCRIPTION_NOT_FOUND" }, 403);
   const rows = await env.DB.prepare(
@@ -186,8 +195,19 @@ async function offlineGrant(request: Request, env: Env): Promise<Response> {
   ).bind(productKey, subscription.plan_key).all<{ feature_key: string; limit_value: string | null; metadata_json: string | null }>();
   const iat = Math.floor(Date.now() / 1000);
   const requestedTtl = typeof value.ttlSeconds === "number" ? Math.floor(value.ttlSeconds) : 86400;
-  let exp = iat + Math.min(Math.max(requestedTtl, 300), 604800);
-  if (subscription.ends_at) exp = Math.min(exp, Math.floor(new Date(subscription.ends_at).getTime() / 1000));
+  if (extended && (typeof value.ttlSeconds !== "number" || !Number.isSafeInteger(value.ttlSeconds) || value.ttlSeconds <= STANDARD_OFFLINE_TTL || value.ttlSeconds > EXTENDED_OFFLINE_TTL)) {
+    return json({ error: "INVALID_EXTENDED_TTL" }, 400);
+  }
+  const subscriptionEnd = subscription.ends_at ? Date.parse(subscription.ends_at) : null;
+  if ((subscriptionEnd !== null && !Number.isFinite(subscriptionEnd)) || (extended && subscriptionEnd === null)) {
+    return json({ error: "VALID_SUBSCRIPTION_END_REQUIRED" }, 403);
+  }
+  if (extended) {
+    const active = await env.DB.prepare("SELECT id FROM subscriptions WHERE id=? AND status='active' AND ends_at=? LIMIT 1").bind(subscription.id, subscription.ends_at).first();
+    if (!active) return json({ error: "ACTIVE_PAID_SUBSCRIPTION_REQUIRED" }, 403);
+  }
+  let exp = iat + Math.min(Math.max(requestedTtl, 300), extended ? EXTENDED_OFFLINE_TTL : STANDARD_OFFLINE_TTL);
+  if (subscriptionEnd !== null) exp = Math.min(exp, Math.floor(subscriptionEnd / 1000));
   if (exp <= iat) return json({ error: "SUBSCRIPTION_EXPIRED" }, 403);
   const payload = JSON.stringify({
     v: 1, jti: crypto.randomUUID(), iss: "__SERVICE_SLUG__",
@@ -201,9 +221,20 @@ async function offlineGrant(request: Request, env: Env): Promise<Response> {
   });
   const grant = await sign(payload, env);
   const now = new Date().toISOString();
+  if (extended) {
+    // Revalidate the exact subscription at commit; do not expose a signed grant until audit is durable.
+    const guard = "EXISTS (SELECT 1 FROM subscriptions WHERE id=? AND subject_type='organization' AND subject_id=? AND product_key=? AND plan_key=? AND status='active' AND ends_at=? AND (starts_at IS NULL OR starts_at<=?) AND ends_at>?)";
+    const scope = [subscription.id, id, productKey, subscription.plan_key, subscription.ends_at, now, now];
+    const result = await env.DB.batch([
+      env.DB.prepare("INSERT INTO device_activations (id, subscription_id, device_id, first_seen_at, last_seen_at) SELECT ?, ?, ?, ?, ? WHERE " + guard + " ON CONFLICT(subscription_id, device_id) DO UPDATE SET last_seen_at=excluded.last_seen_at").bind(crypto.randomUUID(), subscription.id, deviceId, now, now, ...scope),
+      env.DB.prepare("INSERT INTO audit_events (id, event_type, subject_type, subject_id, product_key, payload_json, created_at) SELECT ?, 'offline_grant.extended_issued', ?, ?, ?, ?, ? WHERE " + guard).bind(crypto.randomUUID(), type, id, productKey, JSON.stringify({ jti, deviceId, approvalReference, requestedTtl, exp, planKey: subscription.plan_key }), now, ...scope)
+    ]);
+    if (result.length !== 2 || result.some(row => !row.success || row.meta?.changes !== 1)) return json({ error: "SUBSCRIPTION_CHANGED_OR_ISSUANCE_NOT_CONFIRMED" }, 409);
+  } else {
   await env.DB.prepare(
     "INSERT INTO device_activations (id, subscription_id, device_id, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(subscription_id, device_id) DO UPDATE SET last_seen_at=excluded.last_seen_at"
   ).bind(crypto.randomUUID(), subscription.id, deviceId, now, now).run();
+  }
   return json({ grant, algorithm: "Ed25519", expiresAt: new Date(exp * 1000).toISOString() }, 201);
 }
 
@@ -219,6 +250,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (request.method === "PUT" && path === "/v1/admin/subscriptions") return putSubscription(request, env);
   if (request.method === "POST" && path === "/v1/entitlements/check") return check(request, env);
   if (request.method === "POST" && path === "/v1/offline-grants/issue") return offlineGrant(request, env);
+  if (request.method === "POST" && path === "/v1/admin/offline-grants/issue") return offlineGrant(request, env, true);
   return json({ error: "NOT_FOUND" }, 404);
 }
 
