@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
 const root = new URL('../', import.meta.url);
-const runtime = '0523510a8e42290df3bae5749d034b1637569af5';
+const runtime = '0a855b140187fbfa1e22e5beb8f9b088e8bf413d';
 const broker = 'https://appfactory-project-token-broker.lawrynnjennifer.workers.dev/v1/github/user-token';
 const blueprintPaths = fs
   .readdirSync(new URL('blueprints/', root), { withFileTypes: true })
@@ -31,6 +31,7 @@ for (const path of blueprintPaths) {
     assert.match(workflow, /authentication: broker-user/);
     assert.ok(workflow.includes(`broker_url: ${broker}`));
     assert.ok(workflow.includes(`appfactory_ref: ${runtime}`));
+    assert.ok(workflow.includes("runs_on: ${{ vars.PROJECT_RUNS_ON || '\"ubuntu-latest\"' }}"), 'Runner choice must reach the immutable workflow');
     assert.match(workflow, /config_path: \.github\/project-config\.json/);
     assert.match(workflow, /issue_number: \$\{\{ inputs\.issue_number \}\}/);
   });
