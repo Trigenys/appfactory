@@ -390,3 +390,7 @@ markers:    .appfactory/worker-infrastructure.staging.json
 ```
 
 Database credentials still live only in AppFactory's central `HYPERDRIVE_DATABASE_PROFILES`; callers never submit host/user/password fields.
+
+## Trigenys secure engineering adoption
+
+See the [TSES adoption contract](docs/security-standard-adoption.md) for the shared security profile metadata, evidence requirements and brownfield rollout. Bootstrap metadata does not certify product security or activate new security workflows.
