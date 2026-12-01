@@ -28,3 +28,5 @@ Findings input: schemaVersion:1, revision: full candidate SHA, status: REVIEWED,
 4. Add release candidate gate with evidence review, exception expiry and independent audit as needed. Do not make production claims before every applicable requirement is verified. No per-product costly workflow or mandatory rollout before canary and review.
 
 This foundation does not implement all future roadmap items. Keep product-specific threat models and findings in their own private repositories; central code contains only synthetic tests. No production or paid infrastructure.
+
+Phase 1 source scanner implementation: [manual opt-in source scans](security-source-scanning.md). Not a complete release pipeline.
