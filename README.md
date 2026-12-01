@@ -390,3 +390,7 @@ markers:    .appfactory/worker-infrastructure.staging.json
 ```
 
 Database credentials still live only in AppFactory's central `HYPERDRIVE_DATABASE_PROFILES`; callers never submit host/user/password fields.
+
+## Security Assurance
+
+Opt-in [ASVS evidence register and release eligibility foundation](docs/security-assurance.md). No certification or scanner execution is implied by a valid register.
