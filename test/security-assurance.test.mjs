@@ -70,3 +70,33 @@ test('CycloneDX inventory includes clean and vulnerable npm components without f
  assert.throws(()=>componentBom(rev,[{results:[{packages:[]}]}]));
  assert.equal(bomSummary(rev,[{results:[{packages:[{package:{name:'x',version:'1',ecosystem:'Go'}}]}]}],'CLEAN').status,'ERROR');
 });
+
+import {trivyResult,passiveResult} from '../security-assurance/runtime-results.mjs';
+test('container coverage, image identity and result/exit consistency',()=>{
+ const fixture={ArtifactType:'container_image',Metadata:{ImageID:'sha256:'+'a'.repeat(64)},Results:[{Class:'lang-pkgs',Target:'fixture',Packages:[{Name:'fixture',Version:'1'}],Vulnerabilities:[{VulnerabilityID:'CVE-fixture',Severity:'HIGH'}]}]};
+ assert.equal(trivyResult(42,fixture).status,'FINDINGS');
+ assert.equal(trivyResult(0,fixture).status,'ERROR');
+ assert.equal(trivyResult(1,fixture).status,'ERROR');
+ assert.equal(trivyResult(0,{...fixture,Results:[]}).status,'NO_COVERAGE');
+ assert.equal(trivyResult(0,{...fixture,Metadata:{}}).status,'ERROR');
+ assert.equal(trivyResult(0,{...fixture,Results:[{...fixture.Results[0],Vulnerabilities:[]}]}).status,'CLEAN');
+});
+test('passive scan needs real request coverage, enabled scanners and drained queue',()=>{
+ const fixture={alerts:[{pluginId:'10020',risk:'Medium',url:'http://127.0.0.1:9000/'}],expectedRequests:1,observedRequests:1,pending:0,scannerCount:1,baseUrl:'http://127.0.0.1:9000'};
+ assert.equal(passiveResult(fixture).status,'FINDINGS');
+ assert.equal(passiveResult({...fixture,alerts:[]}).status,'CLEAN');
+ assert.equal(passiveResult({...fixture,pending:1}).status,'ERROR');
+ assert.equal(passiveResult({...fixture,scannerCount:0}).status,'ERROR');
+ assert.equal(passiveResult({...fixture,observedRequests:0}).status,'NO_COVERAGE');
+ assert.equal(passiveResult({...fixture,alerts:[{...fixture.alerts[0],url:'https://external.invalid/'}]}).status,'ERROR');
+});
+
+import {proxyCoverage} from '../security-assurance/runtime-results.mjs';
+test('ZAP temporary records are not completed HTTP transactions',()=>{
+ const base='http://127.0.0.1:9000',row={id:'1',type:'1',requestHeader:'GET '+base+'/ HTTP/1.1\r\nHost: 127.0.0.1:9000\r\n',responseHeader:'HTTP/1.1 200 OK\r\n'};
+ const tmp={id:'2',type:'0',requestHeader:'',responseHeader:''};
+ assert.deepEqual(proxyCoverage([tmp,row],base,['/']),{valid:true,observed:1,temporary:1,reason:'COMPLETE'});
+ assert.equal(proxyCoverage([tmp],base,['/']).reason,'MISSING_PROXY_PATH');
+ for(const h of [[row,{...row,id:'2'}],[row,{...tmp,type:'3'}],[row,{...tmp,id:'1'}],[tmp,{...row,requestHeader:'GET /unexpected HTTP/1.1\r\n'}],[tmp,{...row,responseHeader:'HTTP/1.1 500 Error\r\n'}]])assert.equal(proxyCoverage(h,base,['/']).valid,false);
+ assert.equal(proxyCoverage([row,tmp],base,['/','/missing']).valid,false);
+});
