@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {createServer} from 'node:net';
 import {request} from 'node:http';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {passiveResult} from './runtime-results.mjs';
+import {passiveResult,proxyCoverage} from './runtime-results.mjs';
 const freePort=()=>new Promise((resolve,reject)=>{const s=createServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(e=>e?reject(e):resolve(p))})});
 function verifyNetwork(){
   const r=spawnSync('ip',['-j','link','show'],{encoding:'utf8',timeout:5000});
@@ -52,21 +52,19 @@ export async function passiveScan({launcher,targetPort,paths=['/'],confirmed=fal
         req.once('timeout',()=>req.destroy(Error('proxy timeout')));req.once('error',reject);req.end();
       });
     }
-    let stable=0,pending=-1,observed=-1;
+    let stable=0,pending=-1,observed=-1,temporary=0,types={};
     for(let i=0;i<90;i++){
       pending=Number((await api('pscan/view/recordsToScan')).recordsToScan);
-      observed=Number((await api('core/view/numberOfMessages',{baseurl:baseUrl})).numberOfMessages);
-      stable=pending===0&&observed===paths.length?stable+1:0;
+      const history=(await api('core/view/messages',{baseurl:baseUrl,start:0,count:100})).messages;
+      const total=Number((await api('core/view/numberOfMessages',{baseurl:baseUrl})).numberOfMessages);
+      const coverage=proxyCoverage(history,baseUrl,paths);
+      observed=coverage.observed;temporary=coverage.temporary;
+      types={};for(const row of history??[]){const t=/^\d+$/.test(String(row.type))?String(row.type):'unknown';types[t]=(types[t]??0)+1}
+      stable=pending===0&&coverage.valid&&total===history.length?stable+1:0;
       if(stable>=3)break;
       await sleep(1000);
     }
-    if(stable<3)throw Error('passive coverage incomplete (expected='+paths.length+', observed='+observed+', pending='+pending+', enabled='+enabled+')');
-    const history=(await api('core/view/messages',{baseurl:baseUrl,start:0,count:100})).messages;
-    if(!Array.isArray(history)||history.length!==paths.length)throw Error('history coverage incomplete');
-    const expectedLines=new Set(paths.flatMap(p=>['GET '+baseUrl+p+' HTTP/1.1','GET '+p+' HTTP/1.1']));
-    if(!history.every(m=>typeof m.requestHeader==='string'&&expectedLines.has(m.requestHeader.split(/\r?\n/)[0])))throw Error('unexpected history request');
-    const observedPaths=history.map(m=>{const path=m.requestHeader.split(' ')[1];return path.startsWith('http://')?new URL(path).pathname:path});
-    if(new Set(observedPaths).size!==paths.length||paths.some(p=>!observedPaths.includes(p)))throw Error('missing exact history path');
+    if(stable<3)throw Error('passive coverage incomplete (expected='+paths.length+', proxied='+observed+', temporary='+temporary+', pending='+pending+', enabled='+enabled+', historyTypes='+JSON.stringify(types)+')');
     const count=Number((await api('alert/view/numberOfAlerts',{baseurl:baseUrl})).numberOfAlerts);
     if(!Number.isInteger(count)||count<0||count>1000)throw Error('alert count invalid');
     const alerts=(await api('alert/view/alerts',{baseurl:baseUrl,start:0,count:1000})).alerts;

@@ -91,3 +91,6 @@ The runner-aware Project Automation runtime was already present in the broker's 
 
 ## 2026-12-01 — ZAP passive canary coverage
 Run 46693027546 failed at the passive queue coverage check while Trivy succeeded. Manual accessUrl API traffic did not establish the expected coverage; exact internal cause unconfirmed. Correct the shared helper to exercise real proxied GET requests, verify exact history paths and actual fixture request count, retain queue drain and enabled-rule checks, and add aggregate diagnostics. No skipped check is a successful scan. Retest on synthetic isolated fixture before promotion.
+
+## 2026-12-01 — ZAP history cardinality is not HTTP request cardinality
+Second canary run 46693800290 observed 2 history entries for 1 expected request, pending=0 and 62 enabled rules. ZAP v2.17.1 HistoryReference defines TYPE_PROXIED=1 and TYPE_TEMPORARY=0; CoreAPI numberOfMessages counts history records without filtering those types. This is a supported hypothesis for the excess, not confirmed record types from the failed run. Validate exact approved successful proxied paths, permit only matching temporary rows, reject unknown types/extra proxied rows/duplicates, and report type counts if coverage fails. Fixture independently counts server requests. Keep queue drain and all release blocks. Retest before merging.

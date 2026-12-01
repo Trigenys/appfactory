@@ -37,3 +37,28 @@ export function passiveResult({alerts,expectedRequests,observedRequests,pending,
   }
   return {status:alerts.length?'FINDINGS':'CLEAN',findings:alerts.length,requests:observedRequests,risk,scannerCount};
 }
+
+/** ZAP history includes temporary/internal records in addition to proxied messages.
+ * Count only TYPE_PROXIED=1, while verifying any TYPE_TEMPORARY=0 entries
+ * correspond to an approved request. Never count history rows as network traffic.
+ */
+export function proxyCoverage(history,baseUrl,paths){
+  const fail={valid:false,observed:0,temporary:0};
+  if(!Array.isArray(history)||!Array.isArray(paths)||!paths.length||history.length>100)return fail;
+  const expected=new Set(paths),proxied=new Set(),ids=new Set();let temporary=0;
+  for(const row of history){
+    if(!row||!['0','1'].includes(String(row.type))||!/^\d+$/.test(String(row.id))||ids.has(String(row.id))||
+      typeof row.requestHeader!=='string'||typeof row.responseHeader!=='string')return fail;
+    ids.add(String(row.id));
+    const line=row.requestHeader.split(/\r?\n/)[0];
+    const match=/^GET (\S+) HTTP\/1\.[01]$/.exec(line);
+    if(!match)return fail;
+    let p;
+    try{const u=new URL(match[1],baseUrl);if(u.origin!==new URL(baseUrl).origin||u.search||u.hash)return fail;p=u.pathname}catch{return fail}
+    if(!expected.has(p)||!/^HTTP\/1\.[01] 2\d\d(?: |\r?\n)/.test(row.responseHeader))return fail;
+    if(String(row.type)==='0'){temporary++;continue}
+    if(proxied.has(p))return fail;
+    proxied.add(p);
+  }
+  return {valid:proxied.size===expected.size,observed:proxied.size,temporary};
+}
