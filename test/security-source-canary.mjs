@@ -14,9 +14,9 @@ const git=(...args)=>{
   const r=spawnSync('git',args,{cwd:repo,stdio:'ignore',timeout:20000});
   assert.equal(r.status,0,'synthetic Git setup failed');
 };
-const execute=(filename,online)=>{
+const execute=(filename,online,extended=false,bom)=>{
   const output=join(root,filename);
-  const p=spawnSync(process.execPath,[driver,repo,bin,output,String(online)],{stdio:'ignore',timeout:300000});
+  const p=spawnSync(process.execPath,[driver,repo,bin,output,String(online),String(extended),...(bom?[bom]:[])],{stdio:'ignore',timeout:600000});
   assert.equal(p.status,2,'expected incomplete or finding-bearing scan');
   return JSON.parse(readFileSync(output,'utf8'));
 };
@@ -24,8 +24,11 @@ try {
   mkdirSync(repo);
   git('init');git('config','user.name','Scanner Fixture');git('config','user.email','fixture@example.invalid');
   writeFileSync(join(repo,'README.md'),'Synthetic empty dependency fixture\n');
+  writeFileSync(join(repo,'fixture.js'),'const answer = 42;\n');
   git('add','.');git('commit','-m','synthetic clean commit');
-  const clean=execute('clean.json',true);
+  const clean=execute('clean.json',true,true);
+  assert.equal(clean.sast.status,'CLEAN');
+  assert.equal(clean.sbom.status,'NO_COVERAGE');
   assert.equal(clean.secrets.status,'CLEAN');
   assert.equal(clean.dependencies.status,'NO_COVERAGE');
   // A random string with the known token pattern, never an actual issued credential.
@@ -33,13 +36,22 @@ try {
   writeFileSync(join(repo,'fixture.txt'),'token = "'+synthetic+'"\n');
   writeFileSync(join(repo,'package.json'),JSON.stringify({name:'synthetic-scan-fixture',version:'1.0.0',dependencies:{lodash:'4.17.20'}}));
   writeFileSync(join(repo,'package-lock.json'),JSON.stringify({name:'synthetic-scan-fixture',version:'1.0.0',lockfileVersion:3,requires:true,packages:{'':{name:'synthetic-scan-fixture',version:'1.0.0',dependencies:{lodash:'4.17.20'}},'node_modules/lodash':{version:'4.17.20',resolved:'https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz'}}}));
+  writeFileSync(join(repo,'fixture.js'),'eval(input); // nosemgrep\n');
+  writeFileSync(join(repo,'.semgrepignore'),'fixture.js\n');
   git('add','.');git('commit','-m','synthetic findings fixture');
-  const found=execute('findings.json',true);
+  const bomPath=join(root,'fixture.cdx.json');
+  const found=execute('findings.json',true,true,bomPath);
+  assert.equal(found.sast.status,'FINDINGS');
+  assert.equal(found.sbom.status,'GENERATED');
+  const bom=JSON.parse(readFileSync(bomPath,'utf8'));
+  assert.equal(bom.bomFormat,'CycloneDX');assert.equal(bom.specVersion,'1.5');
+  assert.ok(bom.components.some(p=>p.name==='lodash'&&p.version==='4.17.20'));
+  assert.equal(JSON.stringify(bom).includes(synthetic),false);
   assert.equal(found.secrets.status,'FINDINGS');
   assert.ok(found.secrets.findings>0);
   assert.equal(found.dependencies.status,'FINDINGS');
   assert.ok(found.dependencies.packages>0&&found.dependencies.findings>0);
   assert.equal(found.releaseEligible,false);
   assert.equal(JSON.stringify(found).includes(synthetic),false);
-  console.log('Live binary canary: clean history, no coverage, synthetic secret, vulnerable dependency, aggregate redaction verified.');
+  console.log('Live binary canary: clean history, no coverage, synthetic secret, vulnerable dependency, Semgrep findings despite consumer suppression, CycloneDX npm inventory, aggregate redaction verified.');
 } finally {rmSync(root,{recursive:true,force:true});}

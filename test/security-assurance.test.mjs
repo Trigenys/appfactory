@@ -50,3 +50,23 @@ test('every scoped lockfile must have coverage; never infer release eligibility'
  assert.equal(sourceGate({secrets:{status:'CLEAN'},dependencies:{status:'NOT_RUN'}}),false);
  assert.equal(sourceGate({secrets:{status:'CLEAN'},dependencies:clean}),true);
 });
+
+import { sastResult, componentBom, bomSummary } from '../security-assurance/sast-sbom.mjs';
+test('SAST rejects parse errors, missing paths and suppressed coverage',()=>{
+ const clean={results:[],errors:[],paths:{scanned:['/src/a.js']}};
+ assert.equal(sastResult(0,clean,['a.js']).status,'CLEAN');
+ assert.equal(sastResult(0,clean,['a.js','b.js']).status,'NO_COVERAGE');
+ assert.equal(sastResult(0,{...clean,errors:[{}]},['a.js']).status,'ERROR');
+ assert.equal(sastResult(1,{...clean,results:[{check_id:'rule',path:'a.js'}]},['a.js']).status,'FINDINGS');
+ assert.equal(sastResult(0,{...clean,results:[{check_id:'rule',path:'a.js'}]},['a.js']).status,'ERROR');
+});
+test('CycloneDX inventory includes clean and vulnerable npm components without fabricating a graph',()=>{
+ const fixture={results:[{packages:[{package:{ecosystem:'npm',name:'a',version:'1.0.0'}},{package:{ecosystem:'npm',name:'b',version:'2.0.0'},vulnerabilities:[{id:'fixture'}]}]}]};
+ const b=componentBom(rev,[fixture,fixture]);assert.equal(b.bomFormat,'CycloneDX');assert.equal(b.specVersion,'1.5');
+ assert.equal(b.components.length,2);assert.equal(b.dependencies,undefined);
+ assert.deepEqual(componentBom(rev,[fixture]),b);
+ assert.equal(bomSummary(rev,[fixture],'FINDINGS').status,'GENERATED');
+ assert.equal(bomSummary(rev,[fixture],'ERROR').status,'NO_COVERAGE');
+ assert.throws(()=>componentBom(rev,[{results:[{packages:[]}]}]));
+ assert.equal(bomSummary(rev,[{results:[{packages:[{package:{name:'x',version:'1',ecosystem:'Go'}}]}]}],'CLEAN').status,'ERROR');
+});

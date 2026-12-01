@@ -11,6 +11,12 @@
       "version": "2.7.1",
       "url": "https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64",
       "sha256": "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
+    },
+    "semgrep": {
+      "version": "1.187.0",
+      "image": "semgrep/semgrep@sha256:c4f4812643a1e6879b4148710805b88e84446cb7416eb0b0e515bb642c914341",
+      "platform": "linux/amd64",
+      "source": "https://hub.docker.com/layers/semgrep/semgrep/1.187.0-nonroot/images/sha256-c4f4812643a1e6879b4148710805b88e84446cb7416eb0b0e515bb642c914341"
     }
   }
 }
