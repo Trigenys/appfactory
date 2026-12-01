@@ -1,0 +1,16 @@
+rules:
+  - id: appfactory-js-dynamic-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Review dynamic code evaluation.
+    pattern: eval(...)
+  - id: appfactory-js-dynamic-function
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Review dynamic Function construction.
+    pattern: new Function(...)
+  - id: appfactory-js-document-write
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Review dynamic HTML output and contextual escaping.
+    pattern: document.write(...)
