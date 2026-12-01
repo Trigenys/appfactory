@@ -70,3 +70,23 @@ test('CycloneDX inventory includes clean and vulnerable npm components without f
  assert.throws(()=>componentBom(rev,[{results:[{packages:[]}]}]));
  assert.equal(bomSummary(rev,[{results:[{packages:[{package:{name:'x',version:'1',ecosystem:'Go'}}]}]}],'CLEAN').status,'ERROR');
 });
+
+import {trivyResult,passiveResult} from '../security-assurance/runtime-results.mjs';
+test('container coverage, image identity and result/exit consistency',()=>{
+ const fixture={ArtifactType:'container_image',Metadata:{ImageID:'sha256:'+'a'.repeat(64)},Results:[{Class:'lang-pkgs',Target:'fixture',Packages:[{Name:'fixture',Version:'1'}],Vulnerabilities:[{VulnerabilityID:'CVE-fixture',Severity:'HIGH'}]}]};
+ assert.equal(trivyResult(42,fixture).status,'FINDINGS');
+ assert.equal(trivyResult(0,fixture).status,'ERROR');
+ assert.equal(trivyResult(1,fixture).status,'ERROR');
+ assert.equal(trivyResult(0,{...fixture,Results:[]}).status,'NO_COVERAGE');
+ assert.equal(trivyResult(0,{...fixture,Metadata:{}}).status,'ERROR');
+ assert.equal(trivyResult(0,{...fixture,Results:[{...fixture.Results[0],Vulnerabilities:[]}]}).status,'CLEAN');
+});
+test('passive scan needs real request coverage, enabled scanners and drained queue',()=>{
+ const fixture={alerts:[{pluginId:'10020',risk:'Medium',url:'http://127.0.0.1:9000/'}],expectedRequests:1,observedRequests:1,pending:0,scannerCount:1,baseUrl:'http://127.0.0.1:9000'};
+ assert.equal(passiveResult(fixture).status,'FINDINGS');
+ assert.equal(passiveResult({...fixture,alerts:[]}).status,'CLEAN');
+ assert.equal(passiveResult({...fixture,pending:1}).status,'ERROR');
+ assert.equal(passiveResult({...fixture,scannerCount:0}).status,'ERROR');
+ assert.equal(passiveResult({...fixture,observedRequests:0}).status,'NO_COVERAGE');
+ assert.equal(passiveResult({...fixture,alerts:[{...fixture.alerts[0],url:'https://external.invalid/'}]}).status,'ERROR');
+});
