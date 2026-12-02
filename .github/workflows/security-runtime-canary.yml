@@ -1,0 +1,51 @@
+name: Security runtime scanner canary
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'security-assurance/runtime-*.json'
+      - 'security-assurance/runtime-*.mjs'
+      - 'security-assurance/install-runtime-scanners.sh'
+      - 'security-assurance/scan-container.mjs'
+      - 'security-assurance/passive-zap.mjs'
+      - 'test/security-zap-canary.mjs'
+      - '.github/workflows/security-runtime-canary.yml'
+permissions:
+  contents: read
+concurrency:
+  group: security-runtime-canary-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  canary:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install verified release archives
+        run: bash security-assurance/install-runtime-scanners.sh "$RUNNER_TEMP/runtime-scanners"
+      - name: Build synthetic archive without running image
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          mkdir -p "$fixture/app/node_modules/lodash"
+          printf '%s\n' '{"name":"lodash","version":"4.17.20"}' > "$fixture/app/node_modules/lodash/package.json"
+          printf '%s\n' 'FROM scratch' 'COPY app /app' > "$fixture/Dockerfile"
+          docker build --network=none -t appfactory-runtime-fixture:local "$fixture"
+          docker save appfactory-runtime-fixture:local -o "$RUNNER_TEMP/fixture.tar"
+          rm -rf "$fixture"
+      - name: Trivy actual archive scan
+        run: |
+          set -euo pipefail
+          rc=0
+          node security-assurance/scan-container.mjs "$RUNNER_TEMP/runtime-scanners/trivy" "$RUNNER_TEMP/fixture.tar" "$RUNNER_TEMP/container-summary.json" true || rc=$?
+          test "$rc" = 2
+          node -e 'const assert=require("node:assert/strict"); const r=require(process.argv[1]);assert.equal(r.status,"FINDINGS");assert.ok(r.packages>0&&r.findings>0);assert.equal(r.releaseEligible,false);console.log("Trivy canary: archived fixture vulnerability detected without running image.")' "$RUNNER_TEMP/container-summary.json"
+      - name: ZAP passive canary in loopback-only network namespace
+        run: |
+          set -euo pipefail
+          # Privilege is used only to create the namespace on the ephemeral runner.
+          # The scanner and fixture run as the original unprivileged runner user.
+          sudo unshare --net -- bash -c 'ip link set lo up; exec runuser -u "$SUDO_USER" -- "$1" "$2" "$3"' _ "$(command -v node)" "$PWD/test/security-zap-canary.mjs" "$RUNNER_TEMP/runtime-scanners"

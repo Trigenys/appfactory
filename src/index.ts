@@ -1377,3 +1377,4 @@ export default {
 };
 
 export { SeoGitHubBroker } from "./seo-github-broker";
+export { RoadmapBroker } from "./roadmap-broker";
