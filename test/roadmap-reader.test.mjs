@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import ts from "typescript";
+const source=fs.readFileSync("src/roadmap-reader.ts","utf8");
+const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const {readRoadmap,roadmapIssue}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
+const sha="a".repeat(40);
+const response=(x,headers={})=>new Response(JSON.stringify(x),{headers});
+const file=x=>response({type:"file",encoding:"base64",content:Buffer.from(JSON.stringify(x)).toString("base64")});
+function mock({deny=false,paginate=false}={}){
+ const calls=[];
+ const f=async(url,init)=>{
+  calls.push({url,method:init.method,body:init.body});
+  if(url.endsWith("/installation"))return deny?new Response(null,{status:404}):response({id:7});
+  if(url.endsWith("/access_tokens")) {
+   assert.deepEqual(JSON.parse(init.body),{repositories:["CamerSchool"],permissions:{contents:"read",issues:"read"}});
+   return response({token:"fixture-token"});
+  }
+  assert.equal(init.headers.Authorization,"Bearer fixture-token");
+  assert.equal(init.method,"GET");
+  assert.equal(init.redirect,"manual");
+  if(url.includes("/git/ref/"))return response({object:{sha}});
+  if(url.includes("/contents/.appfactory/")){assert.ok(url.endsWith(sha));return file({schemaVersion:1,id:"schoolos"});}
+  if(url.includes("/contents/.github/")){assert.ok(url.endsWith(sha));return file({project:{title:"SchoolOS Development"},issueOverrides:{"2":{priority:"P1",phase:"MVP"}}});}
+  if(url.includes("/issues?"))return response([{number:2,title:"[Epic E00] Cadrage",state:"open",body:"<!-- appfactory-project\npriority: P0\nphase: Cadrage\n-->"},{number:3,title:"PR",state:"closed",pull_request:{}}],paginate?{link:'<https://example.invalid>; rel="next"'}:{});
+  throw Error("unexpected URL");
+ };
+ return {calls,f};
+}
+test("allowlist rejects arbitrary repositories without minting token",async()=>{
+ assert.deepEqual(await readRoadmap("other/repo",async()=>{throw Error("must not mint");}),{status:"denied"});
+});
+test("scoped read-only token, pinned contents, sanitized issue metadata, no token in response",async()=>{
+ const {f,calls}=mock();const r=await readRoadmap("schoolos",async()=>"fixture-jwt",f);
+ assert.equal(r.status,"ok");assert.equal(r.commit,sha);assert.equal(r.issues.length,1);
+ assert.deepEqual(r.issues[0],{number:2,title:"[Epic E00] Cadrage",state:"open",priority:"P0",phase:"Cadrage",kind:"epic"});
+ assert.ok(!JSON.stringify(r).includes("fixture-token"));assert.equal(calls.filter(c=>c.method==="POST").length,1);
+});
+test("installation denial fails closed and incomplete paging does not publish a snapshot",async()=>{
+ assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({deny:true}).f),{status:"denied"});
+ assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({paginate:true}).f),{status:"unavailable"});
+});
+test("custom AppFactory marker and explicit metadata precedence",()=>{
+ const r=roadmapIssue({number:5,title:"[Story] X",state:"closed",body:"<!-- my.marker\nphase: POC\n-->"},{metadataCommentKey:"my.marker",issueOverrides:{"5":{priority:"P1",phase:"MVP"}}});
+ assert.equal(r.phase,"POC");assert.equal(r.priority,"P1");assert.equal(r.kind,"story");
+});
