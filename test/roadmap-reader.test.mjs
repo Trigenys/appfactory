@@ -4,7 +4,7 @@ import test from "node:test";
 import ts from "typescript";
 const source=fs.readFileSync("src/roadmap-reader.ts","utf8");
 const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {readRoadmap,roadmapIssue}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
+const {readRoadmap,roadmapIssue,roadmapAppCredentials}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
 const sha="a".repeat(40);
 const response=(x,headers={})=>new Response(JSON.stringify(x),{headers});
 const file=x=>response({type:"file",encoding:"base64",content:Buffer.from(JSON.stringify(x)).toString("base64")});
@@ -91,4 +91,20 @@ test("JWT, optional plan and pagination diagnostics never include exception text
  assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",uniquePages,e=>events.push(e)),{status:"unavailable"});
  assert.deepEqual(events.splice(0),[{stage:"pagination",status:"unavailable"}]);
  assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({deny:true}).f,()=>{throw Error("logging failure");}),{status:"denied"});
+});
+
+test("dedicated roadmap credentials never inherit the organization signing key", () => {
+ const env={GITHUB_APP_ID:"100",GITHUB_PRIVATE_KEY:"org-key",GITHUB_PRIVATE_KEY_PKCS8:"org-fallback",SCHOOLOS_GITHUB_APP_ID:" 200\r\n",SCHOOLOS_GITHUB_PRIVATE_KEY:"school-key"};
+ assert.deepEqual(roadmapAppCredentials("schoolos",env),{GITHUB_APP_ID:"200",GITHUB_PRIVATE_KEY:"school-key"});
+ assert.deepEqual(roadmapAppCredentials("virtual-learn",env),{GITHUB_APP_ID:"100",GITHUB_PRIVATE_KEY:"org-key",GITHUB_PRIVATE_KEY_PKCS8:"org-fallback"});
+ for(const patch of [{SCHOOLOS_GITHUB_APP_ID:undefined},{SCHOOLOS_GITHUB_PRIVATE_KEY:undefined},{SCHOOLOS_GITHUB_PRIVATE_KEY:" "},{SCHOOLOS_GITHUB_APP_ID:"invalid"},{SCHOOLOS_GITHUB_APP_ID:"100"}]){
+  assert.throws(()=>roadmapAppCredentials("schoolos",{...env,...patch}),/identity unavailable/);
+ }
+ assert.throws(()=>roadmapAppCredentials("unknown",env),/Unknown roadmap project/);
+});
+test("missing SchoolOS identity fails before GitHub calls without leaking credentials",async()=>{
+ const events=[];
+ const result=await readRoadmap("schoolos",async()=>{roadmapAppCredentials("schoolos",{GITHUB_APP_ID:"100",GITHUB_PRIVATE_KEY:"org-key"});throw Error("unexpected");},()=>{assert.fail("must not call GitHub");},e=>events.push(e));
+ assert.deepEqual(result,{status:"unavailable"});
+ assert.deepEqual(events,[{stage:"jwt",status:"unavailable"}]);
 });
