@@ -8,7 +8,7 @@ const {readRoadmap,roadmapIssue}=await import("data:text/javascript;base64,"+Buf
 const sha="a".repeat(40);
 const response=(x,headers={})=>new Response(JSON.stringify(x),{headers});
 const file=x=>response({type:"file",encoding:"base64",content:Buffer.from(JSON.stringify(x)).toString("base64")});
-function mock({deny=false,paginate=false}={}){
+function mock({deny=false,paginate=false,planning=null,planningError=0}={}){
  const calls=[];
  const f=async(url,init)=>{
   calls.push({url,method:init.method,body:init.body});
@@ -21,6 +21,7 @@ function mock({deny=false,paginate=false}={}){
   assert.equal(init.method,"GET");
   assert.equal(init.redirect,"manual");
   if(url.includes("/git/ref/"))return response({object:{sha}});
+  if(url.includes("/contents/.appfactory/project-planning.json")){assert.ok(url.endsWith(sha));return planningError?new Response(null,{status:planningError}):planning===null?new Response(null,{status:404}):file(planning);}
   if(url.includes("/contents/.appfactory/")){assert.ok(url.endsWith(sha));return file({schemaVersion:1,id:"schoolos"});}
   if(url.includes("/contents/.github/")){assert.ok(url.endsWith(sha));return file({project:{title:"SchoolOS Development"},issueOverrides:{"2":{priority:"P1",phase:"MVP"}}});}
   if(url.includes("/issues?"))return response([{number:2,title:"[Epic E00] Cadrage",state:"open",body:"<!-- appfactory-project\npriority: P0\nphase: Cadrage\n-->"},{number:3,title:"PR",state:"closed",pull_request:{}}],paginate?{link:'<https://example.invalid>; rel="next"'}:{});
@@ -44,4 +45,16 @@ test("installation denial fails closed and incomplete paging does not publish a 
 test("custom AppFactory marker and explicit metadata precedence",()=>{
  const r=roadmapIssue({number:5,title:"[Story] X",state:"closed",body:"<!-- my.marker\nphase: POC\n-->"},{metadataCommentKey:"my.marker",issueOverrides:{"5":{priority:"P1",phase:"MVP"}}});
  assert.equal(r.phase,"POC");assert.equal(r.priority,"P1");assert.equal(r.kind,"story");
+});
+
+test("optional planning is pinned, backward compatible and failure-isolated",async()=>{
+ const plan={version:1,projectId:"schoolos",status:"proposed",activities:[]};
+ const {f,calls}=mock({planning:plan});const r=await readRoadmap("schoolos",async()=>"jwt",f);
+ assert.equal(r.status,"ok");assert.equal(r.planningState,"available");assert.deepEqual(r.planning,plan);
+ assert.equal(calls.filter(c=>c.url.includes("project-planning.json")).length,1);
+ for(const [options,state] of [[{},"missing"],[{planning:{...plan,projectId:"other"}},"invalid"],[{planningError:503},"unavailable"]]){
+  const value=await readRoadmap("schoolos",async()=>"jwt",mock(options).f);
+  assert.equal(value.status,"ok");assert.equal(value.planningState,state);assert.ok(!("planning" in value));
+ }
+ assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({planningError:401}).f),{status:"denied"});
 });
