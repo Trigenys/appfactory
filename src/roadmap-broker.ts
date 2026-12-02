@@ -10,6 +10,9 @@ export class RoadmapBroker extends WorkerEntrypoint<Env> {
     return Object.keys(ROADMAP_SOURCES);
   }
   async readRoadmap(projectId: string) {
-    return readRoadmap(projectId, () => createGitHubAppJwt(this.env));
+    return readRoadmap(projectId, () => createGitHubAppJwt(this.env), fetch, event => {
+      // IDs come from the fixed registry; no raw GitHub responses or credentials.
+      if (Object.hasOwn(ROADMAP_SOURCES, projectId)) console.warn("roadmap_upstream_failure", JSON.stringify({projectId,...event}));
+    });
   }
 }

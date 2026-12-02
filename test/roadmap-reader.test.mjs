@@ -58,3 +58,37 @@ test("optional planning is pinned, backward compatible and failure-isolated",asy
  }
  assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({planningError:401}).f),{status:"denied"});
 });
+
+test("bounded diagnostics distinguish installation, token, refs, files and issues",async()=>{
+ const stages=[
+  ["installation","/installation",404,"denied"],
+  ["token","/access_tokens",422,"unavailable"],
+  ["ref","/git/ref/",403,"denied"],
+  ["manifest","/contents/.appfactory/roadmap.json",404,"denied"],
+  ["config","/contents/.github/project-config.json",503,"unavailable"],
+  ["issues","/issues?",429,"unavailable"]
+ ];
+ for(const [stage,pattern,httpStatus,status] of stages){
+  const events=[];const {f}=mock();
+  const r=await readRoadmap("schoolos",async()=>"jwt-secret",(url,init)=>url.includes(pattern)?Promise.resolve(new Response("private response",{status:httpStatus})):f(url,init),event=>events.push(event));
+  assert.deepEqual(r,{status});
+  assert.deepEqual(events,[{stage,status,httpStatus}]);
+  assert.ok(!JSON.stringify(events).includes("private response"));
+ }
+});
+test("JWT, optional plan and pagination diagnostics never include exception text",async()=>{
+ const events=[];
+ assert.deepEqual(await readRoadmap("schoolos",async()=>{throw Error("secret");},mock().f,e=>events.push(e)),{status:"unavailable"});
+ assert.deepEqual(events.splice(0),[{stage:"jwt",status:"unavailable"}]);
+ const r=await readRoadmap("schoolos",async()=>"jwt",mock({planningError:503}).f,e=>events.push(e));
+ assert.equal(r.status,"ok");assert.equal(r.planningState,"unavailable");
+ assert.deepEqual(events.splice(0),[{stage:"planning",status:"unavailable",httpStatus:503}]);
+ assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({paginate:true}).f,e=>events.push(e)),{status:"unavailable"});
+ // Repeated page IDs fail during issue validation; unique pages test exhaustion.
+ assert.deepEqual(events.splice(0),[{stage:"issues",status:"unavailable"}]);
+ const {f}=mock();
+ const uniquePages=(url,init)=>url.includes("/issues?")?Promise.resolve(response([{number:Number(new URL(url).searchParams.get("page")),title:"Fixture",state:"open"}],{link:'<https://example.invalid>; rel="next"'})):f(url,init);
+ assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",uniquePages,e=>events.push(e)),{status:"unavailable"});
+ assert.deepEqual(events.splice(0),[{stage:"pagination",status:"unavailable"}]);
+ assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({deny:true}).f,()=>{throw Error("logging failure");}),{status:"denied"});
+});
