@@ -26,7 +26,7 @@ function valueString(value: unknown, max = 250): string {
 function optionalString(value: unknown): string | null {
   return typeof value === "string" && value.trim() && value.length <= 100 ? value.trim() : null;
 }
-async function request(fetcher: typeof fetch, token: string, path: string, body?: unknown): Promise<{ data: unknown; next: boolean }> {
+async function request(fetcher: typeof fetch, token: string, path: string, body?: unknown, optionalFile = false): Promise<{ data: unknown; next: boolean }> {
   const response = await fetcher(API + path, {
     method: body === undefined ? "GET" : "POST",
     headers: {
@@ -40,6 +40,7 @@ async function request(fetcher: typeof fetch, token: string, path: string, body?
     redirect: "manual",
     signal: AbortSignal.timeout(12_000),
   });
+  if (optionalFile && response.status === 404) return { data: null, next: false };
   // A definite permission denial or missing source cannot authorize serving an old private snapshot.
   if (response.status === 401 || response.status === 404 ||
       (response.status === 403 && response.headers.get("x-ratelimit-remaining") !== "0" && !response.headers.has("retry-after"))) {
@@ -82,6 +83,7 @@ export type RoadmapIssue = { number: number; title: string; state: "open" | "clo
 type RoadmapSuccess = {
   status: "ok"; repository: string; commit: string; observedAt: string;
   manifest: unknown; projectName: string | null; issues: RoadmapIssue[];
+  planning?: unknown; planningState?: "missing" | "available" | "invalid" | "unavailable";
 };
 export type RoadmapReadResult = RoadmapSuccess | { status: "denied" | "unavailable" | "invalid" };
 
@@ -138,6 +140,21 @@ export async function readRoadmap(
     ]);
     const manifest = object(contentFile(manifestRes.data));
     if (manifest.schemaVersion !== 1 || manifest.id !== projectId) throw new ReadError("invalid");
+    // Optional planning is read with the same restricted token and exact ref.
+    // Only its absence is nonfatal; explicit authorization denial fails closed.
+    let planning: unknown;
+    let planningState: NonNullable<RoadmapSuccess["planningState"]> = "missing";
+    try {
+      const file = await request(fetcher, token, path + "/contents/.appfactory/project-planning.json?ref=" + commit, undefined, true);
+      if (file.data !== null) {
+        const plan = object(contentFile(file.data));
+        if (plan.version !== 1 || plan.projectId !== projectId) throw new ReadError("invalid");
+        planning = plan; planningState = "available";
+      }
+    } catch (error) {
+      if (error instanceof ReadError && error.code === "denied") throw error;
+      planningState = error instanceof ReadError && error.code === "invalid" ? "invalid" : "unavailable";
+    }
     const config = object(contentFile(configRes.data));
     const project = object(config.project);
     const issues: RoadmapIssue[] = [];
@@ -153,7 +170,8 @@ export async function readRoadmap(
         issues.push(issue);
       }
       if (!result.next) return { status: "ok", repository: source.repository, commit,
-        observedAt: new Date().toISOString(), manifest, projectName: optionalString(project.title), issues };
+        observedAt: new Date().toISOString(), manifest, projectName: optionalString(project.title), issues,
+        planningState, ...(planningState === "available" ? { planning } : {}) };
     }
     // Never silently present a truncated issue list as complete.
     throw new ReadError("unavailable");
