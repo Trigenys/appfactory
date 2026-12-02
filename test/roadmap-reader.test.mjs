@@ -84,6 +84,11 @@ test("JWT, optional plan and pagination diagnostics never include exception text
  assert.equal(r.status,"ok");assert.equal(r.planningState,"unavailable");
  assert.deepEqual(events.splice(0),[{stage:"planning",status:"unavailable",httpStatus:503}]);
  assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({paginate:true}).f,e=>events.push(e)),{status:"unavailable"});
+ // Repeated page IDs fail during issue validation; unique pages test exhaustion.
+ assert.deepEqual(events.splice(0),[{stage:"issues",status:"unavailable"}]);
+ const {f}=mock();
+ const uniquePages=(url,init)=>url.includes("/issues?")?Promise.resolve(response([{number:Number(new URL(url).searchParams.get("page")),title:"Fixture",state:"open"}],{link:'<https://example.invalid>; rel="next"'})):f(url,init);
+ assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",uniquePages,e=>events.push(e)),{status:"unavailable"});
  assert.deepEqual(events.splice(0),[{stage:"pagination",status:"unavailable"}]);
  assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({deny:true}).f,()=>{throw Error("logging failure");}),{status:"denied"});
 });
