@@ -124,7 +124,7 @@ function pemToPkcs8(pem: string): ArrayBuffer {
   );
 }
 
-export async function createGitHubAppJwt(env: Env): Promise<string> {
+export async function createGitHubAppJwt(env: Pick<Env, "GITHUB_APP_ID" | "GITHUB_PRIVATE_KEY" | "GITHUB_PRIVATE_KEY_PKCS8">): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const header = base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const payload = base64Url(

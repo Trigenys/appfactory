@@ -3,6 +3,27 @@ export const ROADMAP_SOURCES = {
   schoolos: { repository: "EagleFox31/CamerSchool", branch: "main" },
   "virtual-learn": { repository: "Trigenys/Virtual-Learn", branch: "main" },
 } as const;
+type AppCredentials = { GITHUB_APP_ID: string; GITHUB_PRIVATE_KEY?: string; GITHUB_PRIVATE_KEY_PKCS8?: string };
+type RoadmapCredentials = AppCredentials & { SCHOOLOS_GITHUB_APP_ID?: string; SCHOOLOS_GITHUB_PRIVATE_KEY?: string };
+
+// Credential routing is fixed to the reviewed project registry, not caller-supplied owners.
+// Never fall back to the privileged organization app for a personal repository.
+export function roadmapAppCredentials(projectId: string, env: RoadmapCredentials): AppCredentials {
+  if (projectId === "schoolos") {
+    const id = env.SCHOOLOS_GITHUB_APP_ID?.trim();
+    const key = env.SCHOOLOS_GITHUB_PRIVATE_KEY;
+    if (!id || !/^[0-9]+$/.test(id) || !key?.trim() || id === env.GITHUB_APP_ID.trim()) {
+      throw new Error("SchoolOS roadmap identity unavailable");
+    }
+    return { GITHUB_APP_ID: id, GITHUB_PRIVATE_KEY: key };
+  }
+  if (projectId === "virtual-learn") return {
+    GITHUB_APP_ID: env.GITHUB_APP_ID,
+    GITHUB_PRIVATE_KEY: env.GITHUB_PRIVATE_KEY,
+    GITHUB_PRIVATE_KEY_PKCS8: env.GITHUB_PRIVATE_KEY_PKCS8,
+  };
+  throw new Error("Unknown roadmap project");
+}
 type Source = (typeof ROADMAP_SOURCES)[keyof typeof ROADMAP_SOURCES];
 const API = "https://api.github.com";
 const SHA = /^[a-f0-9]{40}$/;
@@ -134,7 +155,7 @@ export async function readRoadmap(
   };
   try {
     // Find the installation for the exact repo, not the global installation id.
-    // This works across the personal and organization owners only if the app is installed on both.
+    // The broker supplies the dedicated identity for this allowlisted repository.
     const jwt = await mintAppJwt();
     stage = "installation";
     const installation = object((await request(fetcher, jwt, path + "/installation")).data);
