@@ -8,9 +8,13 @@ const API = "https://api.github.com";
 const SHA = /^[a-f0-9]{40}$/;
 const MAX_JSON = 2_000_000;
 const MAX_PAGES = 3;
+type Stage = "jwt" | "installation" | "token" | "ref" | "manifest" | "config" | "planning" | "issues" | "pagination";
+type Diagnostic = { stage: Stage; status: "denied" | "unavailable" | "invalid"; httpStatus?: number };
+type Reporter = (event: Diagnostic) => void;
+
 
 class ReadError extends Error {
-  constructor(readonly code: "denied" | "unavailable" | "invalid") {
+  constructor(readonly code: "denied" | "unavailable" | "invalid", readonly httpStatus?: number) {
     super("ROADMAP_" + code.toUpperCase());
   }
 }
@@ -44,9 +48,9 @@ async function request(fetcher: typeof fetch, token: string, path: string, body?
   // A definite permission denial or missing source cannot authorize serving an old private snapshot.
   if (response.status === 401 || response.status === 404 ||
       (response.status === 403 && response.headers.get("x-ratelimit-remaining") !== "0" && !response.headers.has("retry-after"))) {
-    throw new ReadError("denied");
+    throw new ReadError("denied", response.status);
   }
-  if (!response.ok) throw new ReadError("unavailable");
+  if (!response.ok) throw new ReadError("unavailable", response.status);
   const declared = Number(response.headers.get("content-length"));
   if (declared > MAX_JSON || !response.body) throw new ReadError("invalid");
   const reader = response.body.getReader();
@@ -116,32 +120,44 @@ export function roadmapIssue(raw: unknown, config: Record<string, unknown>): Roa
 }
 export async function readRoadmap(
   projectId: string, mintAppJwt: () => Promise<string>, fetcher: typeof fetch = (...a) => fetch(...a),
+  report: Reporter = () => {},
 ): Promise<RoadmapReadResult> {
   if (!Object.hasOwn(ROADMAP_SOURCES, projectId)) return { status: "denied" };
   const source: Source = ROADMAP_SOURCES[projectId as keyof typeof ROADMAP_SOURCES];
   const path = "/repos/" + source.repository;
+  let stage: Stage = "jwt";
+  const diagnose = (error: unknown) => {
+    const status = error instanceof ReadError ? error.code : "unavailable";
+    // Never report request URL, response body, exception text or credentials.
+    try { report({stage,status,...(error instanceof ReadError && error.httpStatus !== undefined ? {httpStatus:error.httpStatus} : {})}); } catch { /* logging cannot change authorization */ }
+    return status;
+  };
   try {
     // Find the installation for the exact repo, not the global installation id.
     // This works across the personal and organization owners only if the app is installed on both.
     const jwt = await mintAppJwt();
+    stage = "installation";
     const installation = object((await request(fetcher, jwt, path + "/installation")).data);
     if (typeof installation.id !== "number" || !Number.isSafeInteger(installation.id) || installation.id < 1) throw new ReadError("invalid");
+    stage = "token";
     const tokenResponse = object((await request(fetcher, jwt, "/app/installations/" + installation.id + "/access_tokens", {
       repositories: [source.repository.split("/")[1]],
       permissions: { contents: "read", issues: "read" },
     })).data);
     const token = valueString(tokenResponse.token, 1024);
+    stage = "ref";
     const ref = object((await request(fetcher, token, path + "/git/ref/heads/" + source.branch)).data);
     const commit = valueString(object(ref.object).sha, 40);
     if (!SHA.test(commit)) throw new ReadError("invalid");
-    const [manifestRes, configRes] = await Promise.all([
-      request(fetcher, token, path + "/contents/.appfactory/roadmap.json?ref=" + commit),
-      request(fetcher, token, path + "/contents/.github/project-config.json?ref=" + commit),
-    ]);
-    const manifest = object(contentFile(manifestRes.data));
+    stage = "manifest";
+    const manifest = object(contentFile((await request(fetcher, token, path + "/contents/.appfactory/roadmap.json?ref=" + commit)).data));
     if (manifest.schemaVersion !== 1 || manifest.id !== projectId) throw new ReadError("invalid");
+    stage = "config";
+    const config = object(contentFile((await request(fetcher, token, path + "/contents/.github/project-config.json?ref=" + commit)).data));
+    const project = object(config.project);
     // Optional planning is read with the same restricted token and exact ref.
     // Only its absence is nonfatal; explicit authorization denial fails closed.
+    stage = "planning";
     let planning: unknown;
     let planningState: NonNullable<RoadmapSuccess["planningState"]> = "missing";
     try {
@@ -153,10 +169,9 @@ export async function readRoadmap(
       }
     } catch (error) {
       if (error instanceof ReadError && error.code === "denied") throw error;
-      planningState = error instanceof ReadError && error.code === "invalid" ? "invalid" : "unavailable";
+      planningState = diagnose(error) === "invalid" ? "invalid" : "unavailable";
     }
-    const config = object(contentFile(configRes.data));
-    const project = object(config.project);
+    stage = "issues";
     const issues: RoadmapIssue[] = [];
     const seen = new Set<number>();
     for (let page = 1; page <= MAX_PAGES; page++) {
@@ -174,8 +189,9 @@ export async function readRoadmap(
         planningState, ...(planningState === "available" ? { planning } : {}) };
     }
     // Never silently present a truncated issue list as complete.
+    stage = "pagination";
     throw new ReadError("unavailable");
   } catch (error) {
-    return { status: error instanceof ReadError ? error.code : "unavailable" };
+    return { status: diagnose(error) };
   }
 }
