@@ -1,5 +1,5 @@
 import { AuthenticationError, authenticateInterserviceSecret, authenticateDatabaseLease, authenticateNeonProvisioning, authenticateInfrastructureMutation, authenticateMutation, type GitHubOidcClaims } from "./auth";
-import { authenticateD1Documents } from "./auth";
+import { authenticateD1Documents, authenticateStudioStagingR2, validateStudioStagingR2Intent, STUDIO_R2_INTENT_PATH } from "./auth";
 import { handleD1DocumentRequest, D1BrokerError } from "./d1-document-broker";
 import { issueDatabaseLease, DatabaseLeaseError } from "./database-lease";
 import { provisionApprovedNeon, NeonProvisioningError } from "./neon-provisioning";
@@ -1286,15 +1286,31 @@ export default {
 
     if (request.method === "POST" && url.pathname === "/infrastructure/r2/studio-staging/prepare") {
       try {
-        const claims = await authenticateNeonProvisioning(request, {...env, ENVIRONMENT:"production"});
+        const claims = await authenticateStudioStagingR2(request, env);
         let body: unknown;
         try { body = await request.json(); }
         catch { return json({error:"INVALID_JSON"},400); }
-        validateStudioHyperdrivePreparation(claims, body);
+        // Preserve the established exact body validation; only this route accepts push.
+        validateStudioHyperdrivePreparation({...claims,event_name:"workflow_dispatch"}, body);
         const token = await getInstallationToken(env);
         const repository = await repositoryByFullName(token, "Trigenys/trigenys-studio");
         if (repository.full_name !== "Trigenys/trigenys-studio" || repository.default_branch !== "main")
           return json({error:"R2_STAGING_RECOVERY_REQUIRED"},409);
+        if (claims.event_name === "push") {
+          // The signed triggering SHA must contain the reviewed declaration, and
+          // current main must still authorize it (a reverted intent cannot replay).
+          for (const ref of [claims.sha!, "main"]) {
+            const file=await readGitHubFile(token,repository,STUDIO_R2_INTENT_PATH,ref);
+            let intent:unknown;
+            try {
+              if(!file || file.encoding!=="base64" || file.content.length>4096)throw Error("intent");
+              intent=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(file.content.replace(/\s/g,"")),c=>c.charCodeAt(0))));
+            } catch {
+              return json({error:"STUDIO_STAGING_R2_INTENT_INVALID"},403);
+            }
+            validateStudioStagingR2Intent(intent);
+          }
+        }
         const result = await prepareStudioStagingR2(env, {
           read: async () => {
             const file = await readGitHubFile(token, repository, STUDIO_R2_MARKER_PATH);
