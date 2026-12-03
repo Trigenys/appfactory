@@ -305,11 +305,12 @@ export async function repositoryByFullName(
 export async function readGitHubFile(
   token: string,
   repository: GitHubRepository,
-  path: string
+  path: string,
+  ref?: string
 ): Promise<GitHubFile | null> {
   const [owner, repo] = repository.full_name.split("/");
   const endpoint =
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${path}`;
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${path}` + (ref ? "?ref="+encodeURIComponent(ref) : "");
   const response = await fetch(`${GITHUB_API}${endpoint}`, {
     headers: {
       Accept: "application/vnd.github+json",
