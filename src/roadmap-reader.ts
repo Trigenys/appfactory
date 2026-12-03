@@ -239,8 +239,7 @@ export async function readRoadmap(
 
 
 // Fixed pilot source; never accept caller-provided repository, URL or token scope.
-// This probe establishes discovery metadata only. ZIP contents and approval
-// provenance are not yet validated, so no snapshot is returned to Studio.
+// Metadata-only discovery or validated read through the same fixed pilot.
 const RECONCILIATION_PILOT = "Trigenys/trigenys-seo-monitor";
 const RECONCILIATION_ARTIFACT = "appfactory-issue-reconciliation-v1";
 const RECONCILIATION_WORKFLOW = ".github/workflows/project-automation.yml";
@@ -265,12 +264,23 @@ export async function probeReconciliationPilot(mintAppJwt:()=>Promise<string>, f
     const token=valueString(issued.token,1024);
     const scoped=object(issued.permissions??{});
     if(scoped.actions!=="read"||Object.values(scoped).some(p=>p==="write"))throw new ReadError("denied");
-    const list=object((await request(fetcher,token,path+"/actions/workflows/project-automation.yml/runs?branch=main&event=workflow_dispatch&status=success&per_page=5")).data);
-    if(!Array.isArray(list.workflow_runs)||list.workflow_runs.length>5)throw new ReadError("invalid");
-    for(const raw of list.workflow_runs){
-      const run=object(raw);
+    // Read both allowed trigger classes separately: issue/PR sync runs must
+    // never crowd out scheduled reports. Bound the search to ten run records.
+    const runs: Record<string,unknown>[]=[];
+    const seenRuns=new Set<number>();
+    for(const event of ["workflow_dispatch","schedule"]){
+      const list=object((await request(fetcher,token,path+"/actions/workflows/project-automation.yml/runs?branch=main&event="+event+"&status=success&per_page=5")).data);
+      if(!Array.isArray(list.workflow_runs)||list.workflow_runs.length>5)throw new ReadError("invalid");
+      for(const raw of list.workflow_runs){
+        const run=object(raw);
+        if(!positiveId(run.id)||seenRuns.has(run.id)||run.event!==event)throw new ReadError("invalid");
+        seenRuns.add(run.id);runs.push(run);
+      }
+    }
+    runs.sort((a,b)=>Number(b.id)-Number(a.id));
+    for(const run of runs){
       if(!positiveId(run.id)||!positiveId(run.run_attempt)||run.path!==RECONCILIATION_WORKFLOW||
-        run.event!=="workflow_dispatch"||run.head_branch!=="main"||run.status!=="completed"||run.conclusion!=="success"||
+        (run.event!=="workflow_dispatch"&&run.event!=="schedule")||run.head_branch!=="main"||run.status!=="completed"||run.conclusion!=="success"||
         typeof run.head_sha!=="string"||!SHA.test(run.head_sha))throw new ReadError("invalid");
       const repository=object(run.repository),head=object(run.head_repository);
       if(repository.full_name!==RECONCILIATION_PILOT||head.full_name!==RECONCILIATION_PILOT||
@@ -412,7 +422,7 @@ async function downloadReconciliationSnapshot(fetcher:typeof fetch,token:string,
   // GitHub REST run detail is the independent authority for the reusable runtime.
   const run=object((await request(fetcher,token,path+"/actions/runs/"+authority.runId)).data);
   if(run.id!==authority.runId||run.run_attempt!==authority.runAttempt||run.head_sha!==authority.workflowRevision||
-    run.path!==RECONCILIATION_WORKFLOW||run.event!=="workflow_dispatch"||run.head_branch!=="main"||run.status!=="completed"||run.conclusion!=="success"||
+    run.path!==RECONCILIATION_WORKFLOW||(run.event!=="workflow_dispatch"&&run.event!=="schedule")||run.head_branch!=="main"||run.status!=="completed"||run.conclusion!=="success"||
     object(run.repository).full_name!==authority.repository||object(run.head_repository).full_name!==authority.repository||
     !Array.isArray(run.referenced_workflows)||!run.referenced_workflows.some(raw=>{const ref=object(raw);return ref.path===APPROVED_RECONCILIATION_CALL&&ref.sha===APPROVED_RECONCILIATION_RUNTIME;}))throw new ReadError("invalid");
   const response=await fetcher(API+path+"/actions/artifacts/"+authority.artifactId+"/zip",{
