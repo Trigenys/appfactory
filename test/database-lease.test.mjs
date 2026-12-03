@@ -9,7 +9,9 @@ const leaseSource=fs.readFileSync("src/database-lease.ts","utf8");
 const types=fs.readFileSync("src/types.ts","utf8");
 const js=ts.transpileModule(leaseSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const {issueDatabaseLease}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
-const authJs=ts.transpileModule(auth,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const registry=fs.readFileSync("src/interservice-contracts.ts","utf8");
+const registryUrl="data:text/javascript;base64,"+Buffer.from(ts.transpileModule(registry,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString("base64");
+const authJs=ts.transpileModule(auth.replace('from "./interservice-contracts"','from "'+registryUrl+'"'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const {authorizeDatabaseLeaseClaims}=await import("data:text/javascript;base64,"+Buffer.from(authJs).toString("base64"));
 
 const seoClaims={repository:"Trigenys/trigenys-seo-monitor"};
