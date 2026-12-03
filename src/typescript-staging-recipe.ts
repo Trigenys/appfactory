@@ -4,6 +4,8 @@
  * trusted AppFactory inventory. Never derive them from caller-supplied config.
  * Strict JSON (a subset of JSONC) deliberately rejects ambiguous syntax.
  */
+import { r2BucketName } from "./r2-provisioning";
+
 export type StagingIdentity = Readonly<{
   repository: string;
   worker: string;
@@ -23,8 +25,10 @@ const allowed = (v: Record<string, unknown>, keys: string[]) =>
 
 export function qualifyTypeScriptStagingConfig(raw: string, identity: StagingIdentity): string {
   const slug = identity.repository.match(/^Trigenys\/([a-z0-9][a-z0-9-]{0,45})$/)?.[1];
+  let expectedBucket: string;
+  try { expectedBucket = r2BucketName(identity.repository, "staging"); } catch { return fail(); }
   if (!slug || identity.worker !== slug + "-staging-api" ||
-      identity.mediaBucket !== slug + "-staging-media" ||
+      identity.mediaBucket !== expectedBucket ||
       !/^[0-9a-f]{32}$/.test(identity.hyperdriveId) ||
       /^0+$/.test(identity.hyperdriveId)) return fail();
   let c: Record<string, unknown>;
