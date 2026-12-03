@@ -21,6 +21,7 @@ export interface NeonTarget {
   secretName: string;
   createMissing: boolean;
   auth?: NeonAuthTarget;
+  expectedHost?: string;
 }
 
 const SEO_TARGET: NeonTarget = {
@@ -198,12 +199,36 @@ export function approvedNeonTarget(env: Env, repository: string): NeonTarget {
   return target;
 }
 
+function isStudioStagingCaller(claims: GitHubOidcClaims): boolean {
+  return claims.repository === STUDIO_REPOSITORY &&
+    claims.workflow_ref === STUDIO_REPOSITORY + "/.github/workflows/appfactory-infrastructure-staging.yml@refs/heads/main";
+}
+
+function studioStagingTarget(env: Env): NeonTarget {
+  const branchId = env.STUDIO_STAGING_NEON_BRANCH_ID?.trim();
+  const host = env.STUDIO_STAGING_NEON_HOST?.trim();
+  if (!branchId || !/^br-[a-z0-9-]+$/.test(branchId) || branchId === STUDIO_PRODUCTION_TARGET.branchId ||
+      !host || !/^ep-[a-z0-9-]+(?:\.[a-z0-9-]+)+\.neon\.tech$/.test(host)) {
+    throw new NeonProvisioningError(503, "NEON_STAGING_NOT_QUALIFIED", "An independently qualified staging branch and endpoint are required.");
+  }
+  return { projectId: STUDIO_PRODUCTION_TARGET.projectId, branchId,
+    databaseName: "trigenys_studio_staging", roleName: "trigenys_studio_staging_owner",
+    workerName: "appfactory-api", secretName: "HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING",
+    createMissing: false, expectedHost: host };
+}
+
 function validateRequest(claims: GitHubOidcClaims, input: unknown): string {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new NeonProvisioningError(400, "NEON_REQUEST_INVALID", "Expected repository identity.");
   }
   const body = input as Record<string, unknown>;
-  if (Object.keys(body).length !== 1 || typeof body.repository !== "string") {
+  const staging = isStudioStagingCaller(claims);
+  if (staging && (claims.ref !== "refs/heads/main" || claims.event_name !== "workflow_dispatch" || body.environment !== "staging")) {
+    throw new NeonProvisioningError(403, "NEON_STAGING_CALLER_FORBIDDEN", "Staging requires its exact manual workflow and explicit environment.");
+  }
+  if (Object.keys(body).length !== (staging ? 2 : 1) ||
+      Object.keys(body).some(key => key !== "repository" && !(staging && key === "environment")) ||
+      typeof body.repository !== "string") {
     throw new NeonProvisioningError(400, "NEON_REQUEST_INVALID", "Only repository identity is permitted.");
   }
   if (body.repository !== claims.repository) {
@@ -300,6 +325,7 @@ function validateNeonConnection(uri: string, target: NeonTarget): string {
   if (
     !["postgresql:", "postgres:"].includes(u.protocol) ||
     !u.hostname.endsWith(".neon.tech") ||
+    (target.expectedHost !== undefined && u.hostname !== target.expectedHost) ||
     u.username !== target.roleName ||
     decodeURIComponent(u.pathname) !== "/" + target.databaseName ||
     !u.password ||
@@ -423,7 +449,7 @@ export async function provisionApprovedNeon(
   deps: NeonDependencies
 ): Promise<ProvisioningResult> {
   const repository = validateRequest(claims, input);
-  const target = approvedNeonTarget(env, repository);
+  const target = isStudioStagingCaller(claims) ? studioStagingTarget(env) : approvedNeonTarget(env, repository);
 
   let secretNames: Set<string>;
   try {

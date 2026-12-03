@@ -8,7 +8,8 @@ interface LeaseTarget {
   envKey:
     | "APPFACTORY_DATABASE_TRIGENYS_SEO_MONITOR_URL"
     | "HYPERDRIVE_DATABASE_URL__TRIGENYS_EDITORIAL_OS_STAGING"
-    | "HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_PRODUCTION";
+    | "HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_PRODUCTION"
+    | "HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING";
 }
 
 const LEASE_TARGETS: Record<string, LeaseTarget> = {
@@ -70,7 +71,12 @@ export function issueDatabaseLease(
   claims: GitHubOidcClaims,
   payload: unknown
 ): DatabaseLease {
-  const target = leaseTarget(claims.repository);
+  const staging = claims.repository === "Trigenys/trigenys-studio" &&
+    claims.workflow_ref === "Trigenys/trigenys-studio/.github/workflows/appfactory-infrastructure-staging.yml@refs/heads/main";
+  const target: LeaseTarget = staging ? {
+    repository: "Trigenys/trigenys-studio", database: "trigenys_studio_staging",
+    roleName: "trigenys_studio_staging_owner", envKey: "HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING"
+  } : leaseTarget(claims.repository);
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new DatabaseLeaseError(
       400,
@@ -86,7 +92,10 @@ export function issueDatabaseLease(
       "Repository identity mismatch."
     );
   }
-  if (Object.keys(body).some((key) => key !== "repository")) {
+  if (staging && (claims.ref !== "refs/heads/main" || claims.event_name !== "workflow_dispatch" || body.environment !== "staging")) {
+    throw new DatabaseLeaseError(403, "DATABASE_LEASE_ENVIRONMENT_FORBIDDEN", "Staging requires its exact manual workflow and explicit environment.");
+  }
+  if (Object.keys(body).some((key) => key !== "repository" && !(staging && key === "environment"))) {
     throw new DatabaseLeaseError(
       400,
       "DATABASE_LEASE_FIELDS_FORBIDDEN",
@@ -94,6 +103,9 @@ export function issueDatabaseLease(
     );
   }
 
+  if (staging && (!env.STUDIO_STAGING_NEON_BRANCH_ID || env.STUDIO_STAGING_NEON_BRANCH_ID === "br-twilight-star-b2orr8hw" || !env.STUDIO_STAGING_NEON_HOST)) {
+    throw new DatabaseLeaseError(503, "DATABASE_LEASE_NOT_CONFIGURED", "Staging database identity has not been qualified.");
+  }
   const connectionString = env[target.envKey]?.trim();
   if (!connectionString) {
     throw new DatabaseLeaseError(
@@ -116,6 +128,7 @@ export function issueDatabaseLease(
   if (
     !["postgres:", "postgresql:"].includes(parsed.protocol) ||
     !parsed.hostname.endsWith(".neon.tech") ||
+    (staging && parsed.hostname !== env.STUDIO_STAGING_NEON_HOST) ||
     parsed.username !== target.roleName ||
     decodeURIComponent(parsed.pathname) !== "/" + target.database ||
     !parsed.password ||
