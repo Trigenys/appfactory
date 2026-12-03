@@ -236,3 +236,63 @@ export async function readRoadmap(
     return { status: diagnose(error) };
   }
 }
+
+
+// Fixed pilot source; never accept caller-provided repository, URL or token scope.
+// This probe establishes discovery metadata only. ZIP contents and approval
+// provenance are not yet validated, so no snapshot is returned to Studio.
+const RECONCILIATION_PILOT = "Trigenys/trigenys-seo-monitor";
+const RECONCILIATION_ARTIFACT = "appfactory-issue-reconciliation-v1";
+const RECONCILIATION_WORKFLOW = ".github/workflows/project-automation.yml";
+const positiveId = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x > 0;
+export type ReconciliationProbe =
+  | {status:"metadata-only"; repository:string; runId:number; runAttempt:number; workflowRevision:string; artifactId:number; digest:string; expiresAt:string}
+  | {status:"denied"|"unavailable"|"invalid"|"missing"|"actions-permission-missing"};
+
+export async function probeReconciliationPilot(mintAppJwt:()=>Promise<string>, fetcher:typeof fetch=(...a)=>fetch(...a), now=Date.now()):Promise<ReconciliationProbe> {
+  const path="/repos/"+RECONCILIATION_PILOT;
+  try {
+    const jwt=await mintAppJwt();
+    const installation=object((await request(fetcher,jwt,path+"/installation")).data);
+    if(!positiveId(installation.id))throw new ReadError("invalid");
+    const permissions=object(installation.permissions??{});
+    // Observe existing grants only. Never request or grant an additional App permission.
+    if(permissions.actions!=="read"&&permissions.actions!=="write")return {status:"actions-permission-missing"};
+    const issued=object((await request(fetcher,jwt,"/app/installations/"+installation.id+"/access_tokens",{
+      repositories:["trigenys-seo-monitor"], permissions:{actions:"read"}
+    })).data);
+    const token=valueString(issued.token,1024);
+    const scoped=object(issued.permissions??{});
+    if(scoped.actions!=="read"||Object.values(scoped).some(p=>p==="write"))throw new ReadError("denied");
+    const list=object((await request(fetcher,token,path+"/actions/workflows/project-automation.yml/runs?branch=main&event=workflow_dispatch&status=success&per_page=5")).data);
+    if(!Array.isArray(list.workflow_runs)||list.workflow_runs.length>5)throw new ReadError("invalid");
+    for(const raw of list.workflow_runs){
+      const run=object(raw);
+      if(!positiveId(run.id)||!positiveId(run.run_attempt)||run.path!==RECONCILIATION_WORKFLOW||
+        run.event!=="workflow_dispatch"||run.head_branch!=="main"||run.status!=="completed"||run.conclusion!=="success"||
+        typeof run.head_sha!=="string"||!SHA.test(run.head_sha))throw new ReadError("invalid");
+      const repository=object(run.repository),head=object(run.head_repository);
+      if(repository.full_name!==RECONCILIATION_PILOT||head.full_name!==RECONCILIATION_PILOT||
+        !positiveId(repository.id)||head.id!==repository.id)throw new ReadError("invalid");
+      const artifacts=await request(fetcher,token,path+"/actions/runs/"+run.id+"/artifacts?name="+RECONCILIATION_ARTIFACT+"&per_page=10");
+      const payload=object(artifacts.data);
+      if(artifacts.next||!Array.isArray(payload.artifacts)||payload.artifacts.length>10||payload.total_count!==payload.artifacts.length)throw new ReadError("invalid");
+      const matches=payload.artifacts.map(object).filter(a=>a.name===RECONCILIATION_ARTIFACT);
+      if(matches.length>1)throw new ReadError("invalid");
+      if(!matches.length)continue;
+      const a=matches[0];
+      if(a.expired===true)continue;
+      const expiresAt=valueString(a.expires_at,40),expires=Date.parse(expiresAt);
+      if(!Number.isFinite(expires))throw new ReadError("invalid");
+      if(expires<=now)continue;
+      const owner=object(a.workflow_run);
+      if(a.expired!==false||!positiveId(a.id)||!positiveId(a.size_in_bytes)||a.size_in_bytes>512_000||
+        typeof a.digest!=="string"||!/^sha256:[a-f0-9]{64}$/.test(a.digest)||
+        owner.id!==run.id||owner.repository_id!==repository.id||owner.head_repository_id!==repository.id||
+        owner.head_sha!==run.head_sha||owner.head_branch!=="main")throw new ReadError("invalid");
+      return {status:"metadata-only",repository:RECONCILIATION_PILOT,runId:run.id,runAttempt:run.run_attempt,
+        workflowRevision:run.head_sha,artifactId:a.id,digest:a.digest,expiresAt};
+    }
+    return {status:"missing"};
+  }catch(error){return {status:error instanceof ReadError?error.code:"unavailable"};}
+}
