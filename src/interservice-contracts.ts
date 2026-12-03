@@ -37,7 +37,7 @@ export function enabledSharedKeyContract(id: unknown): SharedKeyContract | undef
 }
 
 export function matchesContractCaller(
-  contract: Pick<SharedKeyContract, "repository" | "workflow" | "ref" | "event">,
+  contract: Readonly<{ repository: string; workflow: string; ref: string; event: string }>,
   claims: { repository?: string; workflow_ref?: string; ref?: string; event_name?: string },
   expectedRef: string,
 ): boolean {
