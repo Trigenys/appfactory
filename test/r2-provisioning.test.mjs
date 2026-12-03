@@ -170,5 +170,23 @@ test("staging R2 preparation creates once, checks both domain types and refuses 
   assert.equal(calls.filter(x=>x.method==="POST").length,2);
   assert.ok(calls.every(x=>["GET","POST"].includes(x.method)));
   assert.ok(calls.every(x=>!x.path.includes("/trigenys-studio-media")));
-  assert.match(index,/validateStudioHyperdrivePreparation\(claims, body\)/);
+  assert.match(index,/validateStudioHyperdrivePreparation\(\{\.\.\.claims,event_name:"workflow_dispatch"\}, body\)/);
+});
+
+test("push R2 requires exact signed revision and current main intent; no other infrastructure grant", async()=>{
+  const authSource=fs.readFileSync("src/auth.ts","utf8");
+  const auth=await import("data:text/javascript;base64,"+Buffer.from(ts.transpileModule(authSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString("base64"));
+  const ref="refs/heads/main",claims={repository,ref,workflow_ref:repository+"/.github/workflows/appfactory-infrastructure-staging.yml@"+ref,event_name:"push",sha:"a".repeat(40)};
+  assert.doesNotThrow(()=>auth.authorizeStudioStagingR2Claims(claims,ref));
+  assert.doesNotThrow(()=>auth.authorizeStudioStagingR2Claims({...claims,event_name:"workflow_dispatch"},ref));
+  for(const patch of [{repository:"Trigenys/other"},{ref:"refs/heads/dev"},{workflow_ref:"other"},{event_name:"pull_request"},{sha:undefined}])
+    assert.throws(()=>auth.authorizeStudioStagingR2Claims({...claims,...patch},ref),{code:"STUDIO_STAGING_R2_FORBIDDEN"});
+  const intent={schemaVersion:1,contract:"studio-staging-r2:v1",repository,environment:"staging",bucket:stagingName,publicAccess:false};
+  assert.doesNotThrow(()=>auth.validateStudioStagingR2Intent(intent));
+  for(const value of [null,{...intent,environment:"production"},{...intent,publicAccess:true},{...intent,bucket:"other"},{...intent,extra:true}])
+    assert.throws(()=>auth.validateStudioStagingR2Intent(value),{code:"STUDIO_STAGING_R2_INTENT_INVALID"});
+  const route=index.slice(index.indexOf('url.pathname === "/infrastructure/r2/studio-staging/prepare"'),index.indexOf('url.pathname === "/infrastructure/hyperdrive/studio-staging/prepare"'));
+  assert.match(route,/\[claims\.sha!, "main"\]/);
+  assert.ok(route.indexOf("validateStudioStagingR2Intent(intent)")<route.indexOf("await prepareStudioStagingR2"));
+  assert.match(index.slice(index.indexOf('url.pathname === "/infrastructure/hyperdrive/studio-staging/prepare"')),/authenticateNeonProvisioning/);
 });
