@@ -13,7 +13,7 @@
 [![Runtime: Cloudflare Workers](https://img.shields.io/badge/Runtime-Cloudflare%20Workers-0969da)](#runtime)
 [![Governance: RAIDER](https://img.shields.io/badge/Governance-RAIDER-6d28d9)](#engineering-governance)
 
-[**Why AppFactory**](#why-appfactory) · [**Architecture**](#delivery-architecture) · [**Blueprints**](#blueprint-catalog) · [**Quick start**](#quick-start) · [**Security**](#security-model) · [**Documentation**](docs/product-readme-contract.md) · [**API**](#api) · [**Project status**](#maturity-and-boundaries)
+[**Why AppFactory**](#why-appfactory) · [**Architecture**](#delivery-architecture) · [**Issue reconciliation**](#merge-driven-issue-reconciliation) · [**Blueprints**](#blueprint-catalog) · [**Quick start**](#quick-start) · [**Security**](#security-model) · [**Documentation**](docs/product-readme-contract.md) · [**API**](#api)
 
 </div>
 
@@ -31,6 +31,40 @@ AppFactory turns a **reviewed project specification** into an appropriately gove
 - **Keep infrastructure intentional.** Generic API, webapp, desktop and mobile presets don't silently create billable cloud resources or choose a production database.
 - **Make quality portable.** Reusable CI, Project Automation, and product README assurance come from shared services—not ad hoc repository copies.
 - **Reconcile safely.** Idempotent operations and ownership markers protect existing projects against accidental destructive reprovisioning.
+
+## Merge-driven issue reconciliation
+
+> **New — December 2026:** AppFactory now connects reviewed implementation delivery to issue completion, not just repository provisioning.
+
+An explicitly opted-in repository can automatically check off implemented acceptance criteria, close a fully satisfied issue as completed, and synchronize its GitHub Project status to **Done** after the exact merged commit passes default-branch CI. Partial deliveries update only their approved criteria and leave the issue open.
+
+```mermaid
+flowchart LR
+  A["Reviewed delivery PR + acceptance record"] --> B["Authorized merge"]
+  B --> C{"Exact main CI succeeds?"}
+  C -- No --> D["No issue write"]
+  C -- Yes --> E{"Policy, record and live snapshot valid?"}
+  E -- No --> D
+  E -- Yes --> F["Update approved checklist"]
+  F --> G{"All approved tasks complete?"}
+  G -- Partial --> H["Issue remains open"]
+  G -- Full closure approved --> I["Close as completed"]
+  I --> J["Synchronize live Project state to Done"]
+  H --> K["Synchronize live Project state"]
+```
+
+### How to adopt
+
+1. Configure the existing Project Automation workflow and explicitly enable `mergeDrivenImplementation` in `.github/issue-reconciliation-policy.json`, with the repository identity, allowed maintainer IDs and exact CI workflow path.
+2. Mark an implementation-only issue with `<!-- appfactory-reconciliation: implementation -->` and give its checklist criteria unique `appfactory-criterion` identifiers.
+3. Reference the issue with `Refs #N` in the delivery PR (avoid native closing keywords when completion must await CI). Add a fresh `.appfactory/reconciliation/pr-<PR number>.json` record binding the exact issue body SHA-256, update timestamp, approved criteria, scope and closure intent.
+4. An authorized maintainer merges the PR. Successful push CI on the exact current default-branch revision triggers the pinned reconciliation runtime; the existing Project Automation then reads the real issue state.
+
+AppFactory's own [workflow](.github/workflows/project-automation.yml) and [opt-in policy](.github/issue-reconciliation-policy.json) show the working integration. The [central contract and recovery runbook](https://github.com/EagleFox31/appfactory-project-automation/blob/6c42dac4ff829e6e5d5471194b95bde9db70e2db/docs/issue-reconciliation-merge.md) document the record schema and safe recovery procedure.
+
+**Verified rollout:** the first lot of 12 Trigenys repositories has received the integration and resilience upgrades. The SEO Monitor pilot demonstrated [actual issue closure and Project synchronization](https://github.com/Trigenys/trigenys-seo-monitor/actions/runs/47153304654) and [completed-issue Project resynchronization without another issue write](https://github.com/Trigenys/trigenys-seo-monitor/actions/runs/47162363241). Routine no-record runs demonstrate workflow wiring, not an independent closure qualification for every repository. New generated repositories require explicit writer opt-in.
+
+**Reliability and boundaries:** the native queue retains up to 100 pending jobs; uncertain writes are checked by exact readback rather than blindly repeated. A rerun can resynchronize an already completed issue, but unattended retry and exactly-once delivery are not guaranteed. Advanced main revisions or changed issue snapshots block new mutations until reviewed again. Implementation acceptance is not deployment or operational acceptance. The runtime reuses GitHub Actions and existing Project authorization, with no additional infrastructure or secrets.
 
 ## Delivery architecture
 
