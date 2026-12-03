@@ -16,3 +16,7 @@ Tracks [#228](https://github.com/Trigenys/appfactory/issues/228), triggered by [
 ## Known live state, not a qualification claim
 
 The reported VPS service/timer passed systemd-analyze verify, Linger=no, not enabled. TLS rotation and manual offsite backups succeeded; last independently inspected Storage registry had 10 ready objects / 15,201 bytes. A later Worker deployment was observed; binding values and expiry are unknown. This implementation is independent of the D-027 TPM decision. Before any actual activation, re-read live evidence through an authorized channel. Do not repeat manual setup or falsely close ST-06.
+
+## Storage observation interface (candidate)
+
+`backup-storage-observation.ts` consumes a versioned, redacted receipt over a fixed internal service-binding GET. It accepts no caller-selected URL, tenant, SQL, credentials or mutation. Unknown/absent/expired/revoked cannot qualify active readiness; exact scope, schema, time, body bound and private no-store headers are checked. A binding is not configured or routed by this PR. Storage must implement a private entrypoint (not a public Worker fetch route), bind only the qualified AppFactory identity and atomically read grant + usage (including pending/deleting objects). Authenticate the caller before any route assembly; do not treat the internal hostname as authentication. Current pilot remains planned. Tests use synthetic binding responses only.
