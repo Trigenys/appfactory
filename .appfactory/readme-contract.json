@@ -34,6 +34,12 @@
       "evidence": "docs/mutation-authentication.md"
     },
     {
+      "name": "Merge-driven issue reconciliation",
+      "status": "shipped",
+      "description": "Opt-in, evidence-gated issue checklist updates, completed-state closure and GitHub Project synchronization after an authorized merge and successful default-branch CI, with bounded recovery.",
+      "evidence": ".github/workflows/project-automation.yml"
+    },
+    {
       "name": "Product README assurance",
       "status": "shipped",
       "description": "Render and audit GitHub-native product introductions with evidence-backed maturity and managed presentation blocks.",
@@ -74,6 +80,11 @@
       "name": "Cloudflare Workers documentation",
       "url": "https://developers.cloudflare.com/workers/",
       "relevance": "Managed Worker runtime, APIs and delivery boundaries."
+    },
+    {
+      "name": "Merge-driven reconciliation contract",
+      "url": "https://github.com/EagleFox31/appfactory-project-automation/blob/6c42dac4ff829e6e5d5471194b95bde9db70e2db/docs/issue-reconciliation-merge.md",
+      "relevance": "Immutable acceptance records, recovery semantics and operational boundaries."
     }
   ],
   "requiredHeadings": [
@@ -85,7 +96,8 @@
     "Security model",
     "Engineering governance",
     "API",
-    "Local development"
+    "Local development",
+    "Merge-driven issue reconciliation"
   ],
   "requiredTerms": [
     "OIDC",
@@ -101,7 +113,9 @@
     "docs/mobile-blueprints.md",
     "docs/product-readme-contract.md",
     "docs/mutation-authentication.md",
-    "docs/openpage-engine-poc.md"
+    "docs/openpage-engine-poc.md",
+    ".github/workflows/project-automation.yml",
+    ".github/issue-reconciliation-policy.json"
   ],
   "presentation": {
     "variant": "centered",
@@ -147,6 +161,10 @@
       {
         "label": "Architecture",
         "href": "#delivery-architecture"
+      },
+      {
+        "label": "Issue reconciliation",
+        "href": "#merge-driven-issue-reconciliation"
       },
       {
         "label": "Blueprints",
