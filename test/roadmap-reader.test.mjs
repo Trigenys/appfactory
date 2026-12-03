@@ -4,7 +4,7 @@ import test from "node:test";
 import ts from "typescript";
 const source=fs.readFileSync("src/roadmap-reader.ts","utf8");
 const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {readRoadmap,roadmapIssue,roadmapAppCredentials}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
+const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
 const sha="a".repeat(40);
 const response=(x,headers={})=>new Response(JSON.stringify(x),{headers});
 const file=x=>response({type:"file",encoding:"base64",content:Buffer.from(JSON.stringify(x)).toString("base64")});
@@ -125,4 +125,46 @@ test("empirical plan is optional, pinned and independent of legacy scenario",asy
   assert.equal(v.planningState,"available");assert.deepEqual(v.planning,legacy);
  }
  for(const status of [401,403])assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({empiricalError:status}).f),{status:"denied"});
+});
+
+
+function reconciliationMock({permission="read",badScope=false,badArtifact=false,expired=false,missing=false}={}){
+ const calls=[];
+ const repo={id:123,full_name:"Trigenys/trigenys-seo-monitor"};
+ const run={id:42,run_attempt:1,path:".github/workflows/project-automation.yml",event:"workflow_dispatch",head_branch:"main",status:"completed",conclusion:"success",head_sha:sha,repository:repo,head_repository:repo};
+ const artifact={id:43,name:"appfactory-issue-reconciliation-v1",expired,size_in_bytes:1000,digest:"sha256:"+"b".repeat(64),expires_at:"2026-12-10T00:00:00Z",workflow_run:{id:42,repository_id:123,head_repository_id:badArtifact?999:123,head_sha:sha,head_branch:"main"}};
+ return {calls,f:async(url,init)=>{
+  calls.push({url,method:init.method});
+  if(url.endsWith("/installation"))return response({id:7,permissions:permission?{actions:permission}:{}});
+  if(url.endsWith("/access_tokens")){
+   assert.deepEqual(JSON.parse(init.body),{repositories:["trigenys-seo-monitor"],permissions:{actions:"read"}});
+   return response({token:"fixture-token",permissions:{actions:badScope?"write":"read"}});
+  }
+  assert.equal(init.method,"GET");assert.equal(init.redirect,"manual");
+  assert.equal(init.headers.Authorization,"Bearer fixture-token");
+  if(url.includes("/actions/workflows/"))return response({workflow_runs:[run]});
+  if(url.includes("/artifacts?"))return response({total_count:missing?0:1,artifacts:missing?[]:[artifact]});
+  throw Error("unexpected endpoint");
+ }};
+}
+const pilotNow=Date.parse("2026-12-03T12:00:00Z");
+test("reconciliation discovery uses only an existing actions grant and read-only scoped token",async()=>{
+ const {calls,f}=reconciliationMock();const r=await probeReconciliationPilot(async()=>"jwt",f,pilotNow);
+ assert.equal(r.status,"metadata-only");assert.equal(r.runId,42);assert.equal(r.artifactId,43);
+ assert.equal(calls.filter(c=>c.method==="POST").length,1);assert.doesNotMatch(JSON.stringify(r),/fixture-token/);
+});
+test("missing Actions grant never mints token",async()=>{
+ const {calls,f}=reconciliationMock({permission:null});
+ assert.deepEqual(await probeReconciliationPilot(async()=>"jwt",f,pilotNow),{status:"actions-permission-missing"});
+ assert.equal(calls.length,1);
+});
+test("wrong scope and foreign artifact fail closed",async()=>{
+ for(const [options,status] of [[{badScope:true},"denied"],[{badArtifact:true},"invalid"]]){
+  assert.deepEqual(await probeReconciliationPilot(async()=>"jwt",reconciliationMock(options).f,pilotNow),{status});
+ }
+});
+test("missing or expired report is not a clean backlog",async()=>{
+ for(const options of [{missing:true},{expired:true}]){
+  assert.deepEqual(await probeReconciliationPilot(async()=>"jwt",reconciliationMock(options).f,pilotNow),{status:"missing"});
+ }
 });
