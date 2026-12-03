@@ -1,0 +1,57 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import ts from "typescript";
+const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const data=s=>"data:text/javascript;base64,"+Buffer.from(s).toString("base64");
+const registry=data(compile(fs.readFileSync("src/interservice-contracts.ts","utf8")));
+const js=compile(fs.readFileSync("src/backup-ops-lifecycle.ts","utf8")).replace(/from "\.\/interservice-contracts"/g,'from "'+registry+'"');
+const {evaluateBackupReadiness:evaluate,authorizeBackupOperation:authorize}=await import(data(js));
+const id="virtual-learn-authority:pilot-v1",now=1800000000,ref="refs/heads/main";
+const fixture=()=>({observedAt:now,tenant:"virtual-learn",storageRepository:"authority",
+  service:"virtual-learn-trust-backup.service",timer:"virtual-learn-trust-backup.timer",
+  grant:{status:"active",expiresAt:now+10*86400,mode:"append-only",maxBytes:64*1024**2,maxObjects:256,maxObjectBytes:8*1024**2,
+    maxRequestsPerMinute:120,maxRequestsPerDay:5000,usedBytes:15201,usedObjects:10},
+  hostIdentityVerified:true,unitHashesVerified:true,cgroupLimitsVerified:true,localDiskBudgetVerified:true,
+  lingerEnabled:true,timerEnabled:true,timerActive:true,lastVerifiedServiceBackupAt:now-100});
+const run=mutate=>{const e=fixture();mutate(e);return evaluate(id,e,now);};
+test("verified synthetic evidence qualifies readiness, not execution",()=>{
+  assert.deepEqual(evaluate(id,fixture(),now),{status:"QUALIFIED",blockers:[],next:"MONITOR"});
+});
+test("unknown, expired, too short or excessive grants stop at review",()=>{
+  for(const patch of [{status:"unknown"},{status:"expired"},{expiresAt:now},{expiresAt:now+3600},{expiresAt:now+31*86400},{expiresAt:undefined}]){
+    assert.equal(run(e=>Object.assign(e.grant,patch)).next,"REVIEW_GRANT");
+  }
+});
+test("nonwriter or excessive and malformed quotas refused",()=>{
+  for(const patch of [{mode:"maintenance"},{mode:"read-only"},{maxBytes:65*1024**2},{maxObjects:257},{maxObjectBytes:9*1024**2},{maxRequestsPerDay:5001},{maxRequestsPerMinute:121},{maxBytes:-1},{maxObjects:NaN}]){
+    assert.deepEqual(run(e=>Object.assign(e.grant,patch)).blockers,["GRANT_POLICY_MISMATCH"]);
+  }
+});
+test("near-full or missing usage blocks activation",()=>{
+  for(const patch of [{usedBytes:64*1024**2},{usedObjects:205},{usedBytes:undefined},{usedObjects:-1}]){
+    assert.deepEqual(run(e=>Object.assign(e.grant,patch)).blockers,["QUOTA_REVIEW_REQUIRED"]);
+  }
+});
+test("stale or future observations and cross-tenant, cross-unit scope refused",()=>{
+  for(const patch of [{observedAt:now-301},{observedAt:now+1}])
+    assert.deepEqual(run(e=>Object.assign(e,patch)).blockers,["STALE_OR_INVALID_EVIDENCE"]);
+  for(const patch of [{tenant:"insight"},{storageRepository:"postgres17"},{service:"ssh.service"},{timer:"unrelated.timer"}])
+    assert.deepEqual(run(e=>Object.assign(e,patch)).blockers,["SCOPE_MISMATCH"]);
+});
+test("host qualification and operational proof are independent gates",()=>{
+  for(const k of ["hostIdentityVerified","unitHashesVerified","cgroupLimitsVerified","localDiskBudgetVerified"])
+    assert.equal(run(e=>e[k]=false).next,"QUALIFY_HOST");
+  for(const k of ["lingerEnabled","timerEnabled","timerActive"])
+    assert.equal(run(e=>e[k]=false).next,"REVIEW_ENABLEMENT");
+  for(const t of [null,now-27*3600,now+1])
+    assert.equal(run(e=>e.lastVerifiedServiceBackupAt=t).next,"VERIFY_SERVICE_BACKUP");
+});
+test("exact caller and planned contract still confer no authorization",()=>{
+  const claims={repository:"Trigenys/Virtual-Learn",ref,workflow_ref:"Trigenys/Virtual-Learn/.github/workflows/appfactory-backup-ops.yml@"+ref,event_name:"workflow_dispatch"};
+  assert.throws(()=>authorize(claims,ref,{contract:id}),{code:"BACKUP_CONTRACT_NOT_ENABLED"});
+  for(const patch of [{repository:"Trigenys/trigenys-studio"},{ref:"refs/heads/feature"},{event_name:"push"},{workflow_ref:"other"}])
+    assert.throws(()=>authorize({...claims,...patch},ref,{contract:id}),{code:"BACKUP_CALLER_FORBIDDEN"});
+  for(const body of [null,[],{}, {contract:"__proto__"},{contract:"constructor"},{contract:id,worker:"other"},{contract:id,command:"anything"},{contract:id,secret:"fixture"}])
+    assert.throws(()=>authorize(claims,ref,body),{code:"BACKUP_CONTRACT_FORBIDDEN"});
+});
