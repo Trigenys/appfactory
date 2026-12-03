@@ -9,11 +9,15 @@ const router=fs.readFileSync("src/index.ts","utf8");
 const transpile=s=>ts.transpileModule(s,{compilerOptions:{
   module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022
 }}).outputText;
+const registrySource=fs.readFileSync("src/interservice-contracts.ts","utf8");
+const registryUrl="data:text/javascript;base64,"+Buffer.from(transpile(registrySource)).toString("base64");
+const withRegistry=s=>s.replace(/from "\.\/interservice-contracts"/g, 'from "'+registryUrl+'"');
+const {INTERSERVICE_CONTRACTS, enabledSharedKeyContract}=await import(registryUrl);
 const {validateInterserviceInput,provisionInterserviceSecret}=await import(
-  "data:text/javascript;base64,"+Buffer.from(transpile(source)).toString("base64")
+  "data:text/javascript;base64,"+Buffer.from(transpile(withRegistry(source))).toString("base64")
 );
 const {authorizeInterserviceSecretClaims}=await import(
-  "data:text/javascript;base64,"+Buffer.from(transpile(authSource)).toString("base64")
+  "data:text/javascript;base64,"+Buffer.from(transpile(withRegistry(authSource))).toString("base64")
 );
 const repo="EagleFox31/atelier2026",ref="refs/heads/main";
 const workflow=repo+"/.github/workflows/appfactory-interservice-secrets.yml@"+ref;
@@ -152,4 +156,18 @@ test("API never returns credentials, logs payloads, or exposes arbitrary secret 
   assert.match(router,/authenticateInterserviceSecret\(request,env\)/);
   assert.doesNotMatch(source,/console\.(log|error|warn)/);
   assert.doesNotMatch(router,/console\.log\(.*interservice/i);
+});
+
+test("planned Radar Access contract cannot grant the shared-key broker any new access", async()=>{
+  const id="studio-editorial-radar:staging-v1";
+  assert.equal(INTERSERVICE_CONTRACTS[id].state,"planned");
+  assert.equal(INTERSERVICE_CONTRACTS[id].kind,"access-service-token");
+  assert.equal(enabledSharedKeyContract(id),undefined);
+  assert.equal(enabledSharedKeyContract("__proto__"),undefined);
+  const d=dependencies();
+  await assert.rejects(provisionInterserviceSecret(env,claims,{...body,contract:id},d),e=>e.status===403);
+  await assert.rejects(provisionInterserviceSecret(env,{...claims,repository:"Trigenys/trigenys-studio"},{...body,contract:id,repository:"Trigenys/trigenys-studio"},d),e=>e.status===403);
+  assert.deepEqual(d.writes,[]);
+  assert.deepEqual(d.requests,[]);
+  assert.throws(()=>authorizeInterserviceSecretClaims({...claims,repository:"Trigenys/trigenys-studio",workflow_ref:"Trigenys/trigenys-studio/.github/workflows/appfactory-interservice-secrets.yml@"+ref},ref));
 });

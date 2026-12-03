@@ -4,11 +4,11 @@ import test from "node:test";
 import ts from "typescript";
 const source=fs.readFileSync("src/roadmap-reader.ts","utf8");
 const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {readRoadmap,roadmapIssue}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
+const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
 const sha="a".repeat(40);
 const response=(x,headers={})=>new Response(JSON.stringify(x),{headers});
 const file=x=>response({type:"file",encoding:"base64",content:Buffer.from(JSON.stringify(x)).toString("base64")});
-function mock({deny=false,paginate=false}={}){
+function mock({deny=false,paginate=false,planning=null,planningError=0,empirical=null,empiricalError=0}={}){
  const calls=[];
  const f=async(url,init)=>{
   calls.push({url,method:init.method,body:init.body});
@@ -21,6 +21,8 @@ function mock({deny=false,paginate=false}={}){
   assert.equal(init.method,"GET");
   assert.equal(init.redirect,"manual");
   if(url.includes("/git/ref/"))return response({object:{sha}});
+  if(url.includes("/contents/.appfactory/project-planning.json")){assert.ok(url.endsWith(sha));return planningError?new Response(null,{status:planningError}):planning===null?new Response(null,{status:404}):file(planning);}
+  if(url.includes("/contents/.appfactory/project-planning-empirical.json")){assert.ok(url.endsWith(sha));return empiricalError?new Response(null,{status:empiricalError}):empirical===null?new Response(null,{status:404}):file(empirical);}
   if(url.includes("/contents/.appfactory/")){assert.ok(url.endsWith(sha));return file({schemaVersion:1,id:"schoolos"});}
   if(url.includes("/contents/.github/")){assert.ok(url.endsWith(sha));return file({project:{title:"SchoolOS Development"},issueOverrides:{"2":{priority:"P1",phase:"MVP"}}});}
   if(url.includes("/issues?"))return response([{number:2,title:"[Epic E00] Cadrage",state:"open",body:"<!-- appfactory-project\npriority: P0\nphase: Cadrage\n-->"},{number:3,title:"PR",state:"closed",pull_request:{}}],paginate?{link:'<https://example.invalid>; rel="next"'}:{});
@@ -44,4 +46,125 @@ test("installation denial fails closed and incomplete paging does not publish a 
 test("custom AppFactory marker and explicit metadata precedence",()=>{
  const r=roadmapIssue({number:5,title:"[Story] X",state:"closed",body:"<!-- my.marker\nphase: POC\n-->"},{metadataCommentKey:"my.marker",issueOverrides:{"5":{priority:"P1",phase:"MVP"}}});
  assert.equal(r.phase,"POC");assert.equal(r.priority,"P1");assert.equal(r.kind,"story");
+});
+
+test("optional planning is pinned, backward compatible and failure-isolated",async()=>{
+ const plan={version:1,projectId:"schoolos",status:"proposed",activities:[]};
+ const {f,calls}=mock({planning:plan});const r=await readRoadmap("schoolos",async()=>"jwt",f);
+ assert.equal(r.status,"ok");assert.equal(r.planningState,"available");assert.deepEqual(r.planning,plan);
+ assert.equal(calls.filter(c=>c.url.includes("project-planning.json")).length,1);
+ for(const [options,state] of [[{},"missing"],[{planning:{...plan,projectId:"other"}},"invalid"],[{planningError:503},"unavailable"]]){
+  const value=await readRoadmap("schoolos",async()=>"jwt",mock(options).f);
+  assert.equal(value.status,"ok");assert.equal(value.planningState,state);assert.ok(!("planning" in value));
+ }
+ assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({planningError:401}).f),{status:"denied"});
+});
+
+test("bounded diagnostics distinguish installation, token, refs, files and issues",async()=>{
+ const stages=[
+  ["installation","/installation",404,"denied"],
+  ["token","/access_tokens",422,"unavailable"],
+  ["ref","/git/ref/",403,"denied"],
+  ["manifest","/contents/.appfactory/roadmap.json",404,"denied"],
+  ["config","/contents/.github/project-config.json",503,"unavailable"],
+  ["issues","/issues?",429,"unavailable"]
+ ];
+ for(const [stage,pattern,httpStatus,status] of stages){
+  const events=[];const {f}=mock();
+  const r=await readRoadmap("schoolos",async()=>"jwt-secret",(url,init)=>url.includes(pattern)?Promise.resolve(new Response("private response",{status:httpStatus})):f(url,init),event=>events.push(event));
+  assert.deepEqual(r,{status});
+  assert.deepEqual(events,[{stage,status,httpStatus}]);
+  assert.ok(!JSON.stringify(events).includes("private response"));
+ }
+});
+test("JWT, optional plan and pagination diagnostics never include exception text",async()=>{
+ const events=[];
+ assert.deepEqual(await readRoadmap("schoolos",async()=>{throw Error("secret");},mock().f,e=>events.push(e)),{status:"unavailable"});
+ assert.deepEqual(events.splice(0),[{stage:"jwt",status:"unavailable"}]);
+ const r=await readRoadmap("schoolos",async()=>"jwt",mock({planningError:503}).f,e=>events.push(e));
+ assert.equal(r.status,"ok");assert.equal(r.planningState,"unavailable");
+ assert.deepEqual(events.splice(0),[{stage:"planning",status:"unavailable",httpStatus:503}]);
+ assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({paginate:true}).f,e=>events.push(e)),{status:"unavailable"});
+ // Repeated page IDs fail during issue validation; unique pages test exhaustion.
+ assert.deepEqual(events.splice(0),[{stage:"issues",status:"unavailable"}]);
+ const {f}=mock();
+ const uniquePages=(url,init)=>url.includes("/issues?")?Promise.resolve(response([{number:Number(new URL(url).searchParams.get("page")),title:"Fixture",state:"open"}],{link:'<https://example.invalid>; rel="next"'})):f(url,init);
+ assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",uniquePages,e=>events.push(e)),{status:"unavailable"});
+ assert.deepEqual(events.splice(0),[{stage:"pagination",status:"unavailable"}]);
+ assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({deny:true}).f,()=>{throw Error("logging failure");}),{status:"denied"});
+});
+
+test("dedicated roadmap credentials never inherit the organization signing key", () => {
+ const env={GITHUB_APP_ID:"100",GITHUB_PRIVATE_KEY:"org-key",GITHUB_PRIVATE_KEY_PKCS8:"org-fallback",SCHOOLOS_GITHUB_APP_ID:" 200\r\n",SCHOOLOS_GITHUB_PRIVATE_KEY:"school-key"};
+ assert.deepEqual(roadmapAppCredentials("schoolos",env),{GITHUB_APP_ID:"200",GITHUB_PRIVATE_KEY:"school-key"});
+ assert.deepEqual(roadmapAppCredentials("virtual-learn",env),{GITHUB_APP_ID:"100",GITHUB_PRIVATE_KEY:"org-key",GITHUB_PRIVATE_KEY_PKCS8:"org-fallback"});
+ for(const patch of [{SCHOOLOS_GITHUB_APP_ID:undefined},{SCHOOLOS_GITHUB_PRIVATE_KEY:undefined},{SCHOOLOS_GITHUB_PRIVATE_KEY:" "},{SCHOOLOS_GITHUB_APP_ID:"invalid"},{SCHOOLOS_GITHUB_APP_ID:"100"}]){
+  assert.throws(()=>roadmapAppCredentials("schoolos",{...env,...patch}),/identity unavailable/);
+ }
+ assert.throws(()=>roadmapAppCredentials("unknown",env),/Unknown roadmap project/);
+});
+test("missing SchoolOS identity fails before GitHub calls without leaking credentials",async()=>{
+ const events=[];
+ const result=await readRoadmap("schoolos",async()=>{roadmapAppCredentials("schoolos",{GITHUB_APP_ID:"100",GITHUB_PRIVATE_KEY:"org-key"});throw Error("unexpected");},()=>{assert.fail("must not call GitHub");},e=>events.push(e));
+ assert.deepEqual(result,{status:"unavailable"});
+ assert.deepEqual(events,[{stage:"jwt",status:"unavailable"}]);
+});
+
+test("empirical plan is optional, pinned and independent of legacy scenario",async()=>{
+ const empirical={version:1,projectId:"schoolos",model:"ai-assisted-empirical-delivery",canonicalForForecast:true,packages:[{id:"A"}]};
+ const {f,calls}=mock({empirical});
+ const r=await readRoadmap("schoolos",async()=>"jwt",f);
+ assert.equal(r.status,"ok");assert.equal(r.empiricalPlanningState,"available");assert.deepEqual(r.empiricalPlanning,empirical);
+ assert.equal(r.planningState,"missing");assert.ok(!("planning" in r));
+ const reads=calls.filter(c=>c.url.includes("project-planning-empirical.json"));
+ assert.equal(reads.length,1);assert.ok(reads[0].url.endsWith(sha));
+ const legacy={version:1,projectId:"schoolos"};
+ for(const [options,state] of [[{},"missing"],[{empirical:{...empirical,projectId:"other"}},"invalid"],[{empirical:{...empirical,version:2}},"invalid"],[{empirical:{...empirical,canonicalForForecast:false}},"invalid"],[{empirical:{...empirical,packages:Array.from({length:201},()=>({}))}},"invalid"],[{empiricalError:503},"unavailable"]]){
+  const v=await readRoadmap("schoolos",async()=>"jwt",mock({planning:legacy,...options}).f);
+  assert.equal(v.status,"ok");assert.equal(v.empiricalPlanningState,state);assert.ok(!("empiricalPlanning" in v));
+  assert.equal(v.planningState,"available");assert.deepEqual(v.planning,legacy);
+ }
+ for(const status of [401,403])assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({empiricalError:status}).f),{status:"denied"});
+});
+
+
+function reconciliationMock({permission="read",badScope=false,badArtifact=false,expired=false,missing=false}={}){
+ const calls=[];
+ const repo={id:123,full_name:"Trigenys/trigenys-seo-monitor"};
+ const run={id:42,run_attempt:1,path:".github/workflows/project-automation.yml",event:"workflow_dispatch",head_branch:"main",status:"completed",conclusion:"success",head_sha:sha,repository:repo,head_repository:repo};
+ const artifact={id:43,name:"appfactory-issue-reconciliation-v1",expired,size_in_bytes:1000,digest:"sha256:"+"b".repeat(64),expires_at:"2026-12-10T00:00:00Z",workflow_run:{id:42,repository_id:123,head_repository_id:badArtifact?999:123,head_sha:sha,head_branch:"main"}};
+ return {calls,f:async(url,init)=>{
+  calls.push({url,method:init.method});
+  if(url.endsWith("/installation"))return response({id:7,permissions:permission?{actions:permission}:{}});
+  if(url.endsWith("/access_tokens")){
+   assert.deepEqual(JSON.parse(init.body),{repositories:["trigenys-seo-monitor"],permissions:{actions:"read"}});
+   return response({token:"fixture-token",permissions:{actions:badScope?"write":"read"}});
+  }
+  assert.equal(init.method,"GET");assert.equal(init.redirect,"manual");
+  assert.equal(init.headers.Authorization,"Bearer fixture-token");
+  if(url.includes("/actions/workflows/"))return response({workflow_runs:[run]});
+  if(url.includes("/artifacts?"))return response({total_count:missing?0:1,artifacts:missing?[]:[artifact]});
+  throw Error("unexpected endpoint");
+ }};
+}
+const pilotNow=Date.parse("2026-12-03T12:00:00Z");
+test("reconciliation discovery uses only an existing actions grant and read-only scoped token",async()=>{
+ const {calls,f}=reconciliationMock();const r=await probeReconciliationPilot(async()=>"jwt",f,pilotNow);
+ assert.equal(r.status,"metadata-only");assert.equal(r.runId,42);assert.equal(r.artifactId,43);
+ assert.equal(calls.filter(c=>c.method==="POST").length,1);assert.doesNotMatch(JSON.stringify(r),/fixture-token/);
+});
+test("missing Actions grant never mints token",async()=>{
+ const {calls,f}=reconciliationMock({permission:null});
+ assert.deepEqual(await probeReconciliationPilot(async()=>"jwt",f,pilotNow),{status:"actions-permission-missing"});
+ assert.equal(calls.length,1);
+});
+test("wrong scope and foreign artifact fail closed",async()=>{
+ for(const [options,status] of [[{badScope:true},"denied"],[{badArtifact:true},"invalid"]]){
+  assert.deepEqual(await probeReconciliationPilot(async()=>"jwt",reconciliationMock(options).f,pilotNow),{status});
+ }
+});
+test("missing or expired report is not a clean backlog",async()=>{
+ for(const options of [{missing:true},{expired:true}]){
+  assert.deepEqual(await probeReconciliationPilot(async()=>"jwt",reconciliationMock(options).f,pilotNow),{status:"missing"});
+ }
 });

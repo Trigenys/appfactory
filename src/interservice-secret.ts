@@ -1,5 +1,6 @@
 import type {GitHubOidcClaims} from "./auth";
 import type {Env} from "./types";
+import {enabledSharedKeyContract, INTERSERVICE_CONTRACTS} from "./interservice-contracts";
 
 /**
  * Single-purpose, write-once credential synchronizer.
@@ -7,13 +8,9 @@ import type {Env} from "./types";
  * then hands that same key to AppFactory over signed GitHub OIDC + HTTPS.
  * AppFactory never exposes, caches, persists or logs the plaintext key.
  */
-const WORKER="trigenys-notify-staging-api";
-const SECRET="ATELIER_NOTIFY_INGEST_KEY";
-const ACCOUNT_ID="28007ba3301ed34cfeb04c2a19b68e9f";
-const CHECK_URL=
-  "https://trigenys-notify-staging-api.lawrynnjennifer.workers.dev/v1/dispatch/atelier/credential-check";
 const CONTRACT="atelier-notify:staging-v1";
-const REPOSITORY="EagleFox31/atelier2026";
+const {worker:WORKER,secret:SECRET,accountId:ACCOUNT_ID,checkUrl:CHECK_URL,repository:REPOSITORY} =
+  INTERSERVICE_CONTRACTS[CONTRACT];
 
 export class InterserviceSecretError extends Error {
   constructor(readonly status:400|403|409|503,readonly code:string) {
@@ -39,7 +36,7 @@ export function validateInterserviceInput(
   const input=body as Record<string,unknown>;
   const keys=Object.keys(input).sort();
   if(keys.join(",")!=="contract,key,repository"||
-     input.contract!==CONTRACT||input.repository!==REPOSITORY||
+     !enabledSharedKeyContract(input.contract)||input.repository!==REPOSITORY||
      claims.repository!==REPOSITORY) {
     throw new InterserviceSecretError(403,"INTERSERVICE_TARGET_FORBIDDEN");
   }

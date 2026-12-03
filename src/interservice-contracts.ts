@@ -1,0 +1,48 @@
+// Server-owned contracts, not caller-selectable infrastructure coordinates.
+// A planned contract grants no authorization and cannot be provisioned.
+export const INTERSERVICE_CONTRACTS = {
+  "atelier-notify:staging-v1": {
+    state: "enabled",
+    kind: "shared-key",
+    repository: "EagleFox31/atelier2026",
+    workflow: ".github/workflows/appfactory-interservice-secrets.yml",
+    ref: "refs/heads/main",
+    event: "workflow_dispatch",
+    accountId: "28007ba3301ed34cfeb04c2a19b68e9f",
+    worker: "trigenys-notify-staging-api",
+    secret: "ATELIER_NOTIFY_INGEST_KEY",
+    checkUrl: "https://trigenys-notify-staging-api.lawrynnjennifer.workers.dev/v1/dispatch/atelier/credential-check",
+  },
+  "studio-editorial-radar:staging-v1": {
+    state: "planned",
+    kind: "access-service-token",
+    repository: "Trigenys/trigenys-studio",
+    targetWorker: "trigenys-editorial-os-staging-api",
+    method: "GET",
+    path: "/api/operator/radar/proposals",
+    clientIdBinding: "EDITORIAL_OS_RADAR_ACCESS_CLIENT_ID",
+    clientSecretBinding: "EDITORIAL_OS_RADAR_ACCESS_CLIENT_SECRET",
+    verticalBinding: "EDITORIAL_OS_RADAR_VERTICAL",
+    // Consumer staging deployment, canonical Access domain, vertical and
+    // approved workflow are not yet qualified. No live provisioning grant.
+  },
+} as const;
+
+export type InterserviceContractId = keyof typeof INTERSERVICE_CONTRACTS;
+export type SharedKeyContract = typeof INTERSERVICE_CONTRACTS["atelier-notify:staging-v1"];
+
+export function enabledSharedKeyContract(id: unknown): SharedKeyContract | undefined {
+  if (id !== "atelier-notify:staging-v1") return undefined;
+  return INTERSERVICE_CONTRACTS[id];
+}
+
+export function matchesContractCaller(
+  contract: Pick<SharedKeyContract, "repository" | "workflow" | "ref" | "event">,
+  claims: { repository?: string; workflow_ref?: string; ref?: string; event_name?: string },
+  expectedRef: string,
+): boolean {
+  return expectedRef === contract.ref && claims.ref === contract.ref &&
+    claims.repository === contract.repository &&
+    claims.workflow_ref === contract.repository + "/" + contract.workflow + "@" + contract.ref &&
+    claims.event_name === contract.event;
+}

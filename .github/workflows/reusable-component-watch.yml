@@ -1,0 +1,109 @@
+name: Reusable declared-component watch
+on:
+  workflow_call:
+    inputs:
+      engine_revision:
+        description: Reviewed immutable AppFactory commit containing component-watch.mjs
+        required: true
+        type: string
+      inventory:
+        description: Product inventory path, relative to the product root
+        required: true
+        type: string
+      triage:
+        description: Product triage path, relative to the product root
+        required: true
+        type: string
+      sbom:
+        description: Committed CycloneDX SBOM path to check for freshness (empty to skip)
+        type: string
+        default: ''
+      workflows_dir:
+        description: Directory whose SHA-pinned uses must all be declared (empty to skip)
+        type: string
+        default: .github/workflows
+      nvd:
+        description: Query the NVD CVE API for CPE-only components
+        type: boolean
+        default: true
+      upload_report:
+        description: Upload the full report (advisory identifiers) as a 7-day artifact; honoured for private repositories only
+        type: boolean
+        default: false
+    secrets:
+      NVD_API_KEY:
+        description: Optional NVD API key (raises the rate limit); never printed
+        required: false
+permissions:
+  contents: read
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Validate engine pin
+        env:
+          ENGINE_REVISION: ${{ inputs.engine_revision }}
+        run: |
+          [[ "$ENGINE_REVISION" =~ ^[a-f0-9]{40}$ ]]
+      - name: Checkout product
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: product
+      - name: Checkout canonical engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Trigenys/appfactory
+          ref: ${{ inputs.engine_revision }}
+          persist-credentials: false
+          path: engine
+      - name: Verify engine checkout
+        env:
+          ENGINE_REVISION: ${{ inputs.engine_revision }}
+        run: |
+          test "$(git -C engine rev-parse HEAD)" = "$ENGINE_REVISION"
+          test -z "$(git -C engine status --porcelain)"
+      - name: Check committed SBOM is current
+        if: inputs.sbom != ''
+        working-directory: product
+        env:
+          INVENTORY: ${{ inputs.inventory }}
+          SBOM: ${{ inputs.sbom }}
+        run: |
+          node "$GITHUB_WORKSPACE/engine/security-assurance/component-watch.mjs" sbom "$INVENTORY" "$SBOM"
+          git diff --exit-code -- "$SBOM" || { echo "::error::$SBOM is stale: regenerate it with component-watch.mjs sbom"; exit 1; }
+      - name: Check declared components
+        working-directory: product
+        env:
+          INVENTORY: ${{ inputs.inventory }}
+          TRIAGE: ${{ inputs.triage }}
+          WORKFLOWS_DIR: ${{ inputs.workflows_dir }}
+          NVD: ${{ inputs.nvd }}
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: |
+          args=(check "$INVENTORY" "$TRIAGE" "$RUNNER_TEMP/component-watch.json")
+          if [ "$NVD" = true ]; then args+=(--nvd); fi
+          if [ -n "$WORKFLOWS_DIR" ]; then args+=("--workflows=$WORKFLOWS_DIR"); fi
+          set +e
+          node "$GITHUB_WORKSPACE/engine/security-assurance/component-watch.mjs" "${args[@]}" > "$RUNNER_TEMP/component-watch-summary.json"
+          code=$?
+          set -e
+          # Aggregate counts only: advisory identifiers stay in the report file.
+          { echo '### Declared-component watch'; echo '```json'; cat "$RUNNER_TEMP/component-watch-summary.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/component-watch-summary.json"
+          exit "$code"
+      - name: Resolve repository visibility
+        id: visibility
+        if: always() && inputs.upload_report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "private=$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" >> "$GITHUB_OUTPUT"
+      - name: Upload full report (private repositories only)
+        if: always() && inputs.upload_report && steps.visibility.outputs.private == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: component-watch-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/component-watch.json
+          if-no-files-found: warn
+          retention-days: 7
