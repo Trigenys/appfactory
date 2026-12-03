@@ -29,7 +29,7 @@ const API = "https://api.github.com";
 const SHA = /^[a-f0-9]{40}$/;
 const MAX_JSON = 2_000_000;
 const MAX_PAGES = 3;
-type Stage = "jwt" | "installation" | "token" | "ref" | "manifest" | "config" | "planning" | "issues" | "pagination";
+type Stage = "jwt" | "installation" | "token" | "ref" | "manifest" | "config" | "planning" | "empiricalPlanning" | "issues" | "pagination";
 type Diagnostic = { stage: Stage; status: "denied" | "unavailable" | "invalid"; httpStatus?: number };
 type Reporter = (event: Diagnostic) => void;
 
@@ -109,6 +109,7 @@ type RoadmapSuccess = {
   status: "ok"; repository: string; commit: string; observedAt: string;
   manifest: unknown; projectName: string | null; issues: RoadmapIssue[];
   planning?: unknown; planningState?: "missing" | "available" | "invalid" | "unavailable";
+  empiricalPlanning?: unknown; empiricalPlanningState?: "missing" | "available" | "invalid" | "unavailable";
 };
 export type RoadmapReadResult = RoadmapSuccess | { status: "denied" | "unavailable" | "invalid" };
 
@@ -192,6 +193,24 @@ export async function readRoadmap(
       if (error instanceof ReadError && error.code === "denied") throw error;
       planningState = diagnose(error) === "invalid" ? "invalid" : "unavailable";
     }
+    // Optional empirical plan uses the same allowlisted repository, pinned commit and read-only token.
+    // Keep the legacy effort-hour plan independent; never substitute it for missing empirical data.
+    stage = "empiricalPlanning";
+    let empiricalPlanning: unknown;
+    let empiricalPlanningState: NonNullable<RoadmapSuccess["empiricalPlanningState"]> = "missing";
+    try {
+      const file = await request(fetcher, token, path + "/contents/.appfactory/project-planning-empirical.json?ref=" + commit, undefined, true);
+      if (file.data !== null) {
+        const plan = object(contentFile(file.data));
+        if (plan.version !== 1 || plan.projectId !== projectId ||
+            plan.model !== "ai-assisted-empirical-delivery" || plan.canonicalForForecast !== true ||
+            !Array.isArray(plan.packages) || plan.packages.length > 200) throw new ReadError("invalid");
+        empiricalPlanning = plan; empiricalPlanningState = "available";
+      }
+    } catch (error) {
+      if (error instanceof ReadError && error.code === "denied") throw error;
+      empiricalPlanningState = diagnose(error) === "invalid" ? "invalid" : "unavailable";
+    }
     stage = "issues";
     const issues: RoadmapIssue[] = [];
     const seen = new Set<number>();
@@ -207,7 +226,8 @@ export async function readRoadmap(
       }
       if (!result.next) return { status: "ok", repository: source.repository, commit,
         observedAt: new Date().toISOString(), manifest, projectName: optionalString(project.title), issues,
-        planningState, ...(planningState === "available" ? { planning } : {}) };
+        planningState, ...(planningState === "available" ? { planning } : {}),
+        empiricalPlanningState, ...(empiricalPlanningState === "available" ? { empiricalPlanning } : {}) };
     }
     // Never silently present a truncated issue list as complete.
     stage = "pagination";
