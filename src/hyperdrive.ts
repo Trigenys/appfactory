@@ -581,6 +581,24 @@ function encodeDatabaseComponent(value: string): string {
 }
 
 function managedProfile(env: Env, profileName: string): HyperdriveProfile {
+  // Studio staging must never resolve through the legacy shared profile map.
+  if (profileName === "trigenys-studio-staging") {
+    const dedicated = parseDedicatedConnectionUrl(env, profileName);
+    const origin = dedicated?.origin;
+    if (!env.STUDIO_STAGING_NEON_BRANCH_ID || env.STUDIO_STAGING_NEON_BRANCH_ID === "br-twilight-star-b2orr8hw" ||
+        !env.STUDIO_STAGING_NEON_HOST || !origin ||
+        origin.host !== env.STUDIO_STAGING_NEON_HOST ||
+        origin.database !== "trigenys_studio_staging" ||
+        origin.user !== "trigenys_studio_staging_owner" ||
+        !["postgres", "postgresql"].includes(origin.scheme) ||
+        origin.port !== 5432) {
+      throw new HyperdriveProvisioningError(
+        "HYPERDRIVE_STAGING_PROFILE_NOT_QUALIFIED",
+        "Studio staging requires its independently qualified dedicated database URL."
+      );
+    }
+    return dedicated!;
+  }
   const dedicated = parseDedicatedProfile(env, profileName);
   if (dedicated) return validateProfile(profileName, dedicated);
 
