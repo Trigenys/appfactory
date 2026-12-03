@@ -85,7 +85,9 @@ export interface Env {
   APPFACTORY_DATABASE_TRIGENYS_SEO_MONITOR_URL?: string;
   HYPERDRIVE_DATABASE_URL__TRIGENYS_EDITORIAL_OS_STAGING?: string;
   HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_PRODUCTION?: string;
+  /** Staging migration owner; never used by the Worker runtime. */
   HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING?: string;
+  HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME?: string;
   /** Independently qualified, fresh staging project, branch and direct Neon endpoint. */
   STUDIO_STAGING_NEON_PROJECT_ID?: string;
   STUDIO_STAGING_NEON_BRANCH_ID?: string;
