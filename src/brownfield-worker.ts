@@ -561,6 +561,17 @@ function validateRequest(
     );
   }
 
+  // The reviewed TypeScript recipes still deploy wrangler.production.jsonc.
+  // Refuse staging before any provider mutation until a distinct config,
+  // target identity and environment-scoped resource bindings are qualified.
+  // A staging Worker name alone does not constrain Wrangler's deploy target.
+  if (environment === "staging" && runtime === "typescript-wrangler") {
+    throw new BrownfieldWorkerProvisioningError(
+      "TYPESCRIPT_STAGING_RECIPE_NOT_QUALIFIED",
+      "TypeScript staging requires a reviewed isolated deployment recipe."
+    );
+  }
+
   const workerName = input.workerName || expectedWorkerName(repository, environment);
   if (workerName !== expectedWorkerName(repository, environment)) {
     throw new BrownfieldWorkerProvisioningError(
