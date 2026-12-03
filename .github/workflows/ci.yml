@@ -99,6 +99,8 @@ jobs:
         run: npm run test:blueprint-upgrades
       - name: Validate private roadmap reader
         run: npm run test:roadmaps
+      - name: Validate approved workflow dispatch
+        run: npm run test:workflow-dispatch
       - name: Validate UI Registry contracts
         run: npm run test:ui-registry
       - name: Validate Cloudflare Worker bootstrap contract
