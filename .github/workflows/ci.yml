@@ -115,6 +115,8 @@ jobs:
         run: npm run test:python-worker-packaging
       - name: Validate security assurance evidence contract
         run: node --test test/security-assurance.test.mjs
+      - name: Validate declared-component vulnerability watch
+        run: npm run test:component-watch
       - name: Validate impact-aware CI routing
         run: npm run test:ci-impact
       - name: Validate Hyperdrive provisioning contract

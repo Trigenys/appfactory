@@ -32,3 +32,5 @@ This foundation does not implement all future roadmap items. Keep product-specif
 Phase 1 source scanner implementation: [manual opt-in source scans](security-source-scanning.md). Not a complete release pipeline.
 
 Phase 4: [signed manual-review release gate](trusted-release-security-gate.md). Automatic provenance and protected production enforcement remain pending.
+
+Declared components outside lockfiles and images (bundled native libraries, runtimes, CI host packages, SHA-pinned Actions): [component watch](security-component-watch.md).
