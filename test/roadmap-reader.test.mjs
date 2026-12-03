@@ -128,7 +128,7 @@ test("empirical plan is optional, pinned and independent of legacy scenario",asy
 });
 
 
-function reconciliationMock({permission="read",badScope=false,badArtifact=false,expired=false,missing=false}={}){
+function reconciliationMock({permission="read",badScope=false,badArtifact=false,expired=false,missing=false,scheduled=false}={}){
  const calls=[];
  const repo={id:123,full_name:"Trigenys/trigenys-seo-monitor"};
  const run={id:42,run_attempt:1,path:".github/workflows/project-automation.yml",event:"workflow_dispatch",head_branch:"main",status:"completed",conclusion:"success",head_sha:sha,repository:repo,head_repository:repo};
@@ -142,7 +142,7 @@ function reconciliationMock({permission="read",badScope=false,badArtifact=false,
   }
   assert.equal(init.method,"GET");assert.equal(init.redirect,"manual");
   assert.equal(init.headers.Authorization,"Bearer fixture-token");
-  if(url.includes("/actions/workflows/"))return response({workflow_runs:[run]});
+  if(url.includes("/actions/workflows/")){const event=new URL(url).searchParams.get("event");return response({workflow_runs:event===(scheduled?"schedule":"workflow_dispatch")?[{...run,event}]:[]});}
   if(url.includes("/artifacts?"))return response({total_count:missing?0:1,artifacts:missing?[]:[artifact]});
   throw Error("unexpected endpoint");
  }};
@@ -212,4 +212,33 @@ test("download follows only approved GitHub runtime and one unauthenticated HTTP
  };
  const result=await probeReconciliationPilot(async()=>"jwt",fetcher,pilotNow,true);
  assert.equal(result.status,"validated");assert.equal(result.snapshot.scan.candidateCount,1);
+});
+
+
+test("scheduled source uses the same immutable runtime, verified archive and read scope",async()=>{
+ const fixture=await zipFixture(snapshotFixture(),undefined,8);
+ const {f,calls}=reconciliationMock({scheduled:true});
+ const fetcher=async(url,init)=>{
+  if(url.includes("/artifacts?")){
+   const res=await f(url,init),data=await res.json();data.artifacts[0].digest=fixture.digest;return response(data);
+  }
+  if(url.endsWith("/actions/runs/42"))return response({id:42,run_attempt:1,head_sha:sha,path:".github/workflows/project-automation.yml",event:"schedule",head_branch:"main",status:"completed",conclusion:"success",repository:{full_name:authority.repository},head_repository:{full_name:authority.repository},referenced_workflows:[{path:"EagleFox31/appfactory-project-automation/.github/workflows/reusable-issue-reconciliation.yml@"+approved,sha:approved}]});
+  if(url.endsWith("/zip"))return new Response(null,{status:302,headers:{location:"https://fixture.blob.core.windows.net/archive?sig=fixture"}});
+  if(url.startsWith("https://fixture.blob.core.windows.net/"))return new Response(fixture.bytes);
+  return f(url,init);
+ };
+ const result=await probeReconciliationPilot(async()=>"jwt",fetcher,pilotNow,true);
+ assert.equal(result.status,"validated");assert.equal(result.snapshot.runId,42);
+ assert.equal(calls.filter(c=>c.url.includes("/actions/workflows/")).length,2);
+});
+test("unexpected trigger from workflow listing fails closed",async()=>{
+ const {f}=reconciliationMock();
+ const fetcher=async(url,init)=>{
+   const res=await f(url,init);
+   if(url.includes("/actions/workflows/")&&url.includes("event=workflow_dispatch")){
+      const data=await res.json();data.workflow_runs[0].event="pull_request_target";return response(data);
+   }
+   return res;
+ };
+ assert.deepEqual(await probeReconciliationPilot(async()=>"jwt",fetcher,pilotNow),{status:"invalid"});
 });
