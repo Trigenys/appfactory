@@ -25,5 +25,10 @@
       "binding": "ATELIER_NOTIFY_PROBE",
       "service": "trigenys-notify-staging-api"
     }
-  ]
+  ],
+  "vars": {
+    "STUDIO_STAGING_NEON_PROJECT_ID": "mute-paper-59583520",
+    "STUDIO_STAGING_NEON_BRANCH_ID": "br-quiet-pine-bhsytd20",
+    "STUDIO_STAGING_NEON_HOST": "ep-dark-base-bhbt4h5i.c-10.eu-central-1.aws.neon.tech"
+  }
 }
