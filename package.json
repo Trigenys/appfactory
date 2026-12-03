@@ -29,7 +29,7 @@
     "test:r2-worker-build": "node --test test/r2-worker-build.test.mjs",
     "test:ui-registry": "node --test test/ui-registry.test.mjs",
     "test:d1-document-broker": "node --test test/d1-document-broker.test.mjs test/mission-command-parity.test.mjs",
-    "test:interservice-secret": "node --test test/interservice-secret.test.mjs test/access-service-token.test.mjs",
+    "test:interservice-secret": "node --test test/interservice-secret.test.mjs test/access-service-token.test.mjs test/access-preparation-coordinator.test.mjs",
     "test:blueprint-batching": "node --test test/blueprint-materializer-batching.test.mjs",
     "test:roadmaps": "node --test test/roadmap-reader.test.mjs"
   },

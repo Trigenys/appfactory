@@ -9,6 +9,9 @@ export class RoadmapBroker extends WorkerEntrypoint<Env> {
   async probeReconciliationPilot() {
     return probeReconciliationPilot(() => createGitHubAppJwt(this.env), fetch);
   }
+  async readReconciliationPilot() {
+    return probeReconciliationPilot(() => createGitHubAppJwt(this.env), fetch, Date.now(), true);
+  }
   listRoadmapProjects(): string[] {
     return Object.keys(ROADMAP_SOURCES);
   }
