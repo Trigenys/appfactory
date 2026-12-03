@@ -585,7 +585,8 @@ function managedProfile(env: Env, profileName: string): HyperdriveProfile {
   if (profileName === "trigenys-studio-staging") {
     const dedicated = parseDedicatedConnectionUrl(env, profileName);
     const origin = dedicated?.origin;
-    if (!env.STUDIO_STAGING_NEON_BRANCH_ID || env.STUDIO_STAGING_NEON_BRANCH_ID === "br-twilight-star-b2orr8hw" ||
+    if (!env.STUDIO_STAGING_NEON_PROJECT_ID || !/^[a-z0-9-]{1,60}$/.test(env.STUDIO_STAGING_NEON_PROJECT_ID) || env.STUDIO_STAGING_NEON_PROJECT_ID === "little-frog-93793324" ||
+        !env.STUDIO_STAGING_NEON_BRANCH_ID || env.STUDIO_STAGING_NEON_BRANCH_ID === "br-twilight-star-b2orr8hw" ||
         !env.STUDIO_STAGING_NEON_HOST || !origin ||
         origin.host !== env.STUDIO_STAGING_NEON_HOST ||
         origin.database !== "trigenys_studio_staging" ||
