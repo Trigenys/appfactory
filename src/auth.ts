@@ -373,6 +373,10 @@ export function authorizeDatabaseLeaseClaims(
       {
         workflow: `Trigenys/trigenys-studio/.github/workflows/appfactory-infrastructure.yml@${expectedRef}`,
         events: ["push", "workflow_dispatch"]
+      },
+      {
+        workflow: "Trigenys/trigenys-studio/.github/workflows/appfactory-infrastructure-staging.yml@refs/heads/main",
+        events: ["workflow_dispatch"]
       }
     ]
   };
@@ -436,7 +440,10 @@ export async function authenticateNeonProvisioning(
     repository === "Trigenys/trigenys-seo-monitor" &&
     claims.workflow_ref === seoCollector;
 
-  if (!canonicalInfrastructureCaller && !seoCollectorCaller) {
+  const studioStagingCaller = repository === "Trigenys/trigenys-studio" &&
+    expectedRef === "refs/heads/main" && claims.ref === expectedRef &&
+    claims.workflow_ref === repository + "/.github/workflows/appfactory-infrastructure-staging.yml@" + expectedRef;
+  if (!canonicalInfrastructureCaller && !seoCollectorCaller && !studioStagingCaller) {
     throw new AuthenticationError(
       403,
       "NEON_PROVISIONER_WORKFLOW_FORBIDDEN",
@@ -449,7 +456,7 @@ export async function authenticateNeonProvisioning(
   const seoEventAllowed = claims.event_name === "workflow_dispatch";
   if (
     (canonicalInfrastructureCaller && !canonicalEventAllowed) ||
-    (seoCollectorCaller && !seoEventAllowed)
+    ((seoCollectorCaller || studioStagingCaller) && !seoEventAllowed)
   ) {
     throw new AuthenticationError(
       403,
