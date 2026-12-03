@@ -6,7 +6,7 @@ import {DatabaseSync} from "node:sqlite";
 const moduleURL=s=>"data:text/javascript;base64,"+Buffer.from(s).toString("base64");
 const compile=p=>ts.transpileModule(fs.readFileSync(p,"utf8"),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const transportUrl=moduleURL(compile("src/workflow-dispatch.ts"));
-const {resolveWorkflowContract,scopedWorkflowToken,workflowPreflight,dispatchWorkflow,readWorkflowRun}=await import(transportUrl);
+const {inspectWorkflowInstallation,resolveWorkflowContract,scopedWorkflowToken,workflowPreflight,dispatchWorkflow,readWorkflowRun}=await import(transportUrl);
 const {coordinateWorkflowDispatch,recordedWorkflowRun}=await import(moduleURL(compile("src/workflow-dispatch-coordinator.ts").replace('"./workflow-dispatch"','"'+transportUrl+'"')));
 const id="studio-staging-r2:v1",repo="Trigenys/trigenys-studio",workflow="appfactory-infrastructure-staging.yml";
 const base="https://api.github.com/repos/"+repo+"/actions";
@@ -109,4 +109,27 @@ test("status token requests Actions read, rejects broader grants",async()=>{
   assert.equal(await scopedWorkflowToken(id,"123","jwt",transport,"read"),"fixture-token");
   await assert.rejects(scopedWorkflowToken(id,"123","jwt",async()=>Response.json(tokenData),"read"),{code:"WORKFLOW_TOKEN_SCOPE_INVALID"});
   await assert.rejects(scopedWorkflowToken(id,"123","jwt",async()=>Response.json({...tokenData,permissions:{actions:"write",contents:"write"}})),{code:"WORKFLOW_TOKEN_SCOPE_INVALID"});
+});
+
+test("read-only installation diagnosis distinguishes absent Actions grant from repository or app mismatch",async()=>{
+  const installation={id:123,app_id:456,account:{login:"Trigenys"},suspended_at:null,permissions:{actions:"write",contents:"write"}};
+  let calls=0;
+  await inspectWorkflowInstallation(id,"123","456","jwt",async(url,init)=>{
+    calls++;
+    assert.equal(url,"https://api.github.com/repos/"+repo+"/installation");
+    assert.equal(init.method,undefined);
+    assert.equal(init.redirect,"manual");
+    return Response.json(installation);
+  });
+  assert.equal(calls,1);
+  for(const [patch,code] of [
+    [{permissions:{actions:"read",contents:"write"}},"WORKFLOW_ACTIONS_WRITE_NOT_GRANTED"],
+    [{permissions:{contents:"write"}},"WORKFLOW_ACTIONS_WRITE_NOT_GRANTED"],
+    [{permissions:{actions:"write"}},"WORKFLOW_CONTENTS_READ_NOT_GRANTED"],
+    [{id:987},"WORKFLOW_INSTALLATION_MISMATCH"],
+    [{app_id:987},"WORKFLOW_INSTALLATION_MISMATCH"],
+    [{account:{login:"other"}},"WORKFLOW_INSTALLATION_MISMATCH"],
+    [{suspended_at:"2026-12-03"},"WORKFLOW_INSTALLATION_UNAVAILABLE"],
+  ])await assert.rejects(inspectWorkflowInstallation(id,"123","456","jwt",async()=>Response.json({...installation,...patch})),{code});
+  await assert.rejects(inspectWorkflowInstallation(id,"123","456","jwt",async()=>new Response(null,{status:404})),{code:"WORKFLOW_INSTALLATION_HTTP_404"});
 });
