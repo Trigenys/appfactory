@@ -79,3 +79,21 @@ test("dedicated connection URL secret is wired for one managed profile", () => {
   assert.match(source, /function parseDedicatedConnectionUrl/);
   assert.match(source, /const dedicatedUrl = parseDedicatedConnectionUrl\(env, profileName\)/);
 });
+
+test("Studio staging Hyperdrive requires its dedicated exact origin and never the shared map", async () => {
+  const ts = (await import("typescript")).default;
+  const js = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+  const {managedDatabaseUrl} = await import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
+  const host="ep-fixture-stage.eu-central-1.aws.neon.tech";
+  const valid={STUDIO_STAGING_NEON_BRANCH_ID:"br-fixture-stage",STUDIO_STAGING_NEON_HOST:host,
+    HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:"postgresql://trigenys_studio_staging_owner:fixture@"+host+"/trigenys_studio_staging"};
+  const profile="trigenys-studio-staging";
+  assert.match(managedDatabaseUrl(valid,profile),/\/trigenys_studio_staging$/);
+  const shared=JSON.stringify({[profile]:{origin:{scheme:"postgresql",host,database:"trigenys_studio",user:"trigenys_studio_owner",password:"fixture"}}});
+  for(const env of [
+    {...valid,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:undefined,HYPERDRIVE_DATABASE_PROFILES:shared},
+    {...valid,STUDIO_STAGING_NEON_BRANCH_ID:"br-twilight-star-b2orr8hw"},
+    {...valid,STUDIO_STAGING_NEON_HOST:"ep-other.neon.tech"},
+    {...valid,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:"postgresql://trigenys_studio_owner:fixture@"+host+"/trigenys_studio"}
+  ])assert.throws(()=>managedDatabaseUrl(env,profile),e=>e.code==="HYPERDRIVE_STAGING_PROFILE_NOT_QUALIFIED"&&!e.message.includes("fixture"));
+});
