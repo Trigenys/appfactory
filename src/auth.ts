@@ -1,4 +1,5 @@
 import type { Env } from "./types";
+import { INTERSERVICE_CONTRACTS, matchesContractCaller } from "./interservice-contracts";
 
 const GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com";
 const GITHUB_JWKS_URL = "https://token.actions.githubusercontent.com/.well-known/jwks";
@@ -303,18 +304,15 @@ export async function authenticateInfrastructureMutation(
 export function authorizeInterserviceSecretClaims(
   claims: GitHubOidcClaims, expectedRef: string
 ): void {
-  const expectedRepository = "EagleFox31/atelier2026";
-  const expectedWorkflow =
-    expectedRepository + "/.github/workflows/appfactory-interservice-secrets.yml@" + expectedRef;
-  if (claims.repository !== expectedRepository ||
-      claims.workflow_ref !== expectedWorkflow) {
+  const contract = INTERSERVICE_CONTRACTS["atelier-notify:staging-v1"];
+  if (claims.repository !== contract.repository ||
+      claims.workflow_ref !== contract.repository + "/" + contract.workflow + "@" + expectedRef) {
     throw new AuthenticationError(
       403,"INTERSERVICE_SECRET_CALLER_FORBIDDEN",
       "Only the approved Atelier Maître workflow may reconcile this credential."
     );
   }
-  if (expectedRef !== "refs/heads/main" || claims.ref !== expectedRef ||
-      claims.event_name !== "workflow_dispatch") {
+  if (!matchesContractCaller(contract, claims, expectedRef)) {
     throw new AuthenticationError(
       403,"INTERSERVICE_SECRET_EVENT_FORBIDDEN",
       "A protected main-branch manual invocation is required."
