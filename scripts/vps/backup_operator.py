@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import pwd
 import stat
 import subprocess
 import time
@@ -73,7 +74,7 @@ def disk_budget(d):
     return v.f_bavail*v.f_frsize>=d["minFreeBytes"]
 
 def call(args, timeout=20):
-    env={"PATH":"/usr/bin:/bin","LANG":"C","XDG_RUNTIME_DIR":"/run/user/"+str(os.getuid()),
+    env={"PATH":"/usr/bin:/bin","LANG":"C","HOME":pwd.getpwuid(os.getuid()).pw_dir,"XDG_RUNTIME_DIR":"/run/user/"+str(os.getuid()),
          "DBUS_SESSION_BUS_ADDRESS":"unix:path=/run/user/"+str(os.getuid())+"/bus"}
     try:
         r=subprocess.run(args,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=timeout,check=False)
@@ -82,7 +83,7 @@ def call(args, timeout=20):
     return r.returncode,r.stdout.strip()
 
 def properties(unit,names,runner=call):
-    rc,raw=runner(["/usr/bin/systemctl","--user","show","--no-pager","--property="+",".join(names),unit])
+    rc,raw=runner(["/usr/bin/systemctl","--user","show","--no-pager","--all","--property="+",".join(names),unit])
     require(rc==0,"UNIT_INSPECTION")
     result={}
     for line in raw.splitlines():
@@ -94,10 +95,10 @@ def properties(unit,names,runner=call):
 
 def inspect(d,runner=call,files=checked_files,disk=disk_budget):
     hashes=files(d)
-    service=properties(d["service"],["LoadState","FragmentPath","DropInPaths","MemoryMax","MemorySwapMax","CPUQuotaPerSecUSec","TasksMax","Result","ActiveState"],runner)
-    timer=properties(d["timer"],["LoadState","FragmentPath","DropInPaths","UnitFileState","ActiveState"],runner)
-    for v in (service,timer):
-        require(v["LoadState"]=="loaded" and v["FragmentPath"] in d["files"] and v["DropInPaths"]=="","EFFECTIVE_UNIT_DRIFT")
+    service=properties(d["service"],["LoadState","FragmentPath","DropInPaths","NeedDaemonReload","MemoryMax","MemorySwapMax","CPUQuotaPerSecUSec","TasksMax","Result","ActiveState"],runner)
+    timer=properties(d["timer"],["LoadState","FragmentPath","DropInPaths","NeedDaemonReload","UnitFileState","ActiveState"],runner)
+    for v,unit in ((service,d["service"]),(timer,d["timer"])):
+        require(v["LoadState"]=="loaded" and v["FragmentPath"] in d["files"] and Path(v["FragmentPath"]).name==unit and v["DropInPaths"]=="" and v["NeedDaemonReload"]=="no","EFFECTIVE_UNIT_DRIFT")
     # systemctl emits CPU quota as a duration, not a percentage.
     bounded=(service["MemoryMax"]=="268435456" and service["MemorySwapMax"]=="0" and service["CPUQuotaPerSecUSec"] in ("500ms","500000us") and service["TasksMax"]=="64")
     rc,linger=runner(["/usr/bin/loginctl","show-user",str(d["uid"]),"-p","Linger","--value"])
@@ -116,6 +117,10 @@ def main():
     print(json.dumps(inspect(contract(a.contract,os.getuid())),sort_keys=True))
 if __name__=="__main__":
     try:main()
-    except (OpsError,OSError,ValueError,TypeError):
+    except OpsError as e:
+        # Only internal fixed error codes; never underlying provider text.
+        print(json.dumps({"status":"BLOCKED","code":str(e)}))
+        raise SystemExit(1)
+    except (OSError,ValueError,TypeError):
         print('{"status":"BLOCKED","code":"HOST_INSPECTION_FAILED"}')
         raise SystemExit(1)
