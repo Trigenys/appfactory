@@ -1,0 +1,51 @@
+name: Backup ops integrated qualification
+on:
+  pull_request:
+    paths:
+      - 'src/backup-ops-lifecycle.ts'
+      - 'src/backup-storage-observation.ts'
+      - 'src/interservice-contracts.ts'
+      - 'scripts/backup-ops-integration-local.mjs'
+      - 'scripts/vps/backup_operator.py'
+      - 'scripts/vps/test-backup-operator-hosted.sh'
+      - 'test/fixtures/backup-ops-consumer.ts'
+      - 'test/test_backup_operator.py'
+      - '.github/workflows/backup-ops-qualification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: backup-ops-qualification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  local-qualification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Checkout exact public Storage revision
+        uses: actions/checkout@v7
+        with:
+          repository: Trigenys/trigenys-storage
+          ref: f25fdccb5bea0ffe556f8a6f993b26d2a66ae701
+          path: .qualification-storage
+          persist-credentials: false
+      - name: Install isolated dependencies
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          npm --prefix .qualification-storage/backend install --ignore-scripts --no-audit --no-fund
+      - name: Verify Storage pin and run both implementations
+        run: |
+          test "$(git -C .qualification-storage rev-parse HEAD)" = f25fdccb5bea0ffe556f8a6f993b26d2a66ae701
+          node --test test/backup-storage-observation.test.mjs test/backup-ops-lifecycle.test.mjs
+          node scripts/backup-ops-integration-local.mjs
+      - name: Qualify host-local operator on isolated fixtures
+        run: python3 -m unittest discover -s test -p test_backup_operator.py -v
+
+      - name: Verify real systemd on a disposable hosted runner
+        run: bash scripts/vps/test-backup-operator-hosted.sh

@@ -32,7 +32,7 @@ export function validateStorageObservation(id:BackupContractId,input:unknown,now
    maxRequestsPerMinute:v.maxRequestsPerMinute,maxRequestsPerDay:v.maxRequestsPerDay,
    usedBytes:v.usedBytes,usedObjects:v.usedObjects}};
 }
-export async function observeStorageBinding(id:BackupContractId,binding:StorageBinding|undefined,now:number):Promise<StorageObservation>{
+export async function observeStorageBinding(id:BackupContractId,binding:StorageBinding|undefined,now?:number):Promise<StorageObservation>{
  if(!Object.hasOwn(BACKUP_OPS_CONTRACTS,id)||!binding)throw new BackupOpsError("STORAGE_BINDING_NOT_QUALIFIED");
  const c=BACKUP_OPS_CONTRACTS[id];
  let response:Response;
@@ -46,6 +46,6 @@ export async function observeStorageBinding(id:BackupContractId,binding:StorageB
  try{
   for(;;){const r=await reader.read();if(r.done)break;size+=r.value.byteLength;if(size>4096){await reader.cancel().catch(()=>{});throw fail();}chunks.push(r.value);}
   const bytes=new Uint8Array(size);let off=0;for(const chunk of chunks){bytes.set(chunk,off);off+=chunk.length;}
-  return validateStorageObservation(id,JSON.parse(new TextDecoder().decode(bytes)),now);
+  return validateStorageObservation(id,JSON.parse(new TextDecoder().decode(bytes)),now??Math.floor(Date.now()/1000));
  }catch{throw fail();}finally{reader.releaseLock();}
 }
