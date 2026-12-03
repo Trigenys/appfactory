@@ -207,7 +207,19 @@ function repositorySlug(repository: string): string {
   return name;
 }
 
-export function r2BucketName(repository: string): string {
+export function r2BucketName(repository: string, environment: "production" | "staging" = "production"): string {
+  if (environment === "staging") {
+    // Reserve a namespace outside the legacy <repository>-media suffix.
+    // Avoid lossy normalization/truncation for staging identities.
+    const slug = repositorySlug(repository);
+    if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(slug) || slug.endsWith("-")) {
+      throw new R2ProvisioningError("R2_STAGING_NAME_INVALID", "Staging requires a canonical repository slug.");
+    }
+    return "staging-" + slug + "-media-isolated";
+  }
+  if (environment !== "production") {
+    throw new R2ProvisioningError("R2_ENVIRONMENT_FORBIDDEN", "Unknown R2 environment.");
+  }
   const raw = repositorySlug(repository)
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, "-")
@@ -385,4 +397,34 @@ export async function provisionR2(
       bucketName
     }
   };
+}
+
+
+/**
+ * Internal, staging-only reconciliation. No HTTP route or new caller grant.
+ * Requires an independently approved staging identity before calling.
+ * Never adopts a pre-existing bucket without ownership evidence and never
+ * changes its public settings: unexpected state is a qualification blocker.
+ */
+export async function qualifyPrivateStagingR2(
+  env: Env,
+  repository: string,
+  ownedBucketName: string,
+  deps: R2Dependencies
+): Promise<{ bucketName: string; publicManagedDomainEnabled: false }> {
+  const bucketName = r2BucketName(repository, "staging");
+  if (ownedBucketName !== bucketName) {
+    throw new R2ProvisioningError("R2_STAGING_OWNERSHIP_REQUIRED", "Staging bucket ownership evidence is required.");
+  }
+  const bucket = await getBucket(env, deps, bucketName);
+  if (!bucket || bucket.name !== bucketName) {
+    throw new R2ProvisioningError("R2_STAGING_BUCKET_NOT_QUALIFIED", "The dedicated staging bucket is not qualified.");
+  }
+  const base = `/accounts/${encodeURIComponent(env.CLOUDFLARE_ACCOUNT_ID!)}/r2/buckets/${encodeURIComponent(bucketName)}/domains`;
+  const managed = await cloudflareRequest<ManagedDomain>(env, deps, base + "/managed");
+  const custom = await cloudflareRequest<{domains: Array<{enabled: boolean}>}>(env, deps, base + "/custom");
+  if (managed.enabled !== false || !Array.isArray(custom.domains) || custom.domains.length !== 0) {
+    throw new R2ProvisioningError("R2_STAGING_PUBLIC_ACCESS_UNQUALIFIED", "Staging must have no public managed or custom domains.");
+  }
+  return { bucketName, publicManagedDomainEnabled: false };
 }

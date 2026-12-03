@@ -76,3 +76,49 @@ test("R2 authorization errors preserve safe provider detail for diagnosis", () =
   assert.match(source, /error\.detail\.slice\(0, 240\)/);
   assert.match(source, /HTTP \$\{error\.status\}/);
 });
+
+const ts=(await import("typescript")).default;
+const {r2BucketName,qualifyPrivateStagingR2}=await import("data:text/javascript;base64,"+Buffer.from(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString("base64"));
+const repository="Trigenys/trigenys-studio";
+const stagingName="staging-trigenys-studio-media-isolated";
+
+test("staging names cannot collide with legacy production bucket suffixes",()=>{
+  assert.equal(r2BucketName(repository),"trigenys-studio-media");
+  assert.equal(r2BucketName(repository,"production"),"trigenys-studio-media");
+  assert.equal(r2BucketName(repository,"staging"),stagingName);
+  assert.notEqual(r2BucketName(repository,"staging"),r2BucketName("Trigenys/trigenys-studio-staging"));
+  assert.ok(!stagingName.endsWith("-media"));
+  assert.equal(r2BucketName("Trigenys/"+"a".repeat(41),"staging").length,64);
+  for(const repo of ["Trigenys/Studio","Trigenys/studio_qa","Trigenys/studio-","Trigenys/"+"a".repeat(42),"Other/studio"])
+    assert.throws(()=>r2BucketName(repo,"staging"));
+  assert.throws(()=>r2BucketName(repository,"preview"),e=>e.code==="R2_ENVIRONMENT_FORBIDDEN");
+});
+function stagingFixture({missing=false,managed=false,custom=[],badName=false}={}){
+  const calls=[];
+  const env={CLOUDFLARE_ACCOUNT_ID:"a".repeat(32),CLOUDFLARE_R2_TOKEN:"fixture-token"};
+  const deps={fetch:async(url,init)=>{
+    calls.push({url,method:init.method||"GET"});
+    assert.ok(url.includes("/r2/buckets/"+stagingName));
+    if(url.endsWith("/domains/managed"))return Response.json({success:true,result:{enabled:managed}});
+    if(url.endsWith("/domains/custom"))return Response.json({success:true,result:{domains:custom}});
+    if(missing)return Response.json({success:false,errors:[]},{status:404});
+    return Response.json({success:true,result:{name:badName?"trigenys-studio-media":stagingName}});
+  }};
+  return {env,deps,calls};
+}
+test("qualified owned staging bucket is checked read-only",async()=>{
+  const f=stagingFixture();
+  assert.deepEqual(await qualifyPrivateStagingR2(f.env,repository,stagingName,f.deps),{bucketName:stagingName,publicManagedDomainEnabled:false});
+  assert.equal(f.calls.length,3);
+  assert.ok(f.calls.every(c=>c.method==="GET"));
+});
+test("missing ownership, public domains and provider mismatch fail without mutations",async()=>{
+  const f=stagingFixture();
+  await assert.rejects(qualifyPrivateStagingR2(f.env,repository,"trigenys-studio-media",f.deps),e=>e.code==="R2_STAGING_OWNERSHIP_REQUIRED");
+  assert.equal(f.calls.length,0);
+  for(const opts of [{missing:true},{badName:true},{managed:true},{custom:[{enabled:true}]},{custom:[{enabled:false}]}]){
+    const g=stagingFixture(opts);
+    await assert.rejects(qualifyPrivateStagingR2(g.env,repository,stagingName,g.deps));
+    assert.ok(g.calls.every(c=>c.method==="GET"));
+  }
+});
