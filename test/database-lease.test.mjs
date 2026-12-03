@@ -12,7 +12,7 @@ const {issueDatabaseLease}=await import("data:text/javascript;base64,"+Buffer.fr
 const registry=fs.readFileSync("src/interservice-contracts.ts","utf8");
 const registryUrl="data:text/javascript;base64,"+Buffer.from(ts.transpileModule(registry,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString("base64");
 const authJs=ts.transpileModule(auth.replace('from "./interservice-contracts"','from "'+registryUrl+'"'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {authorizeDatabaseLeaseClaims}=await import("data:text/javascript;base64,"+Buffer.from(authJs).toString("base64"));
+const {authorizeDatabaseLeaseClaims,authorizeRoadmapRefreshClaims,authenticateRoadmapRefresh}=await import("data:text/javascript;base64,"+Buffer.from(authJs).toString("base64"));
 
 const seoClaims={repository:"Trigenys/trigenys-seo-monitor"};
 const seoUrl="postgresql://seo_monitor_owner:test-not-a-real-password@ep-demo.c-6.eu-central-1.aws.neon.tech:5432/seo_monitor?sslmode=require";
@@ -212,4 +212,20 @@ test("Studio staging lease is distinct, explicit, and never falls back to produc
   assert.throws(()=>issueDatabaseLease({...config,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:config.HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_PRODUCTION},staging,{repository,environment:"staging"}),e=>e.code==="DATABASE_LEASE_INVALID_PROFILE");
   for(const projectId of [undefined,"little-frog-93793324"])assert.throws(()=>issueDatabaseLease({...config,STUDIO_STAGING_NEON_PROJECT_ID:projectId},staging,{repository,environment:"staging"}),e=>e.code==="DATABASE_LEASE_NOT_CONFIGURED");
   assert.throws(()=>issueDatabaseLease({...config,STUDIO_STAGING_NEON_BRANCH_ID:"br-twilight-star-b2orr8hw"},staging,{repository,environment:"staging"}),e=>e.code==="DATABASE_LEASE_NOT_CONFIGURED");
+});
+
+test("roadmap refresh binds signed workflow, source, main ref, event and commit",async()=>{
+  const sources={schoolos:{repository:"EagleFox31/CamerSchool",branch:"main"},"virtual-learn":{repository:"Trigenys/Virtual-Learn",branch:"main"}};
+  const ref="refs/heads/main";
+  const base={repository:sources.schoolos.repository,ref,workflow_ref:sources.schoolos.repository+"/.github/workflows/roadmap-refresh.yml@"+ref,event_name:"push",sha:"a".repeat(40)};
+  for(const event_name of ["push","workflow_dispatch"])
+    assert.deepEqual(authorizeRoadmapRefreshClaims({...base,event_name},ref,sources),{projectId:"schoolos",commit:base.sha});
+  const vl={...base,repository:sources["virtual-learn"].repository,workflow_ref:sources["virtual-learn"].repository+"/.github/workflows/roadmap-refresh.yml@"+ref};
+  assert.equal(authorizeRoadmapRefreshClaims(vl,ref,sources).projectId,"virtual-learn");
+  for(const bad of [{repository:"Trigenys/other"},{repository:vl.repository},{ref:"refs/heads/dev"},{workflow_ref:base.workflow_ref.replace("main","dev")},{event_name:"pull_request"},{event_name:"pull_request_target"},{event_name:"schedule"},{sha:"bad"},{sha:undefined}]){
+    assert.throws(()=>authorizeRoadmapRefreshClaims({...base,...bad},ref,sources),e=>e.code==="ROADMAP_REFRESH_CALLER_FORBIDDEN");
+  }
+  assert.throws(()=>authorizeRoadmapRefreshClaims(base,"refs/heads/dev",sources));
+  await assert.rejects(authenticateRoadmapRefresh("",{ENVIRONMENT:"development"},sources),e=>e.code==="AUTH_REQUIRED");
+  await assert.rejects(authenticateRoadmapRefresh("x".repeat(16385),{},sources),e=>e.code==="ROADMAP_REFRESH_AUTH_INVALID");
 });

@@ -16,6 +16,7 @@ export interface GitHubOidcClaims {
   workflow_ref?: string;
   actor?: string;
   event_name?: string;
+  sha?: string;
   run_id?: string;
   run_attempt?: string;
 }
@@ -475,4 +476,31 @@ export async function authenticateD1Documents(request: Request, env: Env):
   Promise<{claims: GitHubOidcClaims; expectedRef: string}> {
   // No development shortcut: the private document broker always verifies JWT.
   return verifyOidcToken(request, {...env,ENVIRONMENT:"production"});
+}
+
+/** Dedicated audience and exact registered main workflow. No provisioning grant. */
+export function authorizeRoadmapRefreshClaims(
+  claims: GitHubOidcClaims, expectedRef: string,
+  sources: Readonly<Record<string,{repository:string;branch:string}>>
+): { projectId: string; commit: string } {
+  const match=Object.entries(sources).find(([,source])=>source.repository===claims.repository);
+  if (!match || expectedRef!=="refs/heads/main" || claims.ref!==expectedRef ||
+      match[1].branch!=="main" ||
+      claims.workflow_ref!==match[1].repository+"/.github/workflows/roadmap-refresh.yml@"+expectedRef ||
+      !["push","workflow_dispatch"].includes(claims.event_name??"") ||
+      typeof claims.sha!=="string" || !/^[a-f0-9]{40}$/.test(claims.sha)) {
+    throw new AuthenticationError(403,"ROADMAP_REFRESH_CALLER_FORBIDDEN","Only the registered roadmap workflow on main is allowed.");
+  }
+  return {projectId:match[0],commit:claims.sha};
+}
+export async function authenticateRoadmapRefresh(
+  authorization: string, env: Env,
+  sources: Readonly<Record<string,{repository:string;branch:string}>>
+): Promise<{projectId:string;commit:string}> {
+  if (typeof authorization!=="string" || authorization.length>16384)
+    throw new AuthenticationError(401,"ROADMAP_REFRESH_AUTH_INVALID","Invalid authorization.");
+  const request=new Request("https://appfactory.internal/roadmap-refresh",{headers:{authorization}});
+  const {claims,expectedRef}=await verifyOidcToken(request,{...env,ENVIRONMENT:"production",
+    GITHUB_OIDC_AUDIENCE:"appfactory-roadmap-refresh",GITHUB_OIDC_REF:"refs/heads/main"});
+  return authorizeRoadmapRefreshClaims(claims,expectedRef,sources);
 }
