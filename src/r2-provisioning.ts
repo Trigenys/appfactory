@@ -428,3 +428,65 @@ export async function qualifyPrivateStagingR2(
   }
   return { bucketName, publicManagedDomainEnabled: false };
 }
+
+export const STUDIO_R2_MARKER_PATH = ".appfactory/r2.staging.json";
+
+export interface StagingR2Ownership {
+  schemaVersion: 1;
+  provider: "cloudflare-r2";
+  repository: string;
+  environment: "staging";
+  accountId: string;
+  bucketName: string;
+  creationDate: string;
+}
+
+interface StagingR2OwnershipStore {
+  read(): Promise<unknown>;
+  claim(marker: StagingR2Ownership): Promise<void>;
+}
+
+/** Strict preparation; callers must authenticate the exact staging workflow.
+ * Never adopt a bucket by name alone, change its domains or delete it.
+ */
+export async function prepareStudioStagingR2(
+  env: Env, store: StagingR2OwnershipStore, deps: R2Dependencies
+) {
+  const repository = "Trigenys/trigenys-studio";
+  const bucketName = r2BucketName(repository, "staging");
+  assertConfig(env);
+  const marker = await store.read();
+  const existing = await getBucket(env, deps, bucketName);
+  const identity = (bucket: R2Bucket): StagingR2Ownership => {
+    if (bucket.name !== bucketName || !bucket.creation_date ||
+        !Number.isFinite(Date.parse(bucket.creation_date)) ||
+        bucket.storage_class?.toLowerCase() !== "standard") {
+      throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Unexpected bucket identity or storage class.");
+    }
+    return {schemaVersion:1, provider:"cloudflare-r2", repository, environment:"staging",
+      accountId:env.CLOUDFLARE_ACCOUNT_ID, bucketName, creationDate:bucket.creation_date};
+  };
+  let created = false;
+  if (existing) {
+    const expected = identity(existing);
+    if (!marker || typeof marker !== "object" ||
+        Object.keys(marker).length !== Object.keys(expected).length ||
+        !Object.entries(expected).every(([key,value]) => (marker as Record<string,unknown>)[key] === value)) {
+      throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Unclaimed or changed staging bucket; review required.");
+    }
+    await qualifyPrivateStagingR2(env, repository, bucketName, deps);
+  } else {
+    if (marker !== null) throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Staging marker exists without its bucket.");
+    const result = await ensureBucket(env, deps, bucketName);
+    if (!result.created) throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Concurrent bucket creation; review required.");
+    // Re-read provider metadata; POST may omit creation date.
+    const actual = await getBucket(env, deps, bucketName);
+    if (!actual) throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Created bucket not found.");
+    const claim = identity(actual);
+    await qualifyPrivateStagingR2(env, repository, bucketName, deps);
+    await store.claim(claim);
+    created = true;
+  }
+  return {repository, environment:"staging", bucket:{name:bucketName, created, publicManagedDomainEnabled:false, customDomains:0},
+    workerBinding:{binding:"VISUALS", bucketName, deferredToDeploy:true}, marker:{path:STUDIO_R2_MARKER_PATH, updated:created}};
+}
