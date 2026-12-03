@@ -78,7 +78,7 @@ test("R2 authorization errors preserve safe provider detail for diagnosis", () =
 });
 
 const ts=(await import("typescript")).default;
-const {r2BucketName,qualifyPrivateStagingR2}=await import("data:text/javascript;base64,"+Buffer.from(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString("base64"));
+const {r2BucketName,qualifyPrivateStagingR2,prepareStudioStagingR2}=await import("data:text/javascript;base64,"+Buffer.from(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString("base64"));
 const repository="Trigenys/trigenys-studio";
 const stagingName="staging-trigenys-studio-media-isolated";
 
@@ -121,4 +121,54 @@ test("missing ownership, public domains and provider mismatch fail without mutat
     await assert.rejects(qualifyPrivateStagingR2(g.env,repository,stagingName,g.deps));
     assert.ok(g.calls.every(c=>c.method==="GET"));
   }
+});
+
+test("staging R2 preparation creates once, checks both domain types and refuses unclaimed or replaced buckets",async()=>{
+  const env={CLOUDFLARE_ACCOUNT_ID:"fixture",CLOUDFLARE_API_TOKEN:"fixture-token"};
+  const bucket={name:stagingName,creation_date:"2026-12-03T00:00:00Z",storage_class:"Standard"};
+  let actual=null,marker=null,publicManaged=false,custom=[],claimFails=false;
+  const calls=[];
+  const store={read:async()=>marker,claim:async(value)=>{if(claimFails)throw Error("claim failed");marker=value;}};
+  const deps={fetch:async(input,init={})=>{
+    const url=new URL(String(input));const method=init.method||"GET";calls.push({path:url.pathname,method});
+    const base="/client/v4/accounts/fixture/r2/buckets";
+    const ok=result=>Response.json({success:true,result});
+    if(url.pathname===base&&method==="POST"){
+      assert.deepEqual(JSON.parse(init.body),{name:stagingName,storageClass:"Standard"});
+      actual={...bucket};return ok({name:stagingName});
+    }
+    if(url.pathname===base+"/"+stagingName&&method==="GET")
+      return actual?ok(actual):Response.json({success:false,errors:[]},{status:404});
+    if(url.pathname===base+"/"+stagingName+"/domains/managed"&&method==="GET")return ok({enabled:publicManaged});
+    if(url.pathname===base+"/"+stagingName+"/domains/custom"&&method==="GET")return ok({domains:custom});
+    throw Error("Unexpected provider request "+method+" "+url.pathname);
+  }};
+  const prepare=()=>prepareStudioStagingR2(env,store,deps);
+  actual={...bucket};
+  await assert.rejects(prepare(),e=>e.code==="R2_STAGING_RECOVERY_REQUIRED");
+  actual=null;
+  const first=await prepare();
+  assert.equal(first.bucket.created,true);
+  assert.equal(first.bucket.customDomains,0);
+  assert.equal(first.workerBinding.binding,"VISUALS");
+  assert.equal(marker.creationDate,bucket.creation_date);
+  const replay=await prepare();
+  assert.equal(replay.bucket.created,false);
+  publicManaged=true;
+  await assert.rejects(prepare(),e=>e.code==="R2_STAGING_PUBLIC_ACCESS_UNQUALIFIED");
+  publicManaged=false;custom=[{enabled:false}];
+  await assert.rejects(prepare(),e=>e.code==="R2_STAGING_PUBLIC_ACCESS_UNQUALIFIED");
+  custom=[];actual={...bucket,creation_date:"2026-12-04T00:00:00Z"};
+  await assert.rejects(prepare(),e=>e.code==="R2_STAGING_RECOVERY_REQUIRED");
+  actual=null;
+  await assert.rejects(prepare(),e=>e.code==="R2_STAGING_RECOVERY_REQUIRED");
+  assert.equal(calls.filter(x=>x.method==="POST").length,1);
+  marker=null;claimFails=true;
+  await assert.rejects(prepare(),/claim failed/);
+  claimFails=false;
+  await assert.rejects(prepare(),e=>e.code==="R2_STAGING_RECOVERY_REQUIRED");
+  assert.equal(calls.filter(x=>x.method==="POST").length,2);
+  assert.ok(calls.every(x=>["GET","POST"].includes(x.method)));
+  assert.ok(calls.every(x=>!x.path.includes("/trigenys-studio-media")));
+  assert.match(index,/validateStudioHyperdrivePreparation\(claims, body\)/);
 });
