@@ -451,7 +451,12 @@ export async function provisionApprovedNeon(
   deps: NeonDependencies
 ): Promise<ProvisioningResult> {
   const repository = validateRequest(claims, input);
-  const target = isStudioStagingCaller(claims) ? studioStagingTarget(env) : approvedNeonTarget(env, repository);
+  const staging = isStudioStagingCaller(claims);
+  const target = staging ? studioStagingTarget(env) : approvedNeonTarget(env, repository);
+  const runtimeTarget: NeonTarget | undefined = staging ? {
+    ...target, roleName: "trigenys_studio_staging_runtime",
+    secretName: "HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME"
+  } : undefined;
 
   let secretNames: Set<string>;
   try {
@@ -462,7 +467,8 @@ export async function provisionApprovedNeon(
   const databaseSecretConfigured = secretNames.has(target.secretName);
   const authSecretConfigured =
     !target.auth || secretNames.has(target.auth.baseUrlSecretName);
-  if (databaseSecretConfigured && authSecretConfigured) {
+  const runtimeSecretConfigured = !runtimeTarget || secretNames.has(runtimeTarget.secretName);
+  if (databaseSecretConfigured && authSecretConfigured && runtimeSecretConfigured) {
     return {
       status: "ALREADY_CONFIGURED",
       repository, database: target.databaseName,
@@ -499,6 +505,9 @@ export async function provisionApprovedNeon(
     throw new NeonProvisioningError(502, "NEON_RESPONSE_INVALID", "Neon databases response is invalid.");
   }
 
+  if (runtimeTarget && !roles.roles.some(role => role.name === runtimeTarget.roleName)) {
+    throw new NeonProvisioningError(409, "NEON_RUNTIME_ROLE_MISSING", "The independently qualified staging runtime role does not exist.");
+  }
   const existingDb = databases.databases.find(d => d.name === target.databaseName);
   if (existingDb && existingDb.owner_name !== target.roleName) {
     throw new NeonProvisioningError(409, "NEON_DATABASE_OWNER_MISMATCH", "Existing database belongs to a different PostgreSQL role.");
@@ -526,22 +535,33 @@ export async function provisionApprovedNeon(
     createdDatabase = true;
   }
 
-  const query = new URLSearchParams({
-    branch_id: target.branchId,
-    database_name: target.databaseName,
-    role_name: target.roleName,
-    pooled: "false"
-  });
-  const response = await neonRequest<{uri: string}>(
-    env, deps.fetch, `/projects/${project}/connection_uri?${query.toString()}`
-  );
-  if (typeof response.uri !== "string") {
-    throw new NeonProvisioningError(502, "NEON_RESPONSE_INVALID", "Neon connection response is invalid.");
+  async function readConnection(identity: NeonTarget): Promise<string> {
+    const query = new URLSearchParams({
+      branch_id: identity.branchId,
+      database_name: identity.databaseName,
+      role_name: identity.roleName,
+      pooled: "false"
+    });
+    const response = await neonRequest<{uri: string}>(
+      env, deps.fetch, `/projects/${project}/connection_uri?${query.toString()}`
+    );
+    if (typeof response.uri !== "string") {
+      throw new NeonProvisioningError(502, "NEON_RESPONSE_INVALID", "Neon connection response is invalid.");
+    }
+    return validateNeonConnection(response.uri, identity);
   }
-  const connection = validateNeonConnection(response.uri, target);
+
+  // Validate both identities before writing either missing secret. An invalid
+  // runtime response cannot cause the owner URI to be stored as a substitute.
+  const connection = databaseSecretConfigured ? undefined : await readConnection(target);
+  const runtimeConnection = runtimeTarget && !runtimeSecretConfigured
+    ? await readConnection(runtimeTarget) : undefined;
   try {
-    if (!databaseSecretConfigured) {
+    if (connection !== undefined) {
       await deps.putSecret(env, target.workerName, target.secretName, connection);
+    }
+    if (runtimeTarget && runtimeConnection !== undefined) {
+      await deps.putSecret(env, runtimeTarget.workerName, runtimeTarget.secretName, runtimeConnection);
     }
   } catch {
     throw new NeonProvisioningError(502, "CLOUDFLARE_SECRET_WRITE_FAILED", "Unable to save the approved Worker secret.");
