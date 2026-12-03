@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import ts from "typescript";
+const source=fs.readFileSync("src/typescript-staging-recipe.ts","utf8");
+const {qualifyTypeScriptStagingConfig,stagingWranglerCommand}=await import("data:text/javascript;base64,"+Buffer.from(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString("base64"));
+const identity={repository:"Trigenys/trigenys-studio",worker:"trigenys-studio-staging-api",mediaBucket:"trigenys-studio-staging-media",hyperdriveId:"a".repeat(32)};
+const vars=Object.fromEntries(["PUBLISHER","CMS","RADAR","EMAIL","WHATSAPP","LLM","METRICS","MEDIA"].map(key=>["INTEGRATION_"+key+"_MODE","mock"]));
+const fixture=()=>({name:identity.worker,main:"src/index.ts",compatibility_date:"2026-11-01",workers_dev:false,preview_urls:false,vars:{...vars,ROADMAP_SYNC_ENABLED:"false",RECONCILIATION_SYNC_ENABLED:"false"},hyperdrive:[{binding:"HYPERDRIVE",id:"appfactory-managed-hyperdrive"}],r2_buckets:[{binding:"VISUALS",bucket_name:identity.mediaBucket}]});
+const qualify=(c,i=identity)=>qualifyTypeScriptStagingConfig(JSON.stringify(c),i);
+test("qualified artifact injects only independently supplied staging identity",()=>{
+  const raw=fixture();const output=JSON.parse(qualify(raw));
+  assert.equal(output.name,identity.worker);
+  assert.equal(output.hyperdrive[0].id,identity.hyperdriveId);
+  assert.equal(output.r2_buckets[0].bucket_name,identity.mediaBucket);
+  assert.equal(raw.hyperdrive[0].id,"appfactory-managed-hyperdrive");
+});
+test("production configuration and non-isolated identities are denied",()=>{
+  const changes=[{name:"trigenys-studio-api"},{workers_dev:true},{preview_urls:true},{r2_buckets:[{binding:"VISUALS",bucket_name:"trigenys-studio-media"}]},{hyperdrive:[{binding:"HYPERDRIVE",id:"b".repeat(32)}]}];
+  for(const change of changes)assert.throws(()=>qualify({...fixture(),...change}),/STAGING_CONFIG_NOT_ISOLATED/);
+  for(const i of [{...identity,worker:"trigenys-studio-api"},{...identity,mediaBucket:"trigenys-studio-media"},{...identity,hyperdriveId:"0".repeat(32)}])assert.throws(()=>qualify(fixture(),i),/STAGING_CONFIG_NOT_ISOLATED/);
+});
+test("deny hidden environment overrides, external routes and shared resource bindings",()=>{
+  for(const key of ["env","routes","triggers","services","queues","kv_namespaces","d1_databases","durable_objects","unsafe"]){
+    assert.throws(()=>qualify({...fixture(),[key]:{}}),/STAGING_CONFIG_NOT_ISOLATED/);
+  }
+});
+test("deny live integrations, external origins and credentials in vars",()=>{
+  for(const change of [{INTEGRATION_RADAR_MODE:"live"},{INTEGRATION_PUBLISHER_MODE:"live"},{ROADMAP_SYNC_ENABLED:"true"},{RECONCILIATION_SYNC_ENABLED:"probe"},{INSIGHT_BASE_URL:"https://insight.trigenys.com"},{API_TOKEN:"fixture"}]){
+    const c=fixture();Object.assign(c.vars,change);assert.throws(()=>qualify(c),/STAGING_CONFIG_NOT_ISOLATED/);
+  }
+});
+test("deployment command pins staging name and validated file, not production config",()=>{
+  for(const root of ["/backend","/services/api"]){
+    const command=stagingWranglerCommand(root,identity.worker);
+    assert.match(command,/--config \.appfactory-qualified-staging\.json --name trigenys-studio-staging-api$/);
+    assert.doesNotMatch(command,/production|--keep-vars/);
+  }
+  assert.throws(()=>stagingWranglerCommand("/backend","trigenys-studio-api"),/STAGING_CONFIG_NOT_ISOLATED/);
+  assert.throws(()=>stagingWranglerCommand("/backend","bad;evil-staging-api"),/STAGING_CONFIG_NOT_ISOLATED/);
+});
