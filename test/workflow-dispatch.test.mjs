@@ -82,3 +82,13 @@ test("RPC remains disabled by default and is not exposed through public HTTP",()
   assert.doesNotMatch(index,/url\.pathname[^\n]*workflow-dispatch/);
   assert.doesNotMatch(broker,/return token|console\./);
 });
+
+test("RPC private helper is hidden and qualification cannot dispatch or claim",()=>{
+  const broker=fs.readFileSync("src/workflow-broker.ts","utf8");
+  assert.match(broker,/#requireEnabled\(\)/);
+  assert.doesNotMatch(broker,/private requireEnabled/);
+  const probe=broker.slice(broker.indexOf("async probeApprovedWorkflow"),broker.indexOf("async dispatchApprovedWorkflow"));
+  assert.match(probe,/scopedWorkflowToken/);
+  assert.match(probe,/workflowPreflight/);
+  assert.doesNotMatch(probe,/coordinateWorkflowDispatch|dispatchWorkflow\(|return token|COMMAND_CENTER_DB/);
+});

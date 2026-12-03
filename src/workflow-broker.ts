@@ -11,15 +11,28 @@ import type { Env } from "./types";
  * until the D1 migration, exact caller binding and permissions are qualified.
  */
 export class WorkflowBroker extends WorkerEntrypoint<Env> {
-  private requireEnabled(){
+  #requireEnabled(){
     if(this.env.WORKFLOW_DISPATCH_ENABLED!=="true"||!this.env.COMMAND_CENTER_DB)
       throw new WorkflowDispatchError("WORKFLOW_BROKER_DISABLED");
     return this.env.COMMAND_CENTER_DB;
   }
+  /** Non-mutating qualification of exact installation scope and workflow.
+   * No D1 claim or dispatch, even while the broker is disabled.
+   */
+  async probeApprovedWorkflow(contract:unknown){
+    try{
+      resolveWorkflowContract(contract);
+      const token=await scopedWorkflowToken(contract,this.env.GITHUB_INSTALLATION_ID,await createGitHubAppJwt(this.env),fetch);
+      await workflowPreflight(contract,token,fetch);
+      return {status:"QUALIFIED",contract,actions:"write",workflowActive:true};
+    }catch(error){
+      return {status:"BLOCKED",code:error instanceof WorkflowDispatchError?error.code:"WORKFLOW_BROKER_UNAVAILABLE"};
+    }
+  }
   async dispatchApprovedWorkflow(contract:unknown,actorId:unknown){
     try{
       resolveWorkflowContract(contract);
-      const db=this.requireEnabled();
+      const db=this.#requireEnabled();
       if(typeof actorId!=="string"||!(/^[a-zA-Z0-9_-]{1,128}$/).test(actorId))
         throw new WorkflowDispatchError("WORKFLOW_ACTOR_INVALID");
       const token=await scopedWorkflowToken(contract,this.env.GITHUB_INSTALLATION_ID,await createGitHubAppJwt(this.env),fetch);
@@ -33,7 +46,7 @@ export class WorkflowBroker extends WorkerEntrypoint<Env> {
   async getApprovedWorkflowRun(contract:unknown){
     try{
       resolveWorkflowContract(contract);
-      const db=this.requireEnabled();
+      const db=this.#requireEnabled();
       const runId=await recordedWorkflowRun(db,contract);
       const token=await scopedWorkflowToken(contract,this.env.GITHUB_INSTALLATION_ID,await createGitHubAppJwt(this.env),fetch);
       return {status:"AVAILABLE",contract,run:await readWorkflowRun(contract,runId,token,fetch)};
