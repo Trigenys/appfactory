@@ -21,6 +21,26 @@ const headers=(token:string)=>({Authorization:"Bearer "+token,Accept:"applicatio
 const validRunId=(id:unknown):id is number=>typeof id==="number"&&Number.isSafeInteger(id)&&id>0;
 const validInstallation=(id:string)=>/^[0-9]+$/.test(id);
 
+/** Diagnose the exact repository's installation using the existing app JWT.
+ * This is a read-only metadata request, not a permission grant or token mint.
+ */
+export async function inspectWorkflowInstallation(id:unknown,installation:string,appId:string,jwt:string,transport:typeof fetch):Promise<void>{
+  const c=resolveWorkflowContract(id);
+  if(!validInstallation(installation)||!validInstallation(appId))
+    throw new WorkflowDispatchError("WORKFLOW_INSTALLATION_INVALID");
+  const res=await transport(API+"/repos/"+c.repository+"/installation",{
+    headers:headers(jwt),redirect:"manual",signal:AbortSignal.timeout(15000)
+  });
+  if(!res.ok)throw new WorkflowDispatchError("WORKFLOW_INSTALLATION_HTTP_"+res.status);
+  const data=await res.json() as {id?:number;app_id?:number;account?:{login?:string};suspended_at?:string|null;permissions?:{actions?:string;contents?:string}};
+  if(String(data.id)!==installation||String(data.app_id)!==appId||data.account?.login!==c.repository.split("/")[0])
+    throw new WorkflowDispatchError("WORKFLOW_INSTALLATION_MISMATCH");
+  if(data.suspended_at!==null)throw new WorkflowDispatchError("WORKFLOW_INSTALLATION_UNAVAILABLE");
+  if(data.permissions?.actions!=="write")
+    throw new WorkflowDispatchError("WORKFLOW_ACTIONS_WRITE_NOT_GRANTED");
+  if(!["read","write"].includes(data.permissions?.contents||""))
+    throw new WorkflowDispatchError("WORKFLOW_CONTENTS_READ_NOT_GRANTED");
+}
 /** Reuse the GitHub App JWT issuer; mint a single-repository Actions token.
  * No wider-scope fallback, PAT, token export or repository_dispatch fallback.
  */
