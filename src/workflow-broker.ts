@@ -48,7 +48,7 @@ export class WorkflowBroker extends WorkerEntrypoint<Env> {
       resolveWorkflowContract(contract);
       const db=this.#requireEnabled();
       const runId=await recordedWorkflowRun(db,contract);
-      const token=await scopedWorkflowToken(contract,this.env.GITHUB_INSTALLATION_ID,await createGitHubAppJwt(this.env),fetch);
+      const token=await scopedWorkflowToken(contract,this.env.GITHUB_INSTALLATION_ID,await createGitHubAppJwt(this.env),fetch,"read");
       return {status:"AVAILABLE",contract,run:await readWorkflowRun(contract,runId,token,fetch)};
     }catch(error){
       return {status:"BLOCKED",code:error instanceof WorkflowDispatchError?error.code:"WORKFLOW_BROKER_UNAVAILABLE"};

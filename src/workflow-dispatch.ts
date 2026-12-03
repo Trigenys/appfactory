@@ -24,16 +24,16 @@ const validInstallation=(id:string)=>/^[0-9]+$/.test(id);
 /** Reuse the GitHub App JWT issuer; mint a single-repository Actions token.
  * No wider-scope fallback, PAT, token export or repository_dispatch fallback.
  */
-export async function scopedWorkflowToken(id:unknown, installation:string, jwt:string, transport:typeof fetch):Promise<string>{
+export async function scopedWorkflowToken(id:unknown, installation:string, jwt:string, transport:typeof fetch, actions:"read"|"write"="write"):Promise<string>{
   const contract=resolveWorkflowContract(id);
   if(!validInstallation(installation))throw new WorkflowDispatchError("WORKFLOW_INSTALLATION_INVALID");
   const res=await transport(API+"/app/installations/"+installation+"/access_tokens",{
     method:"POST",headers:headers(jwt),redirect:"manual",signal:AbortSignal.timeout(15000),
-    body:JSON.stringify({repositories:[contract.repository.split("/")[1]],permissions:{actions:"write",contents:"read"}})
+    body:JSON.stringify({repositories:[contract.repository.split("/")[1]],permissions:{actions,contents:"read"}})
   });
   if(!res.ok)throw new WorkflowDispatchError("WORKFLOW_TOKEN_HTTP_"+res.status);
-  const data=await res.json() as {token?:unknown;permissions?:{actions?:string};repositories?:Array<{full_name?:string}>};
-  if(typeof data.token!=="string"||!data.token||data.permissions?.actions!=="write"||
+  const data=await res.json() as {token?:unknown;permissions?:{actions?:string;contents?:string};repositories?:Array<{full_name?:string}>};
+  if(typeof data.token!=="string"||!data.token||data.permissions?.actions!==actions||data.permissions?.contents!=="read"||
      !Array.isArray(data.repositories)||data.repositories.length!==1||data.repositories[0].full_name!==contract.repository)
     throw new WorkflowDispatchError("WORKFLOW_TOKEN_SCOPE_INVALID");
   return data.token;
@@ -75,7 +75,7 @@ export async function readWorkflowRun(id:unknown,runId:number,token:string,trans
   const v=await res.json() as {id?:number;path?:string;head_branch?:string;event?:string;repository?:{full_name?:string};status?:string;conclusion?:string|null};
   const statuses=["queued","in_progress","completed","waiting","requested","pending"];
   const conclusions=["success","failure","cancelled","skipped","timed_out","action_required","neutral","stale","startup_failure"];
-  if(v.id!==runId||v.repository?.full_name!==c.repository||v.path!==".github/workflows/"+c.workflow||
+  if(v.id!==runId||v.repository?.full_name!==c.repository||!([".github/workflows/"+c.workflow,".github/workflows/"+c.workflow+"@"+c.ref].includes(v.path||""))||
     v.head_branch!==c.ref||v.event!=="workflow_dispatch"||!statuses.includes(v.status||"")||
     (v.conclusion!==null&&!conclusions.includes(v.conclusion||"")))
     throw new WorkflowDispatchError("WORKFLOW_RUN_SCOPE_INVALID");
