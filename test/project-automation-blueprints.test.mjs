@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
 const root = new URL('../', import.meta.url);
-const runtime = '0a855b140187fbfa1e22e5beb8f9b088e8bf413d';
+const runtime = '7c8675e1f01e8db6fc20c3461f660a13e334672c';
 const broker = 'https://appfactory-project-token-broker.lawrynnjennifer.workers.dev/v1/github/user-token';
 const blueprintPaths = fs
   .readdirSync(new URL('blueprints/', root), { withFileTypes: true })
@@ -37,13 +37,21 @@ for (const path of blueprintPaths) {
   });
 }
 
-test('AppFactory and all generated product blueprints share one Project automation workflow', () => {
-  const workflows = [platformPath, ...blueprintPaths].map((path) =>
-    fs.readFileSync(new URL(path, root), 'utf8')
-  );
-  for (const workflow of workflows.slice(1)) {
-    assert.equal(workflow, workflows[0], 'Project Automation workflows drifted: align the runtime pin everywhere');
+test('Generated products share a read-only default and the platform opts in explicitly', () => {
+  const workflows = blueprintPaths.map((path) => fs.readFileSync(new URL(path, root), 'utf8'));
+  for (const workflow of workflows) {
+    assert.equal(workflow, workflows[0], 'Generated Project Automation workflows drifted');
+    assert.doesNotMatch(workflow, /reconcile-merged-issue:|issues: write/);
   }
+  const platform = fs.readFileSync(new URL(platformPath, root), 'utf8');
+  assert.ok(platform.includes(`reusable-project-automation.yml@${runtime}`));
+  assert.ok(platform.includes(`broker_url: ${broker}`));
+  assert.match(platform, /reconcile-merged-issue:/);
+  assert.match(platform, /sync-merged-issue:/);
+  const policy = JSON.parse(fs.readFileSync(new URL('.github/issue-reconciliation-policy.json', root), 'utf8'));
+  assert.equal(policy.repository, 'Trigenys/appfactory');
+  assert.equal(policy.mergeDrivenImplementation, true);
+  assert.ok(policy.reviewerIds.length > 0);
 });
 
 
