@@ -185,10 +185,6 @@
       {
         "label": "API",
         "href": "#api"
-      },
-      {
-        "label": "Project status",
-        "href": "#maturity-and-boundaries"
       }
     ]
   }
