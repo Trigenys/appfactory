@@ -12,8 +12,8 @@ S="virtual-learn-trust-backup.service";T="virtual-learn-trust-backup.timer"
 def policy():
     return {"uid":1000,"service":S,"timer":T,"files":{"/approved/"+S:"a"*64,"/approved/"+T:"b"*64,"/approved/backup.py":"c"*64},"output":"/approved/output","maxLocalBytes":1024,"maxLocalFiles":4,"minFreeBytes":1024}
 def fixture(**changes):
-    service={"LoadState":"loaded","FragmentPath":"/approved/"+S,"DropInPaths":"","MemoryMax":"268435456","MemorySwapMax":"0","CPUQuotaPerSecUSec":"500ms","TasksMax":"64","Result":"success","ActiveState":"inactive"}
-    timer={"LoadState":"loaded","FragmentPath":"/approved/"+T,"DropInPaths":"","UnitFileState":"enabled","ActiveState":"active"}
+    service={"LoadState":"loaded","FragmentPath":"/approved/"+S,"DropInPaths":"","NeedDaemonReload":"no","MemoryMax":"268435456","MemorySwapMax":"0","CPUQuotaPerSecUSec":"500ms","TasksMax":"64","Result":"success","ActiveState":"inactive"}
+    timer={"LoadState":"loaded","FragmentPath":"/approved/"+T,"DropInPaths":"","NeedDaemonReload":"no","UnitFileState":"enabled","ActiveState":"active"}
     service.update(changes)
     commands=[]
     def runner(args):
@@ -21,7 +21,7 @@ def fixture(**changes):
         if args[0]=="/usr/bin/loginctl":
             assert args==["/usr/bin/loginctl","show-user","1000","-p","Linger","--value"]
             return 0,"yes"
-        assert args[:4]==["/usr/bin/systemctl","--user","show","--no-pager"]
+        assert args[:5]==["/usr/bin/systemctl","--user","show","--no-pager","--all"]
         assert args[-1] in (S,T)
         return 0,"\n".join(k+"="+v for k,v in (service if args[-1]==S else timer).items())
     return runner,commands
@@ -41,7 +41,7 @@ class OperatorTest(unittest.TestCase):
         self.assertFalse(r["configuredLimitsVerified"])
         self.assertFalse(r["localDiskBudgetVerified"])
     def test_effective_unit_drift_rejected(self):
-        for fields in ({"DropInPaths":"/tmp/override.conf"},{"FragmentPath":"/other.service"},{"LoadState":"not-found"}):
+        for fields in ({"DropInPaths":"/tmp/override.conf"},{"FragmentPath":"/other.service"},{"LoadState":"not-found"},{"NeedDaemonReload":"yes"},{"FragmentPath":"/approved/"+T}):
             runner,_=fixture(**fields)
             with self.assertRaisesRegex(op.OpsError,"EFFECTIVE_UNIT_DRIFT"):
                 op.inspect(policy(),runner,lambda d:True,lambda d:True)
