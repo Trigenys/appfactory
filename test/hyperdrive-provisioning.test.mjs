@@ -101,3 +101,63 @@ test("Studio staging Hyperdrive requires its dedicated exact origin and never th
     {...valid,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME:"postgresql://trigenys_studio_owner:fixture@"+host+"/trigenys_studio"}
   ])assert.throws(()=>managedDatabaseUrl(env,profile),e=>e.code==="HYPERDRIVE_STAGING_PROFILE_NOT_QUALIFIED"&&!e.message.includes("fixture"));
 });
+
+test("staging-only Hyperdrive preparation rejects untrusted calls and never touches production", async () => {
+  const ts=(await import("typescript")).default;
+  const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+  const {prepareStudioStagingHyperdrive}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
+  const repository="Trigenys/trigenys-studio", ref="refs/heads/main", host="ep-fixture-stage.eu-central-1.aws.neon.tech";
+  const claims={repository,ref,workflow_ref:repository+"/.github/workflows/appfactory-infrastructure-staging.yml@"+ref,event_name:"workflow_dispatch"};
+  const input={repository,environment:"staging"};
+  const env={CLOUDFLARE_ACCOUNT_ID:"fixture-account",CLOUDFLARE_API_TOKEN:"fixture-token",STUDIO_STAGING_NEON_PROJECT_ID:"fixture-staging-project",STUDIO_STAGING_NEON_BRANCH_ID:"br-fixture-stage",STUDIO_STAGING_NEON_HOST:host,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME:"postgresql://trigenys_studio_staging_runtime:fixture@"+host+"/trigenys_studio_staging"};
+  const config={id:"a".repeat(32),name:"trigenys-studio-staging",origin:{scheme:"postgresql",host,port:5432,database:"trigenys_studio_staging",user:"trigenys_studio_staging_runtime"},caching:{disabled:true},origin_connection_limit:5};
+  let marker,existing=false,full=false;
+  const calls=[];
+  const original=globalThis.fetch;
+  globalThis.fetch=async (url,init={})=>{
+    const method=init.method||"GET";calls.push({url:String(url),method});
+    if(String(url).includes("api.github.com/repos/Trigenys/trigenys-studio")&&!String(url).includes("/contents/"))
+      return Response.json({name:"trigenys-studio",full_name:repository,default_branch:"main"});
+    if(String(url).includes("/contents/.appfactory/hyperdrive.staging.json")){
+      if(method==="PUT"){
+        marker=JSON.parse(Buffer.from(JSON.parse(init.body).content,"base64").toString());
+        return Response.json({});
+      }
+      return marker?Response.json({sha:"fixture-sha",encoding:"base64",content:Buffer.from(JSON.stringify(marker)).toString("base64")}):new Response("",{status:404});
+    }
+    if(String(url).includes("/hyperdrive/configs")){
+      if(method==="POST"){
+        const body=JSON.parse(init.body);
+        assert.equal(body.origin.user,config.origin.user);
+        assert.equal(body.origin.host,host);
+        assert.equal(body.caching.disabled,true);
+        assert.equal(body.origin_connection_limit,5);
+        existing=true;
+        return Response.json({success:true,result:config});
+      }
+      if(method==="GET")return Response.json({success:true,result:full?Array.from({length:10},(_,i)=>({name:"other-"+i})):existing?[config]:[]});
+    }
+    throw Error("Unexpected provider call");
+  };
+  try {
+    for(const [caller,body] of [[{...claims,event_name:"push"},input],[{...claims,ref:"refs/heads/other"},input],[{...claims,workflow_ref:repository+"/.github/workflows/appfactory-infrastructure.yml@"+ref},input],[claims,{...input,environment:"production"}],[claims,{...input,profile:"other"}]])
+      await assert.rejects(prepareStudioStagingHyperdrive("token",env,caller,body),e=>e.code==="STUDIO_STAGING_HYPERDRIVE_FORBIDDEN");
+    assert.equal(calls.length,0);
+    full=true;
+    await assert.rejects(prepareStudioStagingHyperdrive("token",env,claims,input),e=>e.code==="HYPERDRIVE_FREE_LIMIT_REACHED");
+    full=false;existing=true;
+    await assert.rejects(prepareStudioStagingHyperdrive("token",env,claims,input),e=>e.code==="HYPERDRIVE_STAGING_RECOVERY_REQUIRED");
+    existing=false;
+    const result=await prepareStudioStagingHyperdrive("token",env,claims,input);
+    assert.equal(result.hyperdrive.created,true);
+    assert.equal(result.binding.configured,false);
+    assert.equal(marker.environment,"staging");
+    assert.equal(marker.id,config.id);
+    assert.equal(JSON.stringify(result).includes("fixture@"),false);
+    const repeated=await prepareStudioStagingHyperdrive("token",env,claims,input);
+    assert.equal(repeated.hyperdrive.created,false);
+    assert.equal(calls.filter(x=>x.method==="POST").length,1);
+    assert.equal(calls.some(x=>x.url.includes("/workers/scripts")||x.method==="PATCH"||x.method==="DELETE"),false);
+    assert.match(index,/validateStudioHyperdrivePreparation\(claims, body\)/);
+  } finally {globalThis.fetch=original;}
+});
