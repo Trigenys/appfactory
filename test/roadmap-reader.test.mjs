@@ -8,7 +8,7 @@ const {readRoadmap,roadmapIssue,roadmapAppCredentials}=await import("data:text/j
 const sha="a".repeat(40);
 const response=(x,headers={})=>new Response(JSON.stringify(x),{headers});
 const file=x=>response({type:"file",encoding:"base64",content:Buffer.from(JSON.stringify(x)).toString("base64")});
-function mock({deny=false,paginate=false,planning=null,planningError=0}={}){
+function mock({deny=false,paginate=false,planning=null,planningError=0,empirical=null,empiricalError=0}={}){
  const calls=[];
  const f=async(url,init)=>{
   calls.push({url,method:init.method,body:init.body});
@@ -22,6 +22,7 @@ function mock({deny=false,paginate=false,planning=null,planningError=0}={}){
   assert.equal(init.redirect,"manual");
   if(url.includes("/git/ref/"))return response({object:{sha}});
   if(url.includes("/contents/.appfactory/project-planning.json")){assert.ok(url.endsWith(sha));return planningError?new Response(null,{status:planningError}):planning===null?new Response(null,{status:404}):file(planning);}
+  if(url.includes("/contents/.appfactory/project-planning-empirical.json")){assert.ok(url.endsWith(sha));return empiricalError?new Response(null,{status:empiricalError}):empirical===null?new Response(null,{status:404}):file(empirical);}
   if(url.includes("/contents/.appfactory/")){assert.ok(url.endsWith(sha));return file({schemaVersion:1,id:"schoolos"});}
   if(url.includes("/contents/.github/")){assert.ok(url.endsWith(sha));return file({project:{title:"SchoolOS Development"},issueOverrides:{"2":{priority:"P1",phase:"MVP"}}});}
   if(url.includes("/issues?"))return response([{number:2,title:"[Epic E00] Cadrage",state:"open",body:"<!-- appfactory-project\npriority: P0\nphase: Cadrage\n-->"},{number:3,title:"PR",state:"closed",pull_request:{}}],paginate?{link:'<https://example.invalid>; rel="next"'}:{});
@@ -107,4 +108,21 @@ test("missing SchoolOS identity fails before GitHub calls without leaking creden
  const result=await readRoadmap("schoolos",async()=>{roadmapAppCredentials("schoolos",{GITHUB_APP_ID:"100",GITHUB_PRIVATE_KEY:"org-key"});throw Error("unexpected");},()=>{assert.fail("must not call GitHub");},e=>events.push(e));
  assert.deepEqual(result,{status:"unavailable"});
  assert.deepEqual(events,[{stage:"jwt",status:"unavailable"}]);
+});
+
+test("empirical plan is optional, pinned and independent of legacy scenario",async()=>{
+ const empirical={version:1,projectId:"schoolos",model:"ai-assisted-empirical-delivery",canonicalForForecast:true,packages:[{id:"A"}]};
+ const {f,calls}=mock({empirical});
+ const r=await readRoadmap("schoolos",async()=>"jwt",f);
+ assert.equal(r.status,"ok");assert.equal(r.empiricalPlanningState,"available");assert.deepEqual(r.empiricalPlanning,empirical);
+ assert.equal(r.planningState,"missing");assert.ok(!("planning" in r));
+ const reads=calls.filter(c=>c.url.includes("project-planning-empirical.json"));
+ assert.equal(reads.length,1);assert.ok(reads[0].url.endsWith(sha));
+ const legacy={version:1,projectId:"schoolos"};
+ for(const [options,state] of [[{},"missing"],[{empirical:{...empirical,projectId:"other"}},"invalid"],[{empirical:{...empirical,version:2}},"invalid"],[{empirical:{...empirical,canonicalForForecast:false}},"invalid"],[{empirical:{...empirical,packages:Array.from({length:201},()=>({}))}},"invalid"],[{empiricalError:503},"unavailable"]]){
+  const v=await readRoadmap("schoolos",async()=>"jwt",mock({planning:legacy,...options}).f);
+  assert.equal(v.status,"ok");assert.equal(v.empiricalPlanningState,state);assert.ok(!("empiricalPlanning" in v));
+  assert.equal(v.planningState,"available");assert.deepEqual(v.planning,legacy);
+ }
+ for(const status of [401,403])assert.deepEqual(await readRoadmap("schoolos",async()=>"jwt",mock({empiricalError:status}).f),{status:"denied"});
 });
