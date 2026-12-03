@@ -1,7 +1,7 @@
 /// <reference types="@cloudflare/workers-types" />
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { createGitHubAppJwt } from "./github";
-import { dispatchWorkflow, readWorkflowRun, resolveWorkflowContract, scopedWorkflowToken, workflowPreflight, WorkflowDispatchError } from "./workflow-dispatch";
+import { inspectWorkflowInstallation, dispatchWorkflow, readWorkflowRun, resolveWorkflowContract, scopedWorkflowToken, workflowPreflight, WorkflowDispatchError } from "./workflow-dispatch";
 import { coordinateWorkflowDispatch, recordedWorkflowRun } from "./workflow-dispatch-coordinator";
 import type { Env } from "./types";
 
@@ -22,7 +22,9 @@ export class WorkflowBroker extends WorkerEntrypoint<Env> {
   async probeApprovedWorkflow(contract:unknown){
     try{
       resolveWorkflowContract(contract);
-      const token=await scopedWorkflowToken(contract,this.env.GITHUB_INSTALLATION_ID,await createGitHubAppJwt(this.env),fetch);
+      const jwt=await createGitHubAppJwt(this.env);
+      await inspectWorkflowInstallation(contract,this.env.GITHUB_INSTALLATION_ID,this.env.GITHUB_APP_ID,jwt,fetch);
+      const token=await scopedWorkflowToken(contract,this.env.GITHUB_INSTALLATION_ID,jwt,fetch);
       await workflowPreflight(contract,token,fetch);
       return {status:"QUALIFIED",contract,actions:"write",workflowActive:true};
     }catch(error){
