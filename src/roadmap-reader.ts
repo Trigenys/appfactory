@@ -357,7 +357,7 @@ export async function decodeReconciliationArchive(bytes:Uint8Array, expectedDige
     if((gap===16&&u32(start+packed)!==0x08074b50)||u32(desc+4)!==packed||u32(desc+8)!==unpacked)throw new ReadError("invalid");
   }else if(gap!==0||u32(18)!==packed||u32(22)!==unpacked)throw new ReadError("invalid");
   const compressed=bytes.slice(start,start+packed);
-  const plain=method===0?compressed:await boundedBytes(new Blob([compressed.buffer as ArrayBuffer]).stream().pipeThrough(new DecompressionStream("deflate-raw")),unpacked);
+  const plain=method===0?compressed:await boundedBytes(new Blob([Uint8Array.from(compressed).buffer]).stream().pipeThrough(new DecompressionStream("deflate-raw")),unpacked);
   if(plain.length!==unpacked)throw new ReadError("invalid");
   return JSON.parse(decode(plain));
 }
