@@ -55,7 +55,7 @@ export async function prepareInterserviceAccess(
   const id = (body as {contract?:unknown}).contract;
   const target = resolveContract(id);
   // The existing caller matcher is shared with Atelier/Notify.
-  if (!matchesContractCaller(target as Parameters<typeof matchesContractCaller>[0], claims, expectedRef))
+  if (!matchesContractCaller(target, claims, expectedRef))
     throw new AccessBrokerError("ACCESS_CONTRACT_FORBIDDEN");
   if (!env.COMMAND_CENTER_DB || env.CLOUDFLARE_ACCOUNT_ID !== target.accountId ||
       !env.CLOUDFLARE_ACCESS_SERVICE_TOKEN || !env.CLOUDFLARE_API_TOKEN)
