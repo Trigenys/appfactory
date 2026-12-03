@@ -92,3 +92,21 @@ test("RPC private helper is hidden and qualification cannot dispatch or claim",(
   assert.match(probe,/workflowPreflight/);
   assert.doesNotMatch(probe,/coordinateWorkflowDispatch|dispatchWorkflow\(|return token|COMMAND_CENTER_DB/);
 });
+
+test("status accepts only documented exact workflow paths, including the main suffix",async()=>{
+  const run={id:runId,path:".github/workflows/"+workflow+"@main",head_branch:"main",event:"workflow_dispatch",repository:{full_name:repo},status:"completed",conclusion:"success"};
+  assert.equal((await readWorkflowRun(id,runId,"token",async()=>Response.json(run))).conclusion,"success");
+  for(const suffix of ["@other","@refs/heads/other","@main/extra"]){
+    await assert.rejects(readWorkflowRun(id,runId,"token",async()=>Response.json({...run,path:".github/workflows/"+workflow+suffix})),{code:"WORKFLOW_RUN_SCOPE_INVALID"});
+  }
+  await assert.rejects(readWorkflowRun(id,runId,"token",async()=>Response.json({...run,head_branch:"other"})),{code:"WORKFLOW_RUN_SCOPE_INVALID"});
+});
+test("status token requests Actions read, rejects broader grants",async()=>{
+  const transport=async(_url,init)=>{
+    assert.deepEqual(JSON.parse(init.body),{repositories:["trigenys-studio"],permissions:{actions:"read",contents:"read"}});
+    return Response.json({...tokenData,permissions:{...tokenData.permissions,actions:"read"}});
+  };
+  assert.equal(await scopedWorkflowToken(id,"123","jwt",transport,"read"),"fixture-token");
+  await assert.rejects(scopedWorkflowToken(id,"123","jwt",async()=>Response.json(tokenData),"read"),{code:"WORKFLOW_TOKEN_SCOPE_INVALID"});
+  await assert.rejects(scopedWorkflowToken(id,"123","jwt",async()=>Response.json({...tokenData,permissions:{actions:"write",contents:"write"}})),{code:"WORKFLOW_TOKEN_SCOPE_INVALID"});
+});
