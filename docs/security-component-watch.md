@@ -9,7 +9,7 @@ Status: opt-in, dependency-free. Complements the [source scan](security-source-s
 
 ## Policy
 - Fail closed: a transport error, a component with no queried source, or an SHA-pinned `uses:` missing from the inventory makes the run `INCOMPLETE`, never `CLEAR`.
-- Unknown severity is treated as `HIGH`. `CRITICAL`/`HIGH` advisories need a decision; an expired decision is action required again. An unexpired `ACCEPTED` decision clears the watch but the release gate still blocks `CRITICAL`/`HIGH` that are not `RESOLVED`.
+- Severity: OSV `database_specific`/`ecosystem_specific` severity, else the distribution priority (Ubuntu `negligible`…`critical`), else the highest CVSS v3 base score computed from the vector; unknown severity is treated as `HIGH`. Distribution ecosystems (`Ubuntu:24.04:LTS`, `Debian:12`) account for backports. `CRITICAL`/`HIGH` advisories need a decision; an expired decision is action required again. An unexpired `ACCEPTED` decision clears the watch but the release gate still blocks `CRITICAL`/`HIGH` that are not `RESOLVED`.
 - Sources: OSV batch API for purl types and ecosystems it indexes (npm, PyPI, Debian, GitHub Actions, …); NVD CVE API 2.0 only with `--nvd`, for CPE-only components. NVD `virtualMatchString` also returns CVEs where the product is only a platform, so a CVE is kept only when a `vulnerable` match for the same vendor:product covers the version.
 - No credentials required. `NVD_API_KEY` (optional, raises the NVD rate limit) is read from the environment and never printed. Stdout carries aggregate counts only; identifiers stay in the report file (mode 0600). Keep product reports in the product's private space.
 - `sbom` writes a deterministic CycloneDX 1.5 document (no timestamp, content-derived serial) and is a no-op when unchanged.
@@ -19,7 +19,28 @@ Status: opt-in, dependency-free. Complements the [source scan](security-source-s
 node security-assurance/component-watch.mjs sbom security/components.json security/components.cdx.json
 node security-assurance/component-watch.mjs check security/components.json security/cve-triage.json /tmp/watch.json --nvd --workflows=.github/workflows
 ```
-Exit codes: `0` clear, `2` action required or incomplete, `1` invalid input or usage. Run on a schedule or before a release from a reviewed immutable AppFactory commit; tests: `npm run test:component-watch` (no network).
+Exit codes: `0` clear, `2` action required or incomplete, `1` invalid input or usage. Tests: `npm run test:component-watch` (no network).
+
+`verify` closes the gap between the declared and the installed version: run it in CI right after installing a runtime or package, with observed versions (`node -p process.versions.node`, `dpkg-query -W -f='${Version}' swtpm`, …). Any difference exits `2` and names the drifting component, so the inventory cannot silently go stale.
+```sh
+node security-assurance/component-watch.mjs verify security/components.json nodejs=$(node -p process.versions.node) swtpm=$(dpkg-query -W -f='${Version}' swtpm)
+```
+
+## Reusable workflow
+`.github/workflows/reusable-component-watch.yml` runs the watch from a reviewed immutable AppFactory commit (`engine_revision`, 40-hex, verified after checkout). Inputs: `inventory`, `triage` (required), `sbom` (fails when the committed SBOM is stale), `workflows_dir`, `nvd` (default `true`), `upload_report` (full report as a 7-day artifact, only when the caller repository is private). Optional secret `NVD_API_KEY`. The job summary carries aggregate counts only; the job fails unless the watch is `CLEAR`.
+```yaml
+jobs:
+  watch:
+    uses: Trigenys/appfactory/.github/workflows/reusable-component-watch.yml@<40-hex>
+    with:
+      engine_revision: <same 40-hex>
+      inventory: security/components.json
+      triage: security/cve-triage.json
+      sbom: security/components.cdx.json
+      upload_report: true
+    secrets:
+      NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+```
 
 ## Limits
-Results are only as good as the declared versions and the advisory databases: vendor patches backported without a version change (distribution packages), unpublished CVEs and native code not in NVD are not detected. Pagination beyond one NVD page is refused rather than truncated. No scheduled workflow is shipped; a reusable workflow is a follow-up once a product canary has run.
+Results are only as good as the declared versions and the advisory databases: vendor patches backported without a version change (distribution packages), unpublished CVEs and native code not in NVD are not detected. Pagination beyond one NVD page is refused rather than truncated.

@@ -86,7 +86,47 @@ export function osvSeverity(vuln) {
   if (s === 'MODERATE') return 'MEDIUM';
   if (SEVERITIES.includes(s)) return s;
   const eco = (vuln?.affected ?? []).map(a => String(a?.ecosystem_specific?.severity ?? '').toUpperCase()).find(x => SEVERITIES.includes(x) || x === 'MODERATE');
-  return eco === 'MODERATE' ? 'MEDIUM' : eco ?? 'UNKNOWN';
+  if (eco) return eco === 'MODERATE' ? 'MEDIUM' : eco;
+  const scores = Array.isArray(vuln?.severity) ? vuln.severity : [];
+  // Distribution priority reflects the packaged build (backports, build flags), so it wins over upstream CVSS.
+  const distro = scores.find(x => x?.type === 'Ubuntu' && UBUNTU_PRIORITY[String(x.score).toLowerCase()]);
+  if (distro) return UBUNTU_PRIORITY[String(distro.score).toLowerCase()];
+  const v3 = scores.filter(x => x?.type === 'CVSS_V3').map(x => cvss3BaseScore(x.score)).filter(x => x !== null);
+  return v3.length ? cvssSeverity(Math.max(...v3)) : 'UNKNOWN';
+}
+
+const UBUNTU_PRIORITY = { critical: 'CRITICAL', high: 'HIGH', medium: 'MEDIUM', low: 'LOW', negligible: 'INFO' };
+const CVSS3 = { AV: { N: 0.85, A: 0.62, L: 0.55, P: 0.2 }, AC: { L: 0.77, H: 0.44 }, UI: { N: 0.85, R: 0.62 }, CIA: { H: 0.56, L: 0.22, N: 0 } };
+const roundUp1 = x => { const i = Math.round(x * 100000); return i % 10000 === 0 ? i / 100000 : (Math.floor(i / 10000) + 1) / 10; };
+// CVSS v3.0/v3.1 base score from a vector string; null when the vector is incomplete or malformed.
+export function cvss3BaseScore(vector) {
+  const m = /^CVSS:3\.[01]\/(.+)$/.exec(String(vector ?? ''));
+  if (!m) return null;
+  const v = Object.fromEntries(m[1].split('/').map(p => p.split(':')));
+  const scopeChanged = v.S === 'C';
+  const pr = { N: 0.85, L: scopeChanged ? 0.68 : 0.62, H: scopeChanged ? 0.5 : 0.27 }[v.PR];
+  const [av, ac, ui, c, i, a] = [CVSS3.AV[v.AV], CVSS3.AC[v.AC], CVSS3.UI[v.UI], CVSS3.CIA[v.C], CVSS3.CIA[v.I], CVSS3.CIA[v.A]];
+  if ([av, ac, ui, c, i, a, pr].some(x => x === undefined) || !['U', 'C'].includes(v.S)) return null;
+  const iss = 1 - (1 - c) * (1 - i) * (1 - a);
+  const impact = scopeChanged ? 7.52 * (iss - 0.029) - 3.25 * (iss - 0.02) ** 15 : 6.42 * iss;
+  if (impact <= 0) return 0;
+  const exploitability = 8.22 * av * ac * pr * ui;
+  return roundUp1(Math.min((scopeChanged ? 1.08 : 1) * (impact + exploitability), 10));
+}
+const cvssSeverity = s => s >= 9 ? 'CRITICAL' : s >= 7 ? 'HIGH' : s >= 4 ? 'MEDIUM' : s > 0 ? 'LOW' : 'INFO';
+
+// Drift guard for installed components: observed versions must equal the declared ones.
+export function verifyInstalled(inv, observed) {
+  need(Array.isArray(observed) && observed.length > 0 && observed.length <= MAX_COMPONENTS, 'observed versions required');
+  const byId = new Map(inv.components.map(c => [c.id, c]));
+  const drift = [];
+  for (const { id, version } of observed) {
+    need(text(id) && text(version), 'observed entries need id and version');
+    const c = byId.get(id);
+    if (!c) drift.push({ id, declared: null, observed: version });
+    else if (c.version !== version) drift.push({ id, declared: c.version, observed: version });
+  }
+  return { verified: observed.length - drift.length, drift };
 }
 
 const versionKey = v => String(v).split(/[.\-+_~]/).map(x => /^\d+$/.test(x) ? Number(x) : x);
@@ -242,7 +282,14 @@ async function main(argv) {
     console.log(JSON.stringify({ status: report.status, ...report.summary, notCovered: report.notCovered.length, errors: report.errors.length, undeclared: undeclared.length }));
     return report.status === 'CLEAR' ? 0 : 2;
   }
-  console.error('Usage: component-watch.mjs sbom INVENTORY OUTPUT | check INVENTORY TRIAGE OUTPUT [--nvd] [--as-of=YYYY-MM-DD] [--workflows=DIR]');
+  if (cmd === 'verify' && args.length >= 2) {
+    const observed = args.slice(1).map(a => { const [id, version] = a.split(/=(.*)/s); return { id, version: (version ?? '').trim() }; });
+    const result = verifyInstalled(validateInventory(read(args[0])), observed);
+    // Component ids and public versions only: no secret material.
+    console.log(JSON.stringify(result));
+    return result.drift.length ? 2 : 0;
+  }
+  console.error('Usage: component-watch.mjs sbom INVENTORY OUTPUT | check INVENTORY TRIAGE OUTPUT [--nvd] [--as-of=YYYY-MM-DD] [--workflows=DIR] | verify INVENTORY ID=VERSION...');
   return 1;
 }
 

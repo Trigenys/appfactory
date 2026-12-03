@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   validateInventory, validateTriage, toCycloneDX, collectAdvisories, evaluateWatch,
-  nvdMatches, compareVersions, osvSeverity, undeclaredActions,
+  nvdMatches, compareVersions, osvSeverity, undeclaredActions, cvss3BaseScore, verifyInstalled,
 } from '../security-assurance/component-watch.mjs';
 
 const SHA = 'd23441a48e516b6c34aea4fa41551a30e30af803';
@@ -175,5 +175,42 @@ test('CLI sbom is idempotent and invalid input fails closed without echoing cont
     assert.equal(bad.status, 1);
     assert.doesNotMatch(bad.stderr, /s3cr3t/);
     assert.equal(spawnSync(process.execPath, [cli, 'nope'], { encoding: 'utf8' }).status, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('CVSS v3 base scores follow the specification and drive OSV severity', () => {
+  assert.equal(cvss3BaseScore('CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H'), 9.8);
+  assert.equal(cvss3BaseScore('CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H'), 7.8);
+  assert.equal(cvss3BaseScore('CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N'), 6.1);
+  assert.equal(cvss3BaseScore('CVSS:3.0/AV:L/AC:L/PR:L/UI:N/S:U/C:L/I:N/A:H'), 6.1);
+  assert.equal(cvss3BaseScore('CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N'), 0);
+  assert.equal(cvss3BaseScore('CVSS:3.1/AV:N/AC:L'), null);
+  assert.equal(cvss3BaseScore('CVSS:4.0/AV:N'), null);
+  const vector = score => ({ severity: [{ type: 'CVSS_V3', score }] });
+  assert.equal(osvSeverity(vector('CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H')), 'CRITICAL');
+  // The highest of several vectors is kept (conservative).
+  assert.equal(osvSeverity({ severity: [...vector('CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:L/I:N/A:N').severity, ...vector('CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H').severity] }), 'HIGH');
+  // Distribution priority wins: it reflects the packaged build.
+  assert.equal(osvSeverity({ severity: [...vector('CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H').severity, { type: 'Ubuntu', score: 'medium' }] }), 'MEDIUM');
+  assert.equal(osvSeverity({ severity: [{ type: 'Ubuntu', score: 'negligible' }] }), 'INFO');
+  assert.equal(osvSeverity({ severity: [{ type: 'Ubuntu', score: 'untriaged' }, { type: 'CVSS_V4', score: 'CVSS:4.0/AV:N' }] }), 'UNKNOWN');
+});
+
+test('installed versions are verified against the inventory and drift fails closed', () => {
+  const inv = validateInventory(inventory());
+  assert.deepEqual(verifyInstalled(inv, [{ id: 'sqlite', version: '3.50.4' }]), { verified: 1, drift: [] });
+  assert.deepEqual(verifyInstalled(inv, [{ id: 'sqlite', version: '3.45.1' }, { id: 'ghost', version: '1' }]).drift,
+    [{ id: 'sqlite', declared: '3.50.4', observed: '3.45.1' }, { id: 'ghost', declared: null, observed: '1' }]);
+  assert.throws(() => verifyInstalled(inv, []), /observed/);
+  assert.throws(() => verifyInstalled(inv, [{ id: 'sqlite', version: ' ' }]), /id and version/);
+  const dir = mkdtempSync(join(tmpdir(), 'component-watch-'));
+  try {
+    const file = join(dir, 'inv.json'), cli = new URL('../security-assurance/component-watch.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+    writeFileSync(file, JSON.stringify(inventory()));
+    const ok = spawnSync(process.execPath, [cli, 'verify', file, 'sqlite=3.50.4', 'tuf-js=6.0.3'], { encoding: 'utf8' });
+    assert.equal(ok.status, 0); assert.match(ok.stdout, /"verified":2/);
+    const drift = spawnSync(process.execPath, [cli, 'verify', file, 'sqlite=3.45.1'], { encoding: 'utf8' });
+    assert.equal(drift.status, 2); assert.match(drift.stdout, /"observed":"3.45.1"/);
+    assert.equal(spawnSync(process.execPath, [cli, 'verify', file, 'sqlite='], { encoding: 'utf8' }).status, 1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
