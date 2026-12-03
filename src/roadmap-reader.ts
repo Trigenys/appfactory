@@ -247,9 +247,10 @@ const RECONCILIATION_WORKFLOW = ".github/workflows/project-automation.yml";
 const positiveId = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x > 0;
 export type ReconciliationProbe =
   | {status:"metadata-only"; repository:string; runId:number; runAttempt:number; workflowRevision:string; artifactId:number; digest:string; expiresAt:string}
+  | {status:"validated"; snapshot:ReturnType<typeof validateReconciliationSnapshot>; artifactId:number; expiresAt:string}
   | {status:"denied"|"unavailable"|"invalid"|"missing"|"actions-permission-missing"};
 
-export async function probeReconciliationPilot(mintAppJwt:()=>Promise<string>, fetcher:typeof fetch=(...a)=>fetch(...a), now=Date.now()):Promise<ReconciliationProbe> {
+export async function probeReconciliationPilot(mintAppJwt:()=>Promise<string>, fetcher:typeof fetch=(...a)=>fetch(...a), now=Date.now(), download=false):Promise<ReconciliationProbe> {
   const path="/repos/"+RECONCILIATION_PILOT;
   try {
     const jwt=await mintAppJwt();
@@ -290,9 +291,141 @@ export async function probeReconciliationPilot(mintAppJwt:()=>Promise<string>, f
         typeof a.digest!=="string"||!/^sha256:[a-f0-9]{64}$/.test(a.digest)||
         owner.id!==run.id||owner.repository_id!==repository.id||owner.head_repository_id!==repository.id||
         owner.head_sha!==run.head_sha||owner.head_branch!=="main")throw new ReadError("invalid");
-      return {status:"metadata-only",repository:RECONCILIATION_PILOT,runId:run.id,runAttempt:run.run_attempt,
+      const authority={repository:RECONCILIATION_PILOT,runId:run.id,runAttempt:run.run_attempt,
         workflowRevision:run.head_sha,artifactId:a.id,digest:a.digest,expiresAt};
+      if(download){
+        const snapshot=await downloadReconciliationSnapshot(fetcher,token,path,authority,now);
+        return {status:"validated",snapshot,artifactId:a.id,expiresAt};
+      }
+      return {status:"metadata-only",...authority};
     }
     return {status:"missing"};
   }catch(error){return {status:error instanceof ReadError?error.code:"unavailable"};}
+}
+
+
+const APPROVED_RECONCILIATION_RUNTIME="133b6916e7411b5d6af9c28c01a6b613e6d6f7ce";
+const APPROVED_RECONCILIATION_CALL="EagleFox31/appfactory-project-automation/.github/workflows/reusable-issue-reconciliation.yml@"+APPROVED_RECONCILIATION_RUNTIME;
+const MAX_RECONCILIATION_ARCHIVE=512_000;
+const MAX_RECONCILIATION_JSON=1_000_000;
+const SNAPSHOT_FILENAME="appfactory-issue-reconciliation-v1.json";
+const REASONS=new Set(["ACCEPTANCE_AUTHORITY_NOT_VERIFIED","CI_AND_DEPLOYMENT_PROOFS_NOT_COLLECTED","APPLY_DISABLED","EVIDENCE_INCOMPLETE","ISSUE_NO_LONGER_OPEN","NO_UNCHECKED_TASKS_NOT_ACCEPTANCE","ADVISORY_LINKS_ONLY","PR_REFERENCE_LIMIT","EVIDENCE_READ_FAILED"]);
+
+async function boundedBytes(stream:ReadableStream<Uint8Array>,limit:number):Promise<Uint8Array> {
+  const chunks:Uint8Array[]=[];
+  const reader=stream.getReader();
+  let size=0;
+  try {
+    for (;;) {
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>limit){await reader.cancel();throw new ReadError("invalid");}
+      chunks.push(value);
+    }
+  }finally{reader.releaseLock();}
+  const bytes=new Uint8Array(size);let offset=0;
+  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
+  return bytes;
+}
+
+export async function decodeReconciliationArchive(bytes:Uint8Array, expectedDigest:string):Promise<unknown> {
+  if(bytes.length<98||bytes.length>MAX_RECONCILIATION_ARCHIVE)throw new ReadError("invalid");
+  const actual=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",Uint8Array.from(bytes).buffer)),x=>x.toString(16).padStart(2,"0")).join("");
+  if(expectedDigest!=="sha256:"+actual)throw new ReadError("invalid");
+  const d=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  const u16=(n:number)=>d.getUint16(n,true),u32=(n:number)=>d.getUint32(n,true);
+  // Restrict ZIP to one ordinary file, no archive comment, split volume,
+  // ZIP64 or encrypted entries. Use the central directory lengths, never paths.
+  const end=bytes.length-22;
+  if(u32(end)!==0x06054b50||u16(end+4)!==0||u16(end+6)!==0||u16(end+8)!==1||u16(end+10)!==1||u16(end+20)!==0)throw new ReadError("invalid");
+  const central=u32(end+16),centralSize=u32(end+12);
+  if(central<30||central+46>end||central+centralSize!==end||u32(central)!==0x02014b50)throw new ReadError("invalid");
+  const flags=u16(central+8),method=u16(central+10),packed=u32(central+20),unpacked=u32(central+24);
+  const nameSize=u16(central+28),extra=u16(central+30),comment=u16(central+32);
+  if((flags&~0x080e)!==0||![0,8].includes(method)||packed<1||unpacked<1||unpacked>MAX_RECONCILIATION_JSON||
+    central+46+nameSize+extra+comment!==end||u16(central+34)!==0||u32(central+42)!==0)throw new ReadError("invalid");
+  const decode=(v:Uint8Array)=>new TextDecoder("utf-8",{fatal:true}).decode(v);
+  if(decode(bytes.slice(central+46,central+46+nameSize))!==SNAPSHOT_FILENAME||
+    u32(0)!==0x04034b50||u16(6)!==flags||u16(8)!==method||u16(26)!==nameSize)throw new ReadError("invalid");
+  const start=30+nameSize+u16(28);
+  if(start>central||start+packed>central||decode(bytes.slice(30,30+nameSize))!==SNAPSHOT_FILENAME)throw new ReadError("invalid");
+  const gap=central-start-packed;
+  if(flags&8){
+    if(gap!==12&&gap!==16)throw new ReadError("invalid");
+    const desc=start+packed+(gap===16?4:0);
+    if((gap===16&&u32(start+packed)!==0x08074b50)||u32(desc+4)!==packed||u32(desc+8)!==unpacked)throw new ReadError("invalid");
+  }else if(gap!==0||u32(18)!==packed||u32(22)!==unpacked)throw new ReadError("invalid");
+  const compressed=bytes.slice(start,start+packed);
+  const plain=method===0?compressed:await boundedBytes(new Blob([compressed.buffer as ArrayBuffer]).stream().pipeThrough(new DecompressionStream("deflate-raw")),unpacked);
+  if(plain.length!==unpacked)throw new ReadError("invalid");
+  return JSON.parse(decode(plain));
+}
+type SnapshotAuthority={repository:string;runId:number;runAttempt:number;workflowRevision:string;artifactId:number;digest:string;expiresAt:string};
+export function validateReconciliationSnapshot(raw:unknown,authority:SnapshotAuthority,now=Date.now()) {
+  const x=object(raw),scan=object(x.scan),enrichment=object(x.enrichment);
+  const count=(n:unknown):n is number=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0;
+  const bool=(n:unknown):n is boolean=>typeof n==="boolean";
+  const started=valueString(x.startedAt,40),finished=valueString(x.finishedAt,40),start=Date.parse(started),end=Date.parse(finished);
+  if(x.schemaVersion!==1||x.repository!==authority.repository||x.runId!==authority.runId||x.runAttempt!==authority.runAttempt||
+    x.workflowRevision!==authority.workflowRevision||x.runtimeRevision!==APPROVED_RECONCILIATION_RUNTIME||x.mode!=="read-only"||x.applyEnabled!==false||
+    !Number.isFinite(start)||!Number.isFinite(end)||end<start||end-start>600_000||end>now+60_000||end<Date.parse(authority.expiresAt)-8*86400_000||
+    !count(scan.issues)||scan.issues>2000||!count(scan.mergedPullRequests)||scan.mergedPullRequests>500||!count(scan.candidateCount)||scan.candidateCount>scan.issues||
+    !bool(scan.incomplete)||!Array.isArray(x.candidates)||x.candidates.length!==Math.min(100,scan.candidateCount)||
+    (scan.candidateCount>100&&scan.incomplete!==true)||!bool(enrichment.incomplete)||!Array.isArray(enrichment.rows)||enrichment.rows.length>5)throw new ReadError("invalid");
+  const seen=new Set<number>();
+  const candidates=x.candidates.map(raw=>{
+    const c=object(raw);
+    if(!positiveId(c.issue)||seen.has(c.issue)||!count(c.uncheckedTasks)||!bool(c.prsTruncated)||!Array.isArray(c.prs)||c.prs.length>50||c.prs.length===0||c.prsTruncated&&scan.incomplete!==true)throw new ReadError("invalid");
+    seen.add(c.issue);
+    const prIds=new Set<number>();
+    const prs=c.prs.map(raw=>{
+      const p=object(raw);
+      if(!positiveId(p.number)||prIds.has(p.number)||(p.relationship!=="text-reference"&&p.relationship!=="closing-reference"))throw new ReadError("invalid");
+      prIds.add(p.number);return {number:p.number,relationship:p.relationship};
+    });
+    return {issue:c.issue,uncheckedTasks:c.uncheckedTasks,prs,prsTruncated:c.prsTruncated};
+  });
+  const rowSeen=new Set<number>();
+  const rows=enrichment.rows.map(raw=>{
+    const e=object(raw);
+    if(!positiveId(e.issue)||!seen.has(e.issue)||rowSeen.has(e.issue)||e.decision!=="blocked"||
+      !Array.isArray(e.reasons)||!e.reasons.length||e.reasons.length>10||!e.reasons.every(r=>typeof r==="string"&&REASONS.has(r))||
+      !(e.revision===null||typeof e.revision==="string"&&SHA.test(e.revision))||!bool(e.stable)||
+      !Array.isArray(e.facts)||e.facts.length>50||!Array.isArray(e.unavailable)||e.unavailable.length>50)throw new ReadError("invalid");
+    rowSeen.add(e.issue);
+    const validIds=new Set(candidates.find(c=>c.issue===e.issue)!.prs.map(p=>p.number));
+    const facts=e.facts.map(raw=>{
+      const f=object(raw);
+      if(!positiveId(f.pr)||!validIds.has(f.pr)||!bool(f.merged)||!bool(f.defaultBranch)||!bool(f.exactRevision))throw new ReadError("invalid");
+      return {pr:f.pr,merged:f.merged,defaultBranch:f.defaultBranch,exactRevision:f.exactRevision};
+    });
+    if(!e.unavailable.every(id=>positiveId(id)&&validIds.has(id))||new Set([...facts.map(f=>f.pr),...e.unavailable]).size!==facts.length+e.unavailable.length)throw new ReadError("invalid");
+    return {issue:e.issue,decision:"blocked" as const,reasons:[...new Set(e.reasons as string[])],revision:e.revision,stable:e.stable,facts,unavailable:e.unavailable as number[]};
+  });
+  if(!enrichment.incomplete&&rows.length!==scan.candidateCount)throw new ReadError("invalid");
+  return {schemaVersion:1 as const,repository:authority.repository,runId:authority.runId,runAttempt:authority.runAttempt,workflowRevision:authority.workflowRevision,
+    runtimeRevision:APPROVED_RECONCILIATION_RUNTIME,startedAt:started,finishedAt:finished,mode:"read-only" as const,applyEnabled:false as const,
+    scan:{issues:scan.issues,mergedPullRequests:scan.mergedPullRequests,candidateCount:scan.candidateCount,incomplete:scan.incomplete},candidates,enrichment:{incomplete:enrichment.incomplete,rows}};
+}
+async function downloadReconciliationSnapshot(fetcher:typeof fetch,token:string,path:string,authority:SnapshotAuthority,now:number) {
+  // GitHub REST run detail is the independent authority for the reusable runtime.
+  const run=object((await request(fetcher,token,path+"/actions/runs/"+authority.runId)).data);
+  if(run.id!==authority.runId||run.run_attempt!==authority.runAttempt||run.head_sha!==authority.workflowRevision||
+    run.path!==RECONCILIATION_WORKFLOW||run.event!=="workflow_dispatch"||run.head_branch!=="main"||run.status!=="completed"||run.conclusion!=="success"||
+    object(run.repository).full_name!==authority.repository||object(run.head_repository).full_name!==authority.repository||
+    !Array.isArray(run.referenced_workflows)||!run.referenced_workflows.some(raw=>{const ref=object(raw);return ref.path===APPROVED_RECONCILIATION_CALL&&ref.sha===APPROVED_RECONCILIATION_RUNTIME;}))throw new ReadError("invalid");
+  const response=await fetcher(API+path+"/actions/artifacts/"+authority.artifactId+"/zip",{
+    headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"Trigenys-AppFactory-Roadmaps"},redirect:"manual",signal:AbortSignal.timeout(12_000)
+  });
+  if(response.status!==302)throw new ReadError(response.status===401||response.status===403||response.status===404?"denied":"unavailable",response.status);
+  const target=new URL(valueString(response.headers.get("location"),8192));
+  if(target.protocol!=="https:"||target.username||target.password||target.port||
+    !(target.hostname.endsWith(".blob.core.windows.net")||target.hostname.endsWith(".actions.githubusercontent.com")))throw new ReadError("invalid");
+  // Do not forward the GitHub token or follow a second redirect.
+  const archive=await fetcher(target.toString(),{redirect:"manual",signal:AbortSignal.timeout(12_000)});
+  if(!archive.ok||!archive.body)throw new ReadError("unavailable");
+  if(Number(archive.headers.get("content-length"))>MAX_RECONCILIATION_ARCHIVE)throw new ReadError("invalid");
+  const bytes=await boundedBytes(archive.body,MAX_RECONCILIATION_ARCHIVE);
+  return validateReconciliationSnapshot(await decodeReconciliationArchive(bytes,authority.digest),authority,now);
 }
