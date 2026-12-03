@@ -86,16 +86,18 @@ test("Studio staging Hyperdrive requires its dedicated exact origin and never th
   const {managedDatabaseUrl} = await import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
   const host="ep-fixture-stage.eu-central-1.aws.neon.tech";
   const valid={STUDIO_STAGING_NEON_PROJECT_ID:"fixture-staging-project",STUDIO_STAGING_NEON_BRANCH_ID:"br-fixture-stage",STUDIO_STAGING_NEON_HOST:host,
-    HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:"postgresql://trigenys_studio_staging_owner:fixture@"+host+"/trigenys_studio_staging"};
+    HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME:"postgresql://trigenys_studio_staging_runtime:fixture@"+host+"/trigenys_studio_staging"};
   const profile="trigenys-studio-staging";
-  assert.match(managedDatabaseUrl(valid,profile),/\/trigenys_studio_staging$/);
+  assert.match(managedDatabaseUrl(valid,profile),/^postgresql\+psycopg:\/\/trigenys_studio_staging_runtime:/);
   const shared=JSON.stringify({[profile]:{origin:{scheme:"postgresql",host,database:"trigenys_studio",user:"trigenys_studio_owner",password:"fixture"}}});
   for(const env of [
-    {...valid,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:undefined,HYPERDRIVE_DATABASE_PROFILES:shared},
+    {...valid,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME:undefined,HYPERDRIVE_DATABASE_PROFILES:shared},
+    {...valid,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME:undefined,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:"postgresql://trigenys_studio_staging_owner:fixture@"+host+"/trigenys_studio_staging"},
+    {...valid,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME:"postgresql://trigenys_studio_staging_owner:fixture@"+host+"/trigenys_studio_staging"},
     {...valid,STUDIO_STAGING_NEON_PROJECT_ID:undefined},
     {...valid,STUDIO_STAGING_NEON_PROJECT_ID:"little-frog-93793324"},
     {...valid,STUDIO_STAGING_NEON_BRANCH_ID:"br-twilight-star-b2orr8hw"},
     {...valid,STUDIO_STAGING_NEON_HOST:"ep-other.neon.tech"},
-    {...valid,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:"postgresql://trigenys_studio_owner:fixture@"+host+"/trigenys_studio"}
+    {...valid,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME:"postgresql://trigenys_studio_owner:fixture@"+host+"/trigenys_studio"}
   ])assert.throws(()=>managedDatabaseUrl(env,profile),e=>e.code==="HYPERDRIVE_STAGING_PROFILE_NOT_QUALIFIED"&&!e.message.includes("fixture"));
 });

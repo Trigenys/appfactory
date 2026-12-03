@@ -422,9 +422,10 @@ test("Studio staging reconciles only prequalified existing resources, never prod
   const calls=[],writes=[];
   const deps={listSecretNames:async()=>new Set(),putSecret:async(_e,w,n,v)=>writes.push({w,n,v}),fetch:async(url,init)=>{
     calls.push({url,method:init.method});
-    if(url.endsWith("/roles"))return Response.json({roles:[{name:"trigenys_studio_staging_owner"}]});
+    if(url.endsWith("/roles"))return Response.json({roles:[{name:"trigenys_studio_staging_owner"},{name:"trigenys_studio_staging_runtime"}]});
     if(url.endsWith("/databases"))return Response.json({databases:[{name:"trigenys_studio_staging",owner_name:"trigenys_studio_staging_owner"}]});
-    return Response.json({uri:"postgresql://trigenys_studio_staging_owner:fixture@"+host+"/trigenys_studio_staging"});
+    const role=new URL(url).searchParams.get("role_name");
+    return Response.json({uri:"postgresql://"+role+":fixture@"+host+"/trigenys_studio_staging"});
   }};
   for(const bad of [{repository},{repository,environment:"production"}])
     await assert.rejects(provisionApprovedNeon(config,caller,bad,deps),e=>e.code==="NEON_STAGING_CALLER_FORBIDDEN");
@@ -436,8 +437,16 @@ test("Studio staging reconciles only prequalified existing resources, never prod
   assert.equal(result.database,"trigenys_studio_staging");
   assert.equal(result.createdDatabase,false);
   assert.ok(calls.every(c=>c.method==="GET"&&c.url.includes("fixture-staging-project")&&c.url.includes("br-fixture-stage")));
-  assert.equal(writes.length,1);
+  assert.equal(writes.length,2);
   assert.equal(writes[0].n,"HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING");
+  assert.equal(writes[1].n,"HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME");
+  assert.match(writes[1].v,/^postgresql:\/\/trigenys_studio_staging_runtime:/);
   assert.ok(!JSON.stringify(result).includes("fixture@"));
-  await assert.rejects(provisionApprovedNeon(config,caller,body,{...deps,fetch:async()=>Response.json({roles:[],databases:[]})}),e=>e.code==="NEON_ROLE_MISSING");
+  writes.length=0;
+  await assert.rejects(provisionApprovedNeon(config,caller,body,{...deps,fetch:async(url,init)=>new URL(url).searchParams.get("role_name")==="trigenys_studio_staging_runtime"?Response.json({uri:"postgresql://trigenys_studio_staging_owner:fixture@"+host+"/trigenys_studio_staging"}):deps.fetch(url,init)}),e=>e.code==="NEON_CONNECTION_MISMATCH");
+  assert.equal(writes.length,0);
+  await provisionApprovedNeon(config,caller,body,{...deps,listSecretNames:async()=>new Set(["HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING"])});
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].n,"HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME");
+  await assert.rejects(provisionApprovedNeon(config,caller,body,{...deps,fetch:async()=>Response.json({roles:[],databases:[]})}),e=>e.code==="NEON_RUNTIME_ROLE_MISSING");
 });
