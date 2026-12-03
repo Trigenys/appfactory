@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == Linux ]] || { echo "HOSTED_FIXTURE_ONLY"; exit 1; }
 account=appfactory-backup-fixture
-root=/opt/appfactory-backup-qualification
+root=/etc/appfactory-backup-qualification
 home=/home/$account
 service=appfactory-backup-fixture.service
 timer=appfactory-backup-fixture.timer
@@ -19,12 +19,21 @@ cleanup(){
  sudo rm -rf -- "$root"
 }
 trap cleanup EXIT
-sudo install -d -m 0755 "$root"
+sudo install -d -o root -g root -m 0755 "$root"
+# The policy must have a trusted ancestry; hosted /opt can be group-writable.
+# Check metadata without modifying any pre-existing parent directory.
+sudo python3 - "$root" <<'PY'
+import pathlib,stat,sys
+p=pathlib.Path(sys.argv[1])
+for q in (p,*p.parents):
+ s=q.lstat()
+ assert s.st_uid==0 and not s.st_mode&0o022 and stat.S_ISDIR(s.st_mode), "fixture policy ancestry is not trusted"
+PY
 sudo install -m 0755 scripts/vps/backup_operator.py "$root/operator.py"
 sudo install -m 0644 .qualification-storage/clients/restic-backup.py "$root/restic-backup.py"
 sudo tee "$root/probe.py" >/dev/null <<'PY'
 import importlib.util
-spec=importlib.util.spec_from_file_location("storage_backup","/opt/appfactory-backup-qualification/restic-backup.py")
+spec=importlib.util.spec_from_file_location("storage_backup","/etc/appfactory-backup-qualification/restic-backup.py")
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 assert m.scope_bounded(), "actual kernel limits not enforced"
 PY
@@ -36,7 +45,7 @@ sudo tee "$units/$service" >/dev/null <<'EOF'
 Description=Isolated AppFactory backup fixture
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I /opt/appfactory-backup-qualification/probe.py
+ExecStart=/usr/bin/python3 -I /etc/appfactory-backup-qualification/probe.py
 MemoryMax=256M
 MemorySwapMax=0
 CPUQuota=50%
