@@ -174,7 +174,9 @@ test("staging R2 preparation creates once, checks both domain types and refuses 
 });
 
 test("push R2 requires exact signed revision and current main intent; no other infrastructure grant", async()=>{
-  const authSource=fs.readFileSync("src/auth.ts","utf8");
+  const asModule=source=>"data:text/javascript;base64,"+Buffer.from(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString("base64");
+  const contracts=asModule(fs.readFileSync("src/interservice-contracts.ts","utf8"));
+  const authSource=fs.readFileSync("src/auth.ts","utf8").replace('"./interservice-contracts"',JSON.stringify(contracts));
   const auth=await import("data:text/javascript;base64,"+Buffer.from(ts.transpileModule(authSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString("base64"));
   const ref="refs/heads/main",claims={repository,ref,workflow_ref:repository+"/.github/workflows/appfactory-infrastructure-staging.yml@"+ref,event_name:"push",sha:"a".repeat(40)};
   assert.doesNotThrow(()=>auth.authorizeStudioStagingR2Claims(claims,ref));
