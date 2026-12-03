@@ -530,3 +530,30 @@ export function validateStudioStagingR2Intent(value:unknown):void {
      !Object.entries(expected).every(([key,v])=>(value as Record<string,unknown>)[key]===v))
     throw new AuthenticationError(403,"STUDIO_STAGING_R2_INTENT_INVALID","Reviewed staging R2 intent is missing or invalid.");
 }
+
+export const STUDIO_STAGING_MIGRATION_INTENT_PATH=".appfactory/staging-migration-request.json";
+
+/** Dedicated audience and exact signed main push for the staging migration job.
+ * Does not authorize the legacy database lease, Neon creation or Worker release.
+ */
+export function authorizeStudioStagingMigrationClaims(claims:GitHubOidcClaims,expectedRef:string):void {
+  const repository="Trigenys/trigenys-studio";
+  if(expectedRef!=="refs/heads/main"||claims.ref!==expectedRef||
+     claims.repository!==repository||
+     claims.workflow_ref!==repository+"/.github/workflows/appfactory-infrastructure-staging.yml@"+expectedRef||
+     claims.event_name!=="push"||typeof claims.sha!=="string"||!(/^[a-f0-9]{40}$/).test(claims.sha))
+    throw new AuthenticationError(403,"STUDIO_STAGING_MIGRATION_FORBIDDEN","Only the exact staging workflow main push is allowed.");
+}
+export async function authenticateStudioStagingMigration(request:Request,env:Env):Promise<GitHubOidcClaims>{
+  const {claims,expectedRef}=await verifyOidcToken(request,{...env,ENVIRONMENT:"production",
+    GITHUB_OIDC_AUDIENCE:"appfactory-studio-staging-migration",GITHUB_OIDC_REF:"refs/heads/main"});
+  authorizeStudioStagingMigrationClaims(claims,expectedRef);
+  return claims;
+}
+export function validateStudioStagingMigrationIntent(value:unknown):void {
+  const expected={schemaVersion:1,contract:"studio-staging-migration:v1",repository:"Trigenys/trigenys-studio",
+    environment:"staging",database:"trigenys_studio_staging",recipe:"drizzle-migrate"};
+  if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==Object.keys(expected).length||
+     !Object.entries(expected).every(([key,v])=>(value as Record<string,unknown>)[key]===v))
+    throw new AuthenticationError(403,"STUDIO_STAGING_MIGRATION_INTENT_INVALID","Reviewed staging migration declaration is missing or invalid.");
+}
