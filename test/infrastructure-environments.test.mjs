@@ -40,3 +40,15 @@ test("Worker release checks the matching environment Hyperdrive", () => {
   assert.match(worker, /verifyManagedHyperdriveBinding\([\s\S]*?request\.environment/);
   assert.match(hyperdrive, /\(marker\.environment \|\| "production"\) !== environment/);
 });
+
+test("unqualified TypeScript staging fails before provisioning rather than deploying production config", () => {
+  const guard = worker.indexOf('if (environment === "staging" && runtime === "typescript-wrangler")');
+  assert.ok(guard >= 0);
+  const validation = worker.slice(guard, worker.indexOf("const workerName = input.workerName", guard));
+  assert.match(validation, /throw new BrownfieldWorkerProvisioningError/);
+  assert.match(validation, /TYPESCRIPT_STAGING_RECIPE_NOT_QUALIFIED/);
+  assert.ok(guard < worker.indexOf("const defaultDeployCommand", guard));
+  const provision = worker.slice(worker.indexOf("export async function provisionBrownfieldWorker("));
+  assert.ok(provision.indexOf("validateRequest(") >= 0);
+  assert.ok(provision.indexOf("validateRequest(") < provision.indexOf("await ensureWorker("));
+});
