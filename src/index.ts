@@ -50,11 +50,16 @@ import {
   provisionHyperdrive,
   prepareStudioStagingHyperdrive,
   validateStudioHyperdrivePreparation,
+  repositoryByFullName,
+  readGitHubFile,
+  writeMarker,
   type HyperdriveProvisioningRequest
 } from "./hyperdrive";
 import {
   R2ProvisioningError,
   provisionR2,
+  prepareStudioStagingR2,
+  STUDIO_R2_MARKER_PATH,
   type R2ProvisioningRequest
 } from "./r2-provisioning";
 
@@ -1276,6 +1281,44 @@ export default {
           return json({error:error.code},error.status);
         // Neither errors nor secrets nor provider payloads may be logged.
         return json({error:"INTERSERVICE_PROVISIONING_FAILED"},503);
+      }
+    }
+
+    if (request.method === "POST" && url.pathname === "/infrastructure/r2/studio-staging/prepare") {
+      try {
+        const claims = await authenticateNeonProvisioning(request, {...env, ENVIRONMENT:"production"});
+        let body: unknown;
+        try { body = await request.json(); }
+        catch { return json({error:"INVALID_JSON"},400); }
+        validateStudioHyperdrivePreparation(claims, body);
+        const token = await getInstallationToken(env);
+        const repository = await repositoryByFullName(token, "Trigenys/trigenys-studio");
+        if (repository.full_name !== "Trigenys/trigenys-studio" || repository.default_branch !== "main")
+          return json({error:"R2_STAGING_RECOVERY_REQUIRED"},409);
+        const result = await prepareStudioStagingR2(env, {
+          read: async () => {
+            const file = await readGitHubFile(token, repository, STUDIO_R2_MARKER_PATH);
+            if (!file) return null;
+            try {
+              if (file.encoding !== "base64") throw Error("encoding");
+              return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(file.content.replace(/\s/g,"")),c=>c.charCodeAt(0))));
+            } catch {
+              throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED","Invalid staging ownership marker.");
+            }
+          },
+          claim: marker => writeMarker(token, repository, marker, STUDIO_R2_MARKER_PATH)
+        }, {fetch:(url,init)=>fetch(url,init)});
+        return new Response(JSON.stringify({status:"PREPARED",infrastructure:result}),{
+          status:200,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store, private"}
+        });
+      } catch (error) {
+        if (error instanceof AuthenticationError) return json({error:error.code},error.status);
+        if (error instanceof HyperdriveProvisioningError && error.code === "STUDIO_STAGING_HYPERDRIVE_FORBIDDEN")
+          return json({error:"STUDIO_STAGING_R2_FORBIDDEN"},403);
+        if (error instanceof R2ProvisioningError) return json({error:error.code},
+          error.code.startsWith("CLOUDFLARE_") ? 502 : 409);
+        // Never log provider response details or automatically retry a partial creation.
+        return json({error:"R2_STAGING_PREPARATION_FAILED"},502);
       }
     }
 

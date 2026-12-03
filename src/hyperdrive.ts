@@ -285,7 +285,7 @@ function encodeBase64(value: string): string {
   return btoa(binary);
 }
 
-async function repositoryByFullName(
+export async function repositoryByFullName(
   token: string,
   fullName: string
 ): Promise<GitHubRepository> {
@@ -302,7 +302,7 @@ async function repositoryByFullName(
   );
 }
 
-async function readGitHubFile(
+export async function readGitHubFile(
   token: string,
   repository: GitHubRepository,
   path: string
@@ -334,10 +334,10 @@ function hyperdriveMarkerPath(environment: InfrastructureEnvironment): string {
     : HYPERDRIVE_MARKER_PATH;
 }
 
-async function writeMarker(
+export async function writeMarker(
   token: string,
   repository: GitHubRepository,
-  marker: HyperdriveMarker,
+  marker: HyperdriveMarker | import("./r2-provisioning").StagingR2Ownership,
   markerPath: string,
   currentSha?: string
 ): Promise<void> {
@@ -348,7 +348,7 @@ async function writeMarker(
     {
       method: "PUT",
       body: JSON.stringify({
-        message: "chore(appfactory): claim Hyperdrive infrastructure",
+        message: marker.provider === "cloudflare-r2" ? "chore(appfactory): claim staging R2 infrastructure" : "chore(appfactory): claim Hyperdrive infrastructure",
         content: encodeBase64(`${JSON.stringify(marker, null, 2)}\n`),
         branch: repository.default_branch || "main",
         ...(currentSha ? { sha: currentSha } : {})
