@@ -120,10 +120,19 @@ test("service binding is required for same-zone Notify credential proof",()=>{
   assert.deepEqual(services.filter(x=>x.binding==="ATELIER_NOTIFY_PROBE"),
     [{binding:"ATELIER_NOTIFY_PROBE",service:"trigenys-notify-staging-api"}]);
   assert.equal(wrangler.keep_vars,true);
-  assert.match(router,/if\(!env\.ATELIER_NOTIFY_PROBE\)/);
-  assert.match(router,/NOTIFY_PROBE_SERVICE_BINDING_MISSING/);
-  assert.match(router,/notify\.fetch\(new Request\(url,init\)\)/);
-  assert.doesNotMatch(router,/fetch:\(url,init\)=>fetch\(url,init\)/);
+  // Scope the no-public-fallback invariant to the interservice handler;
+  // unrelated provider API routes legitimately use the global fetch.
+  const start=router.indexOf('url.pathname === "/infrastructure/interservice-secret"');
+  assert.ok(start>=0);
+  const end=router.indexOf('\n    if (request.method',start);
+  assert.ok(end>start);
+  const handler=router.slice(start,end);
+  assert.match(handler,/if\(!env\.ATELIER_NOTIFY_PROBE\)/);
+  assert.match(handler,/NOTIFY_PROBE_SERVICE_BINDING_MISSING/);
+  assert.match(handler,/notify\.fetch\(new Request\(url,init\)\)/);
+  assert.doesNotMatch(handler,/=>\s*(?:globalThis\.)?fetch\s*\(/);
+  assert.doesNotMatch(handler,/\bfetch\s*:\s*fetch\b/);
+  assert.match(handler,/const notify=env\.ATELIER_NOTIFY_PROBE/);
 });
 
 test("workerd-supported manual redirect mode never follows a 3xx with the key",async()=>{
