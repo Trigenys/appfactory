@@ -200,7 +200,7 @@ test("Studio staging lease is distinct, explicit, and never falls back to produc
   const staging={repository,ref,workflow_ref:repository+"/.github/workflows/appfactory-infrastructure-staging.yml@"+ref,event_name:"workflow_dispatch"};
   const production={...staging,workflow_ref:repository+"/.github/workflows/appfactory-infrastructure.yml@"+ref};
   const host="ep-fixture-stage.eu-central-1.aws.neon.tech";
-  const config={STUDIO_STAGING_NEON_BRANCH_ID:"br-fixture-stage",STUDIO_STAGING_NEON_HOST:host,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:"postgresql://trigenys_studio_staging_owner:fixture@"+host+"/trigenys_studio_staging",HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_PRODUCTION:"postgresql://trigenys_studio_owner:fixture@ep-fixture-prod.eu-central-1.aws.neon.tech/trigenys_studio"};
+  const config={STUDIO_STAGING_NEON_PROJECT_ID:"fixture-staging-project",STUDIO_STAGING_NEON_BRANCH_ID:"br-fixture-stage",STUDIO_STAGING_NEON_HOST:host,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:"postgresql://trigenys_studio_staging_owner:fixture@"+host+"/trigenys_studio_staging",HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_PRODUCTION:"postgresql://trigenys_studio_owner:fixture@ep-fixture-prod.eu-central-1.aws.neon.tech/trigenys_studio"};
   assert.doesNotThrow(()=>authorizeDatabaseLeaseClaims(staging,ref));
   assert.throws(()=>authorizeDatabaseLeaseClaims({...staging,event_name:"push"},ref));
   assert.equal(issueDatabaseLease(config,staging,{repository,environment:"staging"}).database,"trigenys_studio_staging");
@@ -210,5 +210,6 @@ test("Studio staging lease is distinct, explicit, and never falls back to produc
   assert.equal(issueDatabaseLease(config,production,{repository}).database,"trigenys_studio");
   assert.throws(()=>issueDatabaseLease({...config,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:undefined},staging,{repository,environment:"staging"}),e=>e.code==="DATABASE_LEASE_NOT_CONFIGURED");
   assert.throws(()=>issueDatabaseLease({...config,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:config.HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_PRODUCTION},staging,{repository,environment:"staging"}),e=>e.code==="DATABASE_LEASE_INVALID_PROFILE");
+  for(const projectId of [undefined,"little-frog-93793324"])assert.throws(()=>issueDatabaseLease({...config,STUDIO_STAGING_NEON_PROJECT_ID:projectId},staging,{repository,environment:"staging"}),e=>e.code==="DATABASE_LEASE_NOT_CONFIGURED");
   assert.throws(()=>issueDatabaseLease({...config,STUDIO_STAGING_NEON_BRANCH_ID:"br-twilight-star-b2orr8hw"},staging,{repository,environment:"staging"}),e=>e.code==="DATABASE_LEASE_NOT_CONFIGURED");
 });
