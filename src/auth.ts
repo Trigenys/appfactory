@@ -504,3 +504,29 @@ export async function authenticateRoadmapRefresh(
     GITHUB_OIDC_AUDIENCE:"appfactory-roadmap-refresh",GITHUB_OIDC_REF:"refs/heads/main"});
   return authorizeRoadmapRefreshClaims(claims,expectedRef,sources);
 }
+
+/** Narrow staging R2 GitOps authorization. Does not grant Neon, Hyperdrive,
+ * arbitrary R2, Worker release, or any other infrastructure permission.
+ * The route separately verifies the immutable and current reviewed intent.
+ */
+export function authorizeStudioStagingR2Claims(claims: GitHubOidcClaims, expectedRef:string):void {
+  const repository="Trigenys/trigenys-studio";
+  if(expectedRef!=="refs/heads/main" || claims.ref!==expectedRef ||
+     claims.repository!==repository ||
+     claims.workflow_ref!==repository+"/.github/workflows/appfactory-infrastructure-staging.yml@"+expectedRef ||
+     !["workflow_dispatch","push"].includes(claims.event_name??"") ||
+     (claims.event_name==="push" && (typeof claims.sha!=="string" || !/^[a-f0-9]{40}$/.test(claims.sha))))
+    throw new AuthenticationError(403,"STUDIO_STAGING_R2_FORBIDDEN","Only the exact staging workflow on main is allowed.");
+}
+export async function authenticateStudioStagingR2(request:Request,env:Env):Promise<GitHubOidcClaims>{
+  const {claims,expectedRef}=await verifyOidcToken(request,{...env,ENVIRONMENT:"production"});
+  authorizeStudioStagingR2Claims(claims,expectedRef);
+  return claims;
+}
+export const STUDIO_R2_INTENT_PATH=".appfactory/staging-r2-request.json";
+export function validateStudioStagingR2Intent(value:unknown):void {
+  const expected={schemaVersion:1,contract:"studio-staging-r2:v1",repository:"Trigenys/trigenys-studio",environment:"staging",bucket:"staging-trigenys-studio-media-isolated",publicAccess:false};
+  if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==Object.keys(expected).length||
+     !Object.entries(expected).every(([key,v])=>(value as Record<string,unknown>)[key]===v))
+    throw new AuthenticationError(403,"STUDIO_STAGING_R2_INTENT_INVALID","Reviewed staging R2 intent is missing or invalid.");
+}
