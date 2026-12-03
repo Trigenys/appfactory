@@ -205,13 +205,15 @@ function isStudioStagingCaller(claims: GitHubOidcClaims): boolean {
 }
 
 function studioStagingTarget(env: Env): NeonTarget {
+  const projectId = env.STUDIO_STAGING_NEON_PROJECT_ID?.trim();
   const branchId = env.STUDIO_STAGING_NEON_BRANCH_ID?.trim();
   const host = env.STUDIO_STAGING_NEON_HOST?.trim();
-  if (!branchId || !/^br-[a-z0-9-]+$/.test(branchId) || branchId === STUDIO_PRODUCTION_TARGET.branchId ||
+  if (!projectId || !PROJECT_IDENTIFIER.test(projectId) || projectId === STUDIO_PRODUCTION_TARGET.projectId ||
+      !branchId || !/^br-[a-z0-9-]+$/.test(branchId) || branchId === STUDIO_PRODUCTION_TARGET.branchId ||
       !host || !/^ep-[a-z0-9-]+(?:\.[a-z0-9-]+)+\.neon\.tech$/.test(host)) {
-    throw new NeonProvisioningError(503, "NEON_STAGING_NOT_QUALIFIED", "An independently qualified staging branch and endpoint are required.");
+    throw new NeonProvisioningError(503, "NEON_STAGING_NOT_QUALIFIED", "An independently qualified staging project, branch and endpoint are required.");
   }
-  return { projectId: STUDIO_PRODUCTION_TARGET.projectId, branchId,
+  return { projectId, branchId,
     databaseName: "trigenys_studio_staging", roleName: "trigenys_studio_staging_owner",
     workerName: "appfactory-api", secretName: "HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING",
     createMissing: false, expectedHost: host };

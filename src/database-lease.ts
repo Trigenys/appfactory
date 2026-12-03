@@ -103,7 +103,8 @@ export function issueDatabaseLease(
     );
   }
 
-  if (staging && (!env.STUDIO_STAGING_NEON_BRANCH_ID || env.STUDIO_STAGING_NEON_BRANCH_ID === "br-twilight-star-b2orr8hw" || !env.STUDIO_STAGING_NEON_HOST)) {
+  if (staging && (!env.STUDIO_STAGING_NEON_PROJECT_ID || !/^[a-z0-9-]{1,60}$/.test(env.STUDIO_STAGING_NEON_PROJECT_ID) || env.STUDIO_STAGING_NEON_PROJECT_ID === "little-frog-93793324" ||
+        !env.STUDIO_STAGING_NEON_BRANCH_ID || env.STUDIO_STAGING_NEON_BRANCH_ID === "br-twilight-star-b2orr8hw" || !env.STUDIO_STAGING_NEON_HOST)) {
     throw new DatabaseLeaseError(503, "DATABASE_LEASE_NOT_CONFIGURED", "Staging database identity has not been qualified.");
   }
   const connectionString = env[target.envKey]?.trim();
