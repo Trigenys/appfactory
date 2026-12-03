@@ -13,7 +13,7 @@
 [![Runtime: Cloudflare Workers](https://img.shields.io/badge/Runtime-Cloudflare%20Workers-0969da)](#runtime)
 [![Governance: RAIDER](https://img.shields.io/badge/Governance-RAIDER-6d28d9)](#engineering-governance)
 
-[**Why AppFactory**](#why-appfactory) · [**Architecture**](#delivery-architecture) · [**Issue reconciliation**](#merge-driven-issue-reconciliation) · [**Blueprints**](#blueprint-catalog) · [**Quick start**](#quick-start) · [**Security**](#security-model) · [**Documentation**](docs/product-readme-contract.md) · [**API**](#api) · [**Project status**](#maturity-and-boundaries)
+[**Why AppFactory**](#why-appfactory) · [**Architecture**](#delivery-architecture) · [**Issue reconciliation**](#merge-driven-issue-reconciliation) · [**Blueprints**](#blueprint-catalog) · [**Quick start**](#quick-start) · [**Security**](#security-model) · [**Documentation**](docs/product-readme-contract.md) · [**API**](#api)
 
 </div>
 
