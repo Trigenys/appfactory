@@ -207,7 +207,19 @@ function repositorySlug(repository: string): string {
   return name;
 }
 
-export function r2BucketName(repository: string): string {
+export function r2BucketName(repository: string, environment: "production" | "staging" = "production"): string {
+  if (environment === "staging") {
+    // Reserve a namespace outside the legacy <repository>-media suffix.
+    // Avoid lossy normalization/truncation for staging identities.
+    const slug = repositorySlug(repository);
+    if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(slug) || slug.endsWith("-")) {
+      throw new R2ProvisioningError("R2_STAGING_NAME_INVALID", "Staging requires a canonical repository slug.");
+    }
+    return "staging-" + slug + "-media-isolated";
+  }
+  if (environment !== "production") {
+    throw new R2ProvisioningError("R2_ENVIRONMENT_FORBIDDEN", "Unknown R2 environment.");
+  }
   const raw = repositorySlug(repository)
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, "-")
