@@ -75,6 +75,7 @@ export interface Env {
   ATELIER_NOTIFY_PROBE?: Fetcher;
   /** Existing private D1 database, bound to AppFactory for OIDC broker access. */
   COMMAND_CENTER_DB?: D1Database;
+  WORKFLOW_DISPATCH_ENABLED?: string;
   /** Disabled unless an operator approves the isolated smoke runner; default false. */
   COMMAND_CENTER_RUNNER_ENABLED?: string;
   /** Dedicated least-privilege token for AppFactory R2 bucket provisioning. */
