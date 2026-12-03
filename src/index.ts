@@ -48,6 +48,8 @@ import {
 import {
   HyperdriveProvisioningError,
   provisionHyperdrive,
+  prepareStudioStagingHyperdrive,
+  validateStudioHyperdrivePreparation,
   type HyperdriveProvisioningRequest
 } from "./hyperdrive";
 import {
@@ -1274,6 +1276,28 @@ export default {
           return json({error:error.code},error.status);
         // Neither errors nor secrets nor provider payloads may be logged.
         return json({error:"INTERSERVICE_PROVISIONING_FAILED"},503);
+      }
+    }
+
+    if (request.method === "POST" && url.pathname === "/infrastructure/hyperdrive/studio-staging/prepare") {
+      try {
+        const claims = await authenticateNeonProvisioning(request, {...env, ENVIRONMENT:"production"});
+        let body: unknown;
+        try { body = await request.json(); }
+        catch { return json({error:"INVALID_JSON"},400); }
+        validateStudioHyperdrivePreparation(claims, body);
+        const token = await getInstallationToken(env);
+        const result = await prepareStudioStagingHyperdrive(token, env, claims, body);
+        return new Response(JSON.stringify({status:"PREPARED", infrastructure:result}), {
+          status:200, headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store, private"}
+        });
+      } catch (error) {
+        if (error instanceof AuthenticationError) return json({error:error.code},error.status);
+        if (error instanceof HyperdriveProvisioningError) return json({error:error.code},
+          error.code === "STUDIO_STAGING_HYPERDRIVE_FORBIDDEN" ? 403 :
+          error.code === "CLOUDFLARE_TOKEN_PERMISSION_REQUIRED" ? 502 : 409);
+        // Provider errors may contain credentials: do not log or return details.
+        return json({error:"HYPERDRIVE_STAGING_PREPARATION_FAILED"},502);
       }
     }
 
