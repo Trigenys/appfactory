@@ -21,3 +21,24 @@ References:
 - https://docs.github.com/en/rest/actions/workflows?apiVersion=2026-03-10#create-a-workflow-dispatch-event
 - https://docs.github.com/en/rest/apps/installations?apiVersion=2026-03-10#create-an-installation-access-token-for-an-app
 - docs/seo-github-broker.md
+
+## Research and engineering rationale (2026-12-03)
+
+- Birrell and Nelson, Implementing Remote Procedure Calls, ACM TOCS 1984, https://www.microsoft.com/en-us/research/publication/implementing-remote-procedure-calls/ — a failed remote call can leave execution uncertain; distinguish a local receipt from the external effect.
+- Lee, Park, Kejriwal, Matsushita and Ousterhout, Implementing Linearizability at Large Scale and Low Latency, SOSP 2015, section 3, https://web.stanford.edu/~ouster/cgi-bin/papers/rifl.pdf — durable completion records must be atomic with operation effects for RIFL's exactly-once semantics. We cannot make a GitHub dispatch and D1 receipt one atomic operation. The broker is a conservative one-shot dispatch attempt with durable duplicate suppression, not an exactly-once distributed transaction. The registry does not exclude external/manual dispatches.
+- Malcolm Featonby, AWS Builders' Library, Making retries safe with idempotent APIs, https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/ — stable caller identity, request identity, immutable parameters and semantically equivalent replay receipts. A generic repeatable workflow broker needs explicit operation identity and intent binding; do not reuse the one-shot contract as a generic repeatable API.
+- GitHub REST API 2026-03-10, https://docs.github.com/en/rest/actions/workflows?apiVersion=2026-03-10 — successful dispatch returns a run identifier and URLs; this receipt is not proof of workflow completion. The API contract does not document an idempotency key for dispatch.
+
+### Recovery protocol candidate (not yet implemented or qualified)
+Do not expire, delete or automatically reclaim an uncertain dispatch claim. If a dispatch response is lost, collect read-only evidence from the exact repository/workflow/ref/event. An explicit unique operation identifier propagated into a future workflow input and run-name could support positive correlation, but a missing run or a timestamp match alone cannot prove non-execution. Validate any correlated run and retain audit evidence; require a reviewed recovery transition. A new request must not silently reuse a different intent. Keep manual/external execution outside the broker's duplicate-suppression guarantee.
+
+### Experimental acceptance criteria
+1. Concurrent requests for one pilot contract: at most one provider POST through the broker.
+2. Lost HTTP response after provider acceptance: durable recovery state; no second POST.
+3. Receipt-write failure/crash: claim survives; no automatic retry.
+4. Stale, wrong-workflow or wrong-branch run: reject even if numeric ID is valid.
+5. Repeated successful request: same recorded run, no second provider POST.
+6. Qualification probe: no provider dispatch and no D1 ledger mutation.
+7. Production acceptance: verify actual completed run, job receipt, exact marker and private R2 metadata independently.
+
+This is a targeted review of paper sections and industrial documentation, not a comprehensive systematic review. Experiments 1–5 have partial mock/SQLite evidence; actual cross-service failure injection and recovery remain future work.
