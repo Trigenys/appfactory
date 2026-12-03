@@ -4,7 +4,7 @@ import test from "node:test";
 import ts from "typescript";
 const source=fs.readFileSync("src/roadmap-reader.ts","utf8");
 const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
+const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot,decodeReconciliationArchive,validateReconciliationSnapshot}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
 const sha="a".repeat(40);
 const response=(x,headers={})=>new Response(JSON.stringify(x),{headers});
 const file=x=>response({type:"file",encoding:"base64",content:Buffer.from(JSON.stringify(x)).toString("base64")});
@@ -167,4 +167,49 @@ test("missing or expired report is not a clean backlog",async()=>{
  for(const options of [{missing:true},{expired:true}]){
   assert.deepEqual(await probeReconciliationPilot(async()=>"jwt",reconciliationMock(options).f,pilotNow),{status:"missing"});
  }
+});
+
+
+const approved="133b6916e7411b5d6af9c28c01a6b613e6d6f7ce";
+const authority={repository:"Trigenys/trigenys-seo-monitor",runId:42,runAttempt:1,workflowRevision:sha,artifactId:43,digest:"",expiresAt:"2026-12-10T12:00:00Z"};
+function snapshotFixture(){return {schemaVersion:1,repository:authority.repository,runId:42,runAttempt:1,workflowRevision:sha,runtimeRevision:approved,startedAt:"2026-12-03T11:59:00Z",finishedAt:"2026-12-03T12:00:00Z",mode:"read-only",applyEnabled:false,scan:{issues:1,mergedPullRequests:1,candidateCount:1,incomplete:false},candidates:[{issue:3,uncheckedTasks:2,prs:[{number:21,relationship:"text-reference"}],prsTruncated:false}],enrichment:{incomplete:false,rows:[{issue:3,decision:"blocked",reasons:["APPLY_DISABLED"],revision:sha,stable:true,facts:[{pr:21,merged:true,defaultBranch:true,exactRevision:false}],unavailable:[]}]}}}
+async function zipFixture(value,name="appfactory-issue-reconciliation-v1.json",method=0){
+ const plain=Buffer.from(JSON.stringify(value)),filename=Buffer.from(name);
+ const data=method===8?(await import("node:zlib")).deflateRawSync(plain):plain;
+ const local=Buffer.alloc(30),central=Buffer.alloc(46),end=Buffer.alloc(22);
+ local.writeUInt32LE(0x04034b50);local.writeUInt16LE(20,4);local.writeUInt16LE(method,8);local.writeUInt32LE(data.length,18);local.writeUInt32LE(plain.length,22);local.writeUInt16LE(filename.length,26);
+ central.writeUInt32LE(0x02014b50);central.writeUInt16LE(20,6);central.writeUInt16LE(method,10);central.writeUInt32LE(data.length,20);central.writeUInt32LE(plain.length,24);central.writeUInt16LE(filename.length,28);
+ end.writeUInt32LE(0x06054b50);end.writeUInt16LE(1,8);end.writeUInt16LE(1,10);end.writeUInt32LE(central.length+filename.length,12);end.writeUInt32LE(local.length+filename.length+data.length,16);
+ const bytes=Buffer.concat([local,filename,data,central,filename,end]);const digest="sha256:"+(await import("node:crypto")).createHash("sha256").update(bytes).digest("hex");return {bytes,digest};
+}
+test("bounded ZIP reads stored and deflated JSON; digest and path are strict",async()=>{
+ for(const method of [0,8]){
+  const fixture=await zipFixture(snapshotFixture(),undefined,method);
+  assert.deepEqual(await decodeReconciliationArchive(fixture.bytes,fixture.digest),snapshotFixture());
+  await assert.rejects(decodeReconciliationArchive(fixture.bytes,"sha256:"+"0".repeat(64)));
+ }
+ const bad=await zipFixture(snapshotFixture(),"../appfactory-issue-reconciliation-v1.json");
+ await assert.rejects(decodeReconciliationArchive(bad.bytes,bad.digest));
+});
+test("snapshot verifies immutable runtime, scope, bounded facts and no-write decisions",()=>{
+ const valid=validateReconciliationSnapshot({...snapshotFixture(),privateBody:"secret"},authority,pilotNow);
+ assert.equal(valid.applyEnabled,false);assert.ok(!JSON.stringify(valid).includes("secret"));
+ for(const mutate of [x=>x.runtimeRevision=sha,x=>x.runAttempt=2,x=>x.applyEnabled=true,x=>x.enrichment.rows[0].facts[0].pr=999,x=>x.scan.candidateCount=2]){
+  const value=snapshotFixture();mutate(value);assert.throws(()=>validateReconciliationSnapshot(value,authority,pilotNow));
+ }
+});
+test("download follows only approved GitHub runtime and one unauthenticated HTTPS redirect",async()=>{
+ const fixture=await zipFixture(snapshotFixture(),undefined,8);
+ const {f}=reconciliationMock();
+ const fetcher=async(url,init)=>{
+  if(url.includes("/artifacts?")){
+   const res=await f(url,init),data=await res.json();data.artifacts[0].digest=fixture.digest;return response(data);
+  }
+  if(url.endsWith("/actions/runs/42"))return response({id:42,run_attempt:1,head_sha:sha,path:".github/workflows/project-automation.yml",event:"workflow_dispatch",head_branch:"main",status:"completed",conclusion:"success",repository:{full_name:authority.repository},head_repository:{full_name:authority.repository},referenced_workflows:[{path:"EagleFox31/appfactory-project-automation/.github/workflows/reusable-issue-reconciliation.yml@"+approved,sha:approved}]});
+  if(url.endsWith("/zip"))return new Response(null,{status:302,headers:{location:"https://fixture.blob.core.windows.net/archive?sig=fixture"}});
+  if(url.startsWith("https://fixture.blob.core.windows.net/")){assert.equal(init.headers,undefined);assert.equal(init.redirect,"manual");return new Response(fixture.bytes);}
+  return f(url,init);
+ };
+ const result=await probeReconciliationPilot(async()=>"jwt",fetcher,pilotNow,true);
+ assert.equal(result.status,"validated");assert.equal(result.snapshot.scan.candidateCount,1);
 });
