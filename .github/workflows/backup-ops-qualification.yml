@@ -7,6 +7,7 @@ on:
       - 'src/interservice-contracts.ts'
       - 'scripts/backup-ops-integration-local.mjs'
       - 'scripts/vps/backup_operator.py'
+      - 'scripts/vps/test-backup-operator-hosted.sh'
       - 'test/fixtures/backup-ops-consumer.ts'
       - 'test/test_backup_operator.py'
       - '.github/workflows/backup-ops-qualification.yml'
@@ -45,3 +46,6 @@ jobs:
           node scripts/backup-ops-integration-local.mjs
       - name: Qualify host-local operator on isolated fixtures
         run: python3 -m unittest discover -s test -p test_backup_operator.py -v
+
+      - name: Verify real systemd on a disposable hosted runner
+        run: bash scripts/vps/test-backup-operator-hosted.sh
