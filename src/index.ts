@@ -5,6 +5,7 @@ import { authenticateStudioStagingMigration, validateStudioStagingMigrationInten
 import { issueDatabaseLease, DatabaseLeaseError } from "./database-lease";
 import { authenticateStudioBuildQualification } from "./auth";
 import { qualifyStudioStagingBuildFromGitHub } from "./studio-staging-build-reader";
+import { hasEmptyRequestBody } from "./empty-request-body";
 import { provisionApprovedNeon, NeonProvisioningError } from "./neon-provisioning";
 import { listSecretNames, putSecret } from "./brownfield-worker";
 import {provisionInterserviceSecret,InterserviceSecretError} from "./interservice-secret";
@@ -1433,7 +1434,7 @@ export default {
       try {
         const claims = await authenticateStudioBuildQualification(request,env);
         // No request payload is accepted; revision comes exclusively from signed claims.
-        if (request.body !== null) return receipt({error:"STUDIO_BUILD_QUALIFICATION_BODY_FORBIDDEN"},400);
+        if (!await hasEmptyRequestBody(request)) return receipt({error:"STUDIO_BUILD_QUALIFICATION_BODY_FORBIDDEN"},400);
         const result = await qualifyStudioStagingBuildFromGitHub(claims.sha!,env);
         return receipt(result,200);
       } catch(error) {
