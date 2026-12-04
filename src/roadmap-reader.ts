@@ -554,13 +554,14 @@ async function studioReadAuthority(mintAppJwt:()=>Promise<string>,fetcher:typeof
   return {token,repository:{id:repository.id,full_name:STUDIO_BUILD_REPO,default_branch:"main" as const}};
 }
 
-const STUDIO_MIGRATION_BASELINE="de68c0baed0fb05d514194cf1f9ba585c2774bfc";
-const STUDIO_MIGRATION_RUN=47308469787;
-const STUDIO_MIGRATION_JOB=144957471857;
+const STUDIO_MIGRATION_BASELINE="5b90b87b2e6cb23ac5982ad1750e6eb34fb6832e";
+const STUDIO_MIGRATION_RUN=47357163693;
+const STUDIO_MIGRATION_JOB=145124727411;
 const STUDIO_MIGRATION_WORKFLOW=".github/workflows/appfactory-infrastructure-staging.yml";
 const STUDIO_MIGRATION_PATHS=[
   "package.json","package-lock.json","services/api/package.json","services/api/drizzle.config.ts",
   "services/api/drizzle","services/api/src/db","services/api/scripts/migrate-staging.ts",
+  "services/api/scripts/staging-db-readiness.ts","services/api/scripts/verify-staging-db.ts",
   STUDIO_MIGRATION_WORKFLOW,".appfactory/staging-migration-request.json"
 ] as const;
 
@@ -576,7 +577,7 @@ export async function readStudioMigrationContinuity(revision:string,mintAppJwt:(
     if(object(ref.object).sha!==revision)throw new ReadError("invalid");
   };
   await current();
-  const run=object((await request(fetcher,token,path+"/actions/runs/"+STUDIO_MIGRATION_RUN)).data);
+  const run=object((await request(fetcher,token,path+"/actions/runs/"+STUDIO_MIGRATION_RUN+"/attempts/1")).data);
   if(run.id!==STUDIO_MIGRATION_RUN||run.run_attempt!==1||run.head_sha!==STUDIO_MIGRATION_BASELINE||
     run.path!==STUDIO_MIGRATION_WORKFLOW||run.event!=="push"||run.head_branch!=="main"||
     run.status!=="completed"||run.conclusion!=="success"||object(run.repository).id!==repository.id||
@@ -639,6 +640,10 @@ export interface StudioDbReceiptAuthority {
 }
 const STUDIO_DB_RECEIPT_WORKFLOW_BLOB="5f895a5be6f722032f433608fe16a54d73495ab0";
 const STUDIO_DB_RECEIPT_MAX_AGE_MS=15*60*1000;
+// Independently checked on the actual reviewed migration baseline. The exact
+// source-tree continuity gate below prevents reusing this digest after changes.
+const STUDIO_DB_BASELINE_JOURNAL_SHA256="cd6d8975a3ba232b05c6ebb7423a011a4ac281236236e3d30145ec594e16c09e";
+const STUDIO_DB_BASELINE_MIGRATIONS=15;
 const STUDIO_DB_RECEIPT_KEYS=["schemaVersion","kind","repository","database","revision","runId","runAttempt","migrations","tables","journalSha256","checkedAt","readOnly","isolation","clientTlsPolicy","runtimeGrants","auditAcl","deploymentAuthorized"];
 export async function verifyStudioDbReceiptEvidence(authority:StudioDbReceiptAuthority,bytes:Uint8Array,now=Date.now()){
   const run=object(authority.run),job=object(authority.job),artifact=object(authority.artifact);
@@ -680,4 +685,64 @@ export async function verifyStudioDbReceiptEvidence(authority:StudioDbReceiptAut
     checkedAt:raw.checkedAt,journalSha256:authority.expectedJournalSha256,
     migrations:authority.expectedMigrations,tables:raw.tables,
     liveDatabaseVerifiedAtReceipt:true as const,deploymentAuthorized:false as const};
+}
+
+
+/** Read the newest exact-revision migration attempt. No fallback to a previous
+ * success when a newer run is pending/failed. Historical source continuity
+ * and current receipt freshness are deliberately separate checks.
+ */
+export async function readStudioFreshDbReceipt(revision:string,mintAppJwt:()=>Promise<string>,fetcher:typeof fetch=(...args)=>fetch(...args),now=Date.now()){
+  const continuity=await readStudioMigrationContinuity(revision,mintAppJwt,fetcher);
+  if(continuity.baseline!==STUDIO_MIGRATION_BASELINE||continuity.revision!==revision)throw new ReadError("invalid");
+  const path="/repos/"+STUDIO_BUILD_REPO;
+  const {token,repository}=await studioReadAuthority(mintAppJwt,fetcher);
+  const current=async()=>{
+    const ref=object((await request(fetcher,token,path+"/git/ref/heads/main")).data);
+    if(object(ref.object).sha!==revision)throw new ReadError("invalid");
+  };
+  await current();
+  const workflow=studioSourceFile((await request(fetcher,token,path+"/contents/"+STUDIO_MIGRATION_WORKFLOW+"?ref="+revision)).data,65536);
+  if(workflow.sha!==STUDIO_DB_RECEIPT_WORKFLOW_BLOB)throw new ReadError("invalid");
+  const listed=await request(fetcher,token,path+"/actions/workflows/appfactory-infrastructure-staging.yml/runs?branch=main&event=push&head_sha="+revision+"&per_page=5");
+  const list=object(listed.data);
+  if(listed.next||!Array.isArray(list.workflow_runs)||list.workflow_runs.length>5||list.total_count!==list.workflow_runs.length)throw new ReadError("invalid");
+  const runs=list.workflow_runs.map(raw=>object(raw));
+  if(!runs.length)throw new ReadError("unavailable");
+  if(runs.some(r=>!positiveId(r.id)||r.head_sha!==revision||r.head_branch!=="main"||r.event!=="push")||
+    new Set(runs.map(r=>r.id)).size!==runs.length)throw new ReadError("invalid");
+  runs.sort((a,b)=>Number(b.id)-Number(a.id));
+  const selected=runs[0]!;
+  if(!positiveId(selected.id)||!positiveId(selected.run_attempt)||selected.status!=="completed"||selected.conclusion!=="success")throw new ReadError("unavailable");
+  const run=object((await request(fetcher,token,path+"/actions/runs/"+selected.id)).data);
+  if(run.id!==selected.id||run.run_attempt!==selected.run_attempt||run.path!==STUDIO_MIGRATION_WORKFLOW||
+    run.head_sha!==revision||run.head_branch!=="main"||run.event!=="push"||
+    run.status!=="completed"||run.conclusion!=="success"||
+    object(run.repository).id!==repository.id||object(run.head_repository).id!==repository.id||
+    object(run.repository).full_name!==STUDIO_BUILD_REPO||object(run.head_repository).full_name!==STUDIO_BUILD_REPO)throw new ReadError("invalid");
+  const jobsResponse=await request(fetcher,token,path+"/actions/runs/"+run.id+"/attempts/"+run.run_attempt+"/jobs?per_page=20");
+  const jobs=object(jobsResponse.data);
+  if(jobsResponse.next||!Array.isArray(jobs.jobs)||jobs.jobs.length>20||jobs.total_count!==jobs.jobs.length)throw new ReadError("invalid");
+  const matching=jobs.jobs.map(raw=>object(raw)).filter(j=>j.name==="Apply reviewed staging-only schema migrations");
+  if(matching.length!==1||!positiveId(matching[0]!.id))throw new ReadError("invalid");
+  const job=object((await request(fetcher,token,path+"/actions/jobs/"+matching[0]!.id)).data);
+  if(job.id!==matching[0]!.id||job.run_id!==run.id||job.head_sha!==revision||job.status!=="completed"||job.conclusion!=="success")throw new ReadError("invalid");
+  const name="studio-staging-db-"+run.id+"-"+run.run_attempt;
+  const artifactResponse=await request(fetcher,token,path+"/actions/runs/"+run.id+"/artifacts?name="+name+"&per_page=10");
+  const result=object(artifactResponse.data);
+  if(artifactResponse.next||!Array.isArray(result.artifacts)||result.total_count!==1||result.artifacts.length!==1)throw new ReadError("invalid");
+  const artifact=object(result.artifacts[0]),owner=object(artifact.workflow_run);
+  if(!positiveId(artifact.id)||!positiveId(artifact.size_in_bytes)||artifact.size_in_bytes>16*1024||
+    artifact.name!==name||artifact.expired!==false||typeof artifact.expires_at!=="string"||
+    !(Date.parse(artifact.expires_at)>now)||typeof artifact.digest!=="string"||!/^sha256:[a-f0-9]{64}$/.test(artifact.digest)||
+    owner.id!==run.id||owner.repository_id!==repository.id||owner.head_repository_id!==repository.id||
+    owner.head_sha!==revision||owner.head_branch!=="main")throw new ReadError("invalid");
+  const bytes=await downloadApprovedArtifactBytes(fetcher,token,path,artifact.id,artifact.size_in_bytes);
+  const receipt=await verifyStudioDbReceiptEvidence({revision,repositoryId:repository.id,workflowBlobSha:workflow.sha,
+    expectedJournalSha256:STUDIO_DB_BASELINE_JOURNAL_SHA256,expectedMigrations:STUDIO_DB_BASELINE_MIGRATIONS,run,job,artifact},bytes,now);
+  const latest=object((await request(fetcher,token,path+"/actions/runs/"+run.id)).data);
+  if(latest.id!==run.id||latest.run_attempt!==run.run_attempt||latest.head_sha!==revision||
+    latest.status!=="completed"||latest.conclusion!=="success")throw new ReadError("invalid");
+  await current();
+  return receipt;
 }
