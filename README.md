@@ -181,6 +181,19 @@ AppFactory implements the **RAIDER** engineering approach—*Reusable, Agnostic,
 
 This README also **uses AppFactory's own presentation and quality contract**, recorded in [`.appfactory/readme-contract.json`](.appfactory/readme-contract.json). Future changes to its managed introduction must remain non-destructive and pass the same read-only audit as consuming repositories.
 
+## Trigenys shared capability discovery
+
+Before developing a new product capability, inspect the canonical owning repository and its documented maturity. This discovery index complements the infrastructure registry; a link does not authorize access, deployment or cross-product reuse.
+
+- [Studio](https://github.com/Trigenys/trigenys-studio) — roadmap cockpit and operational integration pilot; [acceptance backlog #66](https://github.com/Trigenys/trigenys-studio/issues/66). Keep business logic in Studio, not AppFactory.
+- [Engineering OS](https://github.com/Trigenys/trigenys-engineering-os) — canonical RAIDER skills and installation rules; not a deployed orchestration API.
+- [Notify](https://github.com/Trigenys/trigenys-notify), [Auth](https://github.com/Trigenys/trigenys-auth), [Storage](https://github.com/Trigenys/trigenys-storage), [Entitlement Service](https://github.com/Trigenys/entitlement-service) — candidate shared notification, identity, media and licensing contracts. Inspect the owning project's scope, version and proof before adoption.
+- [Editorial OS](https://github.com/Trigenys/trigenys-editorial-os), [SEO Monitor](https://github.com/Trigenys/trigenys-seo-monitor) — domain-owned editorial and search intelligence. Consumers use approved contracts; do not duplicate data collectors or publication ownership.
+- [TholosVault](https://github.com/Trigenys/tholosvault) — candidate verifiable archive format for evidence and export packaging; adoption requires benchmark and compatibility evidence. Not an AppFactory dependency today.
+- [Commerce Factory](https://github.com/Trigenys/trigenys-commerce-factory) — consumer/reference candidate for multi-product web, database and commerce patterns; product-specific behavior remains in its repository.
+
+Reuse decision: locate the owner, inspect the current contract and scope, compare the need with existing capabilities, then document the decision and proof in the consumer issue. Extend a shared contract through a reviewed change only when justified; keep secrets and tenant data outside this index. Do not equate prototype, merged code, deployed service and qualified operation.
+
 ## Maturity and boundaries
 
 **Active beta: real provisioning and CI capabilities, with clearly bounded experiments.** Existing generic blueprints, OIDC checks, repository creation and CI are implemented. Not every preset provisions runtime infrastructure; external engine rendering/export and some brownfield workflows remain under development or are scoped to specific recipes.
