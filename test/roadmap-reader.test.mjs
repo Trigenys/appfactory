@@ -3,7 +3,10 @@ import fs from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 const source=fs.readFileSync("src/roadmap-reader.ts","utf8");
-const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const moduleUrl=s=>"data:text/javascript;base64,"+Buffer.from(ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString("base64");
+const registryUrl=moduleUrl(fs.readFileSync("src/interservice-contracts.ts","utf8"));
+const authUrl=moduleUrl(fs.readFileSync("src/auth.ts","utf8").replace('from "./interservice-contracts"','from "'+registryUrl+'"'));
+const code=ts.transpileModule(source.replace('from "./auth"','from "'+authUrl+'"'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot,decodeReconciliationArchive,validateReconciliationSnapshot,readStudioBuildEvidence,readStudioMigrationContinuity,verifyStudioDbReceiptEvidence,decodeStudioDbReceiptArchive,readStudioFreshDbReceipt}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
 const sha="a".repeat(40);
 const response=(x,headers={})=>new Response(JSON.stringify(x),{headers});
@@ -314,7 +317,7 @@ test("Studio evidence reader fails closed on missing grants, drift, foreign arti
 });
 
 
-function migrationContinuityFixture({changed=false,truncated=false,badJob=false,missing=false,drift=false}={}){
+function migrationContinuityFixture({changed=false,truncated=false,badJob=false,missing=false,drift=false,intentFormat=false,intentBad=false,intentBlobMismatch=false}={}){
   const revision="a".repeat(40),baseline="5b90b87b2e6cb23ac5982ad1750e6eb34fb6832e";
   const repository={id:123,full_name:"Trigenys/trigenys-studio",default_branch:"main"};
   const root="/repos/"+repository.full_name;
@@ -335,6 +338,12 @@ function migrationContinuityFixture({changed=false,truncated=false,badJob=false,
     if(p===root+"/git/ref/heads/main")return response({object:{sha:drift&&heads++>0?"d".repeat(40):revision}});
     if(p===root+"/actions/runs/47357163693/attempts/1")return response(run);
     if(p===root+"/actions/jobs/145124727411")return response({id:145124727411,run_id:run.id,head_sha:baseline,name:"Apply reviewed staging-only schema migrations",status:"completed",conclusion:badJob?"failure":"success",steps:[{name:"Lease, validate, migrate, verify journal and runtime grant metadata",status:"completed",conclusion:"success"}]});
+    if(p===root+"/contents/.appfactory/staging-migration-request.json"){
+      const candidate=url.searchParams.get("ref")===revision;
+      const intent={schemaVersion:1,contract:"studio-staging-migration:v1",repository:repository.full_name,environment:"staging",database:"trigenys_studio_staging",recipe:"drizzle-migrate"};
+      const value=candidate&&intentBad?{...intent,extra:true}:candidate?Object.fromEntries(Object.entries(intent).reverse()):intent;
+      return response({type:"file",encoding:"base64",content:Buffer.from(JSON.stringify(value)).toString("base64"),sha:(candidate?(intentBlobMismatch?"b":"e"):"f").repeat(40)});
+    }
     if(p===root+"/git/commits/"+baseline)return response({sha:baseline,tree:{sha:"b".repeat(40)}});
     if(p===root+"/git/commits/"+revision)return response({sha:revision,tree:{sha:"c".repeat(40)}});
     if(p===root+"/git/trees/"+"b".repeat(40)||p===root+"/git/trees/"+"c".repeat(40)){
@@ -342,7 +351,7 @@ function migrationContinuityFixture({changed=false,truncated=false,badJob=false,
       assert.equal(url.searchParams.get("recursive"),"1");
       return response({sha:(candidate?"c":"b").repeat(40),truncated:candidate&&truncated,tree:paths.filter(path=>!(candidate&&missing&&path==="package-lock.json")).map(path=>{
         const directory=["services/api/drizzle","services/api/src/db"].includes(path);
-        return {path,type:directory?"tree":"blob",mode:directory?"040000":"100644",sha:(candidate&&changed&&path==="services/api/drizzle"?"e":"f").repeat(40)};
+        return {path,type:directory?"tree":"blob",mode:directory?"040000":"100644",sha:(candidate&&((changed&&path==="services/api/drizzle")||((intentFormat||intentBad||intentBlobMismatch)&&path===".appfactory/staging-migration-request.json"))?"e":"f").repeat(40)};
       })});
     }
     throw Error("Unexpected request");
@@ -449,5 +458,15 @@ test("Studio fresh DB reader refuses pending newer runs, foreign artifacts, wron
     const f=await freshDbReaderFixture(opts);
     await assert.rejects(readStudioFreshDbReceipt(f.revision,async()=>"jwt",f.fetcher,f.now));
     if(opts.pending||opts.foreign||opts.wrongWorkflow||opts.duplicate)assert.equal(f.downloads(),0);
+  }
+});
+
+
+test("Studio migration continuity accepts only the same reviewed declaration semantics despite formatting changes",async()=>{
+  const f=migrationContinuityFixture({intentFormat:true});
+  assert.equal((await readStudioMigrationContinuity(f.revision,async()=>"jwt",f.fetcher)).pathsChecked,11);
+  for(const opts of [{intentBad:true},{intentBlobMismatch:true},{intentFormat:true,changed:true}]){
+    const fixture=migrationContinuityFixture(opts);
+    await assert.rejects(readStudioMigrationContinuity(fixture.revision,async()=>"jwt",fixture.fetcher));
   }
 });
