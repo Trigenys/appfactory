@@ -180,7 +180,9 @@ test("first release preparation rejects wrong repository, config or resource ide
 
 
 const evidenceSource=fs.readFileSync("src/studio-staging-build-evidence.ts","utf8");
-const {validateStudioBuildMetadata,verifyStudioStagingBuildEvidence}=await import(data(compile(evidenceSource)));
+const packageUrl=data(compile(fs.readFileSync("src/studio-staging-release-package.ts","utf8")));
+const {decodeStudioReleasePackage}=await import(packageUrl);
+const {validateStudioBuildMetadata,verifyStudioStagingBuildEvidence,readVerifiedStudioStagingPackage}=await import(data(compile(evidenceSource).replace('from "./studio-staging-release-package"','from "'+packageUrl+'"')));
 const buildHash=async b=>(await import("node:crypto")).createHash("sha256").update(b).digest("hex");
 // Minimal two-entry stored ZIP fixture, never extracted or executed.
 function evidenceZip(files,{descriptor=false,reverse=false}={}){
@@ -197,10 +199,10 @@ function evidenceZip(files,{descriptor=false,reverse=false}={}){
   end.writeUInt32LE(0x06054b50);end.writeUInt16LE(files.length,8);end.writeUInt16LE(files.length,10);end.writeUInt32LE(directory.length,12);end.writeUInt32LE(offset,16);
   return Buffer.concat([...local,directory,end]);
 }
-async function evidenceFixture(patch={},filename="staging-build.tar.gz",zipOptions={}){
+async function evidenceFixture(patch={},filename="staging-build.tar.gz",zipOptions={},packageBytes){
   const now=Date.parse("2026-12-04T10:00:00Z");
   const repository={id:123,full_name:"Trigenys/trigenys-studio"};
-  const archive=(await import("node:zlib")).gzipSync(Buffer.from("synthetic build fixture"));
+  const archive=packageBytes??(await import("node:zlib")).gzipSync(Buffer.from("synthetic build fixture"));
   const manifest={schemaVersion:1,kind:"OFFLINE_STAGING_BUILD_ONLY",repository:repository.full_name,revision:releaseRevision,event:"push",runId:"44",runAttempt:"1",nodeVersion:"v24.1.0",worker:identity.worker,sourceConfigSha256:"a".repeat(64),lockfileSha256:"b".repeat(64),archiveSha256:await buildHash(archive),syntheticHyperdrive:true,liveBindingsVerified:false,deployed:false,...patch};
   const bytes=evidenceZip([["manifest.json",JSON.stringify(manifest)],[filename,archive]],zipOptions);
   const authority={revision:releaseRevision,repositoryId:repository.id,workflowBlobSha:"b4667e9202095ba8276723be488d62312b2bd0be",sourceConfigSha256:"a".repeat(64),lockfileSha256:"b".repeat(64),
@@ -306,4 +308,51 @@ test("qualification dependency failure returns fixed phase and never provider de
   }
   const ready=await qualifyStudioStagingReadiness(releaseRevision,readinessFixture().deps);
   await assert.rejects(qualifyStudioStagingReleaseEvidence(releaseRevision,{readiness:async()=>ready,database:async()=>{throw Error("ROADMAP_DENIED")}}),e=>e.phase==="DATABASE"&&e.message==="ROADMAP_DENIED");
+});
+
+
+// Canonical GNU tar fixture: no filesystem extraction and no executable payload.
+function releaseTar(extra=[],omit=[]){
+  const entries=[
+    ["worker/","5",""],["worker/index.js","0","fixture module"],
+    ["worker/index.js.map","0","fixture map"],["worker/README.md","0","fixture readme"],
+    ["apps/web/dist/","5",""],["apps/web/dist/assets/","5",""],
+    ["apps/web/dist/index.html","0","fixture HTML"],["apps/web/dist/assets/index-fixture.js","0","fixture JS"],
+  ].filter(([name])=>!omit.includes(name)).concat(extra);
+  const chunks=[];
+  for(const [name,type,value] of entries){
+    const header=Buffer.alloc(512),body=Buffer.from(value);
+    header.write(name,0,100,"utf8");
+    header.write(body.length.toString(8).padStart(11,"0")+"\0",124,12,"ascii");
+    header.fill(32,148,156);
+    header.write(type,156,1,"ascii");
+    header.write("ustar  \0",257,8,"ascii");
+    const checksum=header.reduce((a,b)=>a+b,0);
+    header.write(checksum.toString(8).padStart(6,"0")+"\0 ",148,8,"ascii");
+    chunks.push(header,body,Buffer.alloc((512-body.length%512)%512));
+  }
+  return Buffer.concat([...chunks,Buffer.alloc(1024)]);
+}
+test("verified release package returns only exact module, source map and bounded static assets",async()=>{
+  const {gzipSync}=await import("node:zlib");
+  const f=await evidenceFixture({},"staging-build.tar.gz",{},gzipSync(releaseTar()));
+  const result=await readVerifiedStudioStagingPackage(f.authority,f.bytes,f.now);
+  assert.equal(result.receipt.deploymentAuthorized,false);
+  assert.equal(Buffer.from(result.package.module).toString(),"fixture module");
+  assert.deepEqual([...result.package.assets.keys()],["index.html","assets/index-fixture.js"]);
+});
+test("release package refuses unsupported layout, duplicate names, missing files and malformed or oversized archives",async()=>{
+  const {gzipSync}=await import("node:zlib");
+  for(const tar of [
+    releaseTar([["worker/extra.js","0","unexpected"]]),
+    releaseTar([["apps/web/dist/assets/index-fixture.js","0","duplicate"]]),
+    releaseTar([["apps/web/dist/assets/other.js","2",""]]),
+    releaseTar([["apps/web/dist/assets/../other.js","0","unexpected"]]),
+    releaseTar([],["worker/index.js"]),
+    releaseTar([],["apps/web/dist/index.html"]),
+    releaseTar().subarray(0,-512),
+    Buffer.alloc(33*1024*1024)
+  ])await assert.rejects(decodeStudioReleasePackage(gzipSync(tar)),/STUDIO_RELEASE_PACKAGE_INVALID/);
+  const malformed=releaseTar();malformed[0]^=1;
+  await assert.rejects(decodeStudioReleasePackage(gzipSync(malformed)),/STUDIO_RELEASE_PACKAGE_INVALID/);
 });
