@@ -578,31 +578,37 @@ export async function readStudioMigrationContinuity(revision:string,mintAppJwt:(
     job.name!=="Apply reviewed staging-only schema migrations"||job.status!=="completed"||job.conclusion!=="success"||
     !Array.isArray(job.steps)||!job.steps.some(raw=>{const step=object(raw);return step.name==="Lease, validate, migrate, verify journal and runtime grant metadata"&&step.status==="completed"&&step.conclusion==="success";}))throw new ReadError("invalid");
 
-  const inventory=async(name:string,sha:string)=>{
-    const response=await request(fetcher,token,path+"/contents/"+name+"?ref="+sha);
-    if(response.next)throw new ReadError("invalid");
-    const directory=name==="services/api/drizzle"||name==="services/api/src/db";
-    if(directory){
-      if(!Array.isArray(response.data)||response.data.length<1||response.data.length>=1000)throw new ReadError("invalid");
-      const entries=response.data.map(raw=>{
-        const item=object(raw);
-        if(typeof item.name!=="string"||!item.name||item.name.includes("/")||item.path!==name+"/"+item.name||
-          !["dir","file"].includes(String(item.type))||typeof item.sha!=="string"||!SHA.test(item.sha))throw new ReadError("invalid");
-        return {name:item.name,type:item.type,sha:item.sha};
-      }).sort((a,b)=>a.name.localeCompare(b.name));
-      if(new Set(entries.map(e=>e.name)).size!==entries.length)throw new ReadError("invalid");
-      return JSON.stringify(entries);
+  const inventory=async(sha:string)=>{
+    const commit=object((await request(fetcher,token,path+"/git/commits/"+sha)).data);
+    const treeSha=object(commit.tree).sha;
+    if(commit.sha!==sha||typeof treeSha!=="string"||!SHA.test(treeSha))throw new ReadError("invalid");
+    const treeResponse=await request(fetcher,token,path+"/git/trees/"+treeSha+"?recursive=1");
+    const tree=object(treeResponse.data);
+    if(treeResponse.next||tree.sha!==treeSha||tree.truncated!==false||!Array.isArray(tree.tree))throw new ReadError("invalid");
+    const entries=new Map<string,string>();
+    for(const raw of tree.tree){
+      const item=object(raw);
+      if(!STUDIO_MIGRATION_PATHS.includes(item.path as typeof STUDIO_MIGRATION_PATHS[number]))continue;
+      const name=item.path as string;
+      const directory=name==="services/api/drizzle"||name==="services/api/src/db";
+      if(entries.has(name)||item.type!==(directory?"tree":"blob")||item.mode!==(directory?"040000":"100644")||
+        typeof item.sha!=="string"||!SHA.test(item.sha))throw new ReadError("invalid");
+      entries.set(name,item.sha);
     }
-    const file=object(response.data);
-    if(file.type!=="file"||file.path!==name||typeof file.sha!=="string"||!SHA.test(file.sha))throw new ReadError("invalid");
-    return file.sha;
+    if(entries.size!==STUDIO_MIGRATION_PATHS.length)throw new ReadError("invalid");
+    return entries;
   };
-  for(const name of STUDIO_MIGRATION_PATHS){
-    const baseline=await inventory(name,STUDIO_MIGRATION_BASELINE),candidate=await inventory(name,revision);
-    if(baseline!==candidate)throw Error("STUDIO_MIGRATION_SOURCE_CHANGED");
-  }
+  const baseline=await inventory(STUDIO_MIGRATION_BASELINE),candidate=await inventory(revision);
+  for(const name of STUDIO_MIGRATION_PATHS)
+    if(baseline.get(name)!==candidate.get(name))throw Error("STUDIO_MIGRATION_SOURCE_CHANGED");
   await current();
   return {status:"MIGRATION_SOURCE_CONTINUITY_ONLY" as const,revision,baseline:STUDIO_MIGRATION_BASELINE,
     runId:STUDIO_MIGRATION_RUN,jobId:STUDIO_MIGRATION_JOB,pathsChecked:STUDIO_MIGRATION_PATHS.length,
     liveDatabaseVerified:false as const};
+}
+
+/** Internal scoped credential use only; no token leaves AppFactory or is accepted from a caller. */
+export async function withStudioReadAuthority<T>(mintAppJwt:()=>Promise<string>,use:(token:string)=>Promise<T>,fetcher:typeof fetch=(...args)=>fetch(...args)){
+  const {token}=await studioReadAuthority(mintAppJwt,fetcher);
+  return use(token);
 }
