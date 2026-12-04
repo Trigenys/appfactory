@@ -18,13 +18,17 @@ export const INTERSERVICE_CONTRACTS = {
     kind: "access-service-token",
     repository: "Trigenys/trigenys-studio",
     targetWorker: "trigenys-editorial-os-staging-api",
+    targetOrigin: "https://trigenys-editorial-os-staging-api.lawrynnjennifer.workers.dev",
+    vertical: "trigenys-insight",
+    consumerWorker: "trigenys-studio-staging-api",
     method: "GET",
     path: "/api/operator/radar/proposals",
     clientIdBinding: "EDITORIAL_OS_RADAR_ACCESS_CLIENT_ID",
     clientSecretBinding: "EDITORIAL_OS_RADAR_ACCESS_CLIENT_SECRET",
     verticalBinding: "EDITORIAL_OS_RADAR_VERTICAL",
-    // Consumer staging deployment, canonical Access domain, vertical and
-    // approved workflow are not yet qualified. No live provisioning grant.
+    // Target origin and vertical are inventoried. Consumer Worker is the
+    // planned name, not a deployed resource. Access policy, exact caller and
+    // actual read-only acceptance remain unqualified. No provisioning grant.
   },
 } as const;
 
