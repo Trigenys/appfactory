@@ -250,6 +250,7 @@ const never= data("export const createGitHubAppJwt=()=>{throw Error('fixture onl
 const {qualifyStudioStagingReadiness,qualifyStudioStagingReleaseEvidence}=await import(data(compile(readinessSource)
   .replaceAll('from "./github"','from "'+never+'"')
   .replaceAll('from "./studio-staging-build-reader"','from "'+never+'"')
+  .replaceAll('from "./studio-staging-build-evidence"','from "'+data("export const verifyStudioStagingBuildEvidence=()=>{throw Error('fixture only')}")+'"')
   .replaceAll('from "./studio-staging-release-preflight"','from "'+never+'"')
   .replaceAll('from "./roadmap-reader"','from "'+never+'"')));
 function readinessFixture({build={},migration={},inputs={}}={}){
@@ -294,4 +295,15 @@ test("final release evidence joins independently qualified database observation 
     await assert.rejects(qualifyStudioStagingReleaseEvidence(releaseRevision,{...deps,database:async()=>({...database,...patch})},()=>now));
   }
   await assert.rejects(qualifyStudioStagingReleaseEvidence(releaseRevision,{...deps,readiness:async()=>({...ready,revision:"f".repeat(40)})},()=>now));
+});
+
+
+test("qualification dependency failure returns fixed phase and never provider details",async()=>{
+  for(const [key,phase] of [["build","BUILD"],["migration","MIGRATION"],["inputs","RESOURCES"]]){
+    const {deps}=readinessFixture();
+    deps[key]=async()=>{throw Error("fixture-private-provider-message")};
+    await assert.rejects(qualifyStudioStagingReadiness(releaseRevision,deps),e=>e.phase===phase&&e.message==="STUDIO_QUALIFICATION_"+phase+"_UNAVAILABLE"&&!String(e).includes("fixture-private"));
+  }
+  const ready=await qualifyStudioStagingReadiness(releaseRevision,readinessFixture().deps);
+  await assert.rejects(qualifyStudioStagingReleaseEvidence(releaseRevision,{readiness:async()=>ready,database:async()=>{throw Error("ROADMAP_DENIED")}}),e=>e.phase==="DATABASE"&&e.message==="ROADMAP_DENIED");
 });
