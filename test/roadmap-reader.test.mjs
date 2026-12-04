@@ -4,7 +4,7 @@ import test from "node:test";
 import ts from "typescript";
 const source=fs.readFileSync("src/roadmap-reader.ts","utf8");
 const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot,decodeReconciliationArchive,validateReconciliationSnapshot,readStudioBuildEvidence,readStudioMigrationContinuity}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
+const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot,decodeReconciliationArchive,validateReconciliationSnapshot,readStudioBuildEvidence,readStudioMigrationContinuity,verifyStudioDbReceiptEvidence,decodeStudioDbReceiptArchive}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
 const sha="a".repeat(40);
 const response=(x,headers={})=>new Response(JSON.stringify(x),{headers});
 const file=x=>response({type:"file",encoding:"base64",content:Buffer.from(JSON.stringify(x)).toString("base64")});
@@ -361,5 +361,44 @@ test("Studio migration continuity rejects changed migration tree, missing path, 
   for(const options of [{changed:true},{truncated:true},{badJob:true},{missing:true},{drift:true}]){
     const f=migrationContinuityFixture(options);
     await assert.rejects(readStudioMigrationContinuity(f.revision,async()=>"jwt",f.fetcher));
+  }
+});
+
+
+async function studioDbReceiptFixture({receipt={},run={},job={},artifact={},method=0,filename="studio-staging-db-receipt.json"}={}){
+  const revision="a".repeat(40),repository={id:123,full_name:"Trigenys/trigenys-studio"},now=Date.parse("2026-12-04T12:05:00Z");
+  const journalSha256="b".repeat(64),value={schemaVersion:1,kind:"STUDIO_STAGING_DB_READ_ONLY",repository:repository.full_name,
+    database:"trigenys_studio_staging",revision,runId:"44",runAttempt:"1",migrations:15,tables:30,journalSha256,
+    checkedAt:"2026-12-04T12:03:00Z",readOnly:true,isolation:"repeatable read",clientTlsPolicy:"verify-full",runtimeGrants:true,auditAcl:true,deploymentAuthorized:false,...receipt};
+  const zip=await zipFixture(value,filename,method);
+  return {...zip,now,authority:{revision,repositoryId:123,workflowBlobSha:"5f895a5be6f722032f433608fe16a54d73495ab0",
+    expectedJournalSha256:journalSha256,expectedMigrations:15,
+    run:{id:44,run_attempt:1,path:".github/workflows/appfactory-infrastructure-staging.yml",event:"push",head_branch:"main",head_sha:revision,status:"completed",conclusion:"success",repository,head_repository:repository,...run},
+    job:{id:45,run_id:44,head_sha:revision,name:"Apply reviewed staging-only schema migrations",status:"completed",conclusion:"success",started_at:"2026-12-04T12:00:00Z",completed_at:"2026-12-04T12:04:00Z",
+      steps:["Lease, validate, migrate, verify journal and runtime grant metadata","Publish bounded database qualification receipt"].map(name=>({name,status:"completed",conclusion:"success"})),...job},
+    artifact:{id:55,size_in_bytes:zip.bytes.length,name:"studio-staging-db-44-1",expired:false,expires_at:"2026-12-11T12:00:00Z",digest:zip.digest,
+      workflow_run:{id:44,repository_id:123,head_repository_id:123,head_sha:revision,head_branch:"main"},...artifact}}};
+}
+test("Studio DB receipt binds exact main migration job, artifact, journal digest and observation time",async()=>{
+  const f=await studioDbReceiptFixture();
+  const result=await verifyStudioDbReceiptEvidence(f.authority,f.bytes,f.now);
+  assert.equal(result.status,"VERIFIED_FRESH_STAGING_DB_RECEIPT");
+  assert.equal(result.migrations,15);
+  assert.equal(result.tables,30);
+  assert.equal(result.liveDatabaseVerifiedAtReceipt,true);
+  assert.equal(result.deploymentAuthorized,false);
+  await assert.rejects(verifyStudioDbReceiptEvidence(f.authority,f.bytes,f.now+16*60*1000));
+  await assert.rejects(verifyStudioDbReceiptEvidence({...f.authority,expectedJournalSha256:"c".repeat(64)},f.bytes,f.now));
+  await assert.rejects(verifyStudioDbReceiptEvidence({...f.authority,workflowBlobSha:"c".repeat(40)},f.bytes,f.now));
+});
+test("Studio DB receipt fails closed on stale or mismatched evidence and unexpected archive contents",async()=>{
+  for(const options of [
+    {receipt:{revision:"c".repeat(40)}},{receipt:{checkedAt:"2026-12-04T11:59:59Z"}},{receipt:{checkedAt:"2026-12-04T12:05:01Z"}},
+    {receipt:{readOnly:false}},{receipt:{deploymentAuthorized:true}},{receipt:{extra:"unexpected"}},{receipt:{journalSha256:"c".repeat(64)}},
+    {run:{event:"pull_request"}},{job:{conclusion:"failure"}},{job:{steps:[]}},{artifact:{expired:true}},{artifact:{digest:"sha256:"+"0".repeat(64)}},
+    {method:8},{filename:"other.json"}
+  ]){
+    const f=await studioDbReceiptFixture(options);
+    await assert.rejects(verifyStudioDbReceiptEvidence(f.authority,f.bytes,f.now));
   }
 });
