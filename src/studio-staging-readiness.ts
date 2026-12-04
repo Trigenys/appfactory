@@ -2,7 +2,7 @@ import type { Env } from "./types";
 import { createGitHubAppJwt } from "./github";
 import { qualifyStudioStagingBuildFromGitHub } from "./studio-staging-build-reader";
 import { prepareStudioStagingReleaseInputs } from "./studio-staging-release-preflight";
-import { readStudioMigrationContinuity, withStudioReadAuthority } from "./roadmap-reader";
+import { readStudioMigrationContinuity, readStudioFreshDbReceipt, withStudioReadAuthority } from "./roadmap-reader";
 
 type Build=Awaited<ReturnType<typeof qualifyStudioStagingBuildFromGitHub>>;
 type Migration=Awaited<ReturnType<typeof readStudioMigrationContinuity>>;
@@ -48,5 +48,43 @@ export async function prepareStudioStagingReadiness(revision:string,env:Env){
     build:sha=>qualifyStudioStagingBuildFromGitHub(sha,env),
     migration:sha=>readStudioMigrationContinuity(sha,jwt),
     inputs:sha=>withStudioReadAuthority(jwt,token=>prepareStudioStagingReleaseInputs(token,env,sha))
+  });
+}
+
+
+/** Keep the existing readiness API compatible. Fresh DB evidence is a separate
+ * final gate, with a second freshness check after all other inputs are verified.
+ * No release authority or deployment action is issued by this function.
+ */
+type Readiness=Awaited<ReturnType<typeof prepareStudioStagingReadiness>>;
+type FreshDb=Awaited<ReturnType<typeof readStudioFreshDbReceipt>>;
+export async function qualifyStudioStagingReleaseEvidence(revision:string,deps:{
+  readiness(revision:string):Promise<Readiness>;
+  database(revision:string):Promise<FreshDb>;
+},now:()=>number=Date.now){
+  if(!/^[a-f0-9]{40}$/.test(revision))throw Error("STUDIO_RELEASE_REVISION_INVALID");
+  const ready=await deps.readiness(revision);
+  if(ready.status!=="RELEASE_INPUTS_QUALIFIED_ONLY"||ready.revision!==revision||
+    ready.repository!=="Trigenys/trigenys-studio"||ready.environment!=="staging"||
+    ready.worker!=="trigenys-studio-staging-api"||ready.resourceReadbackVerified!==true||
+    ready.liveBindingsVerified!==false||ready.deploymentAuthorized!==false)
+    throw Error("STUDIO_RELEASE_INPUTS_MISMATCH");
+  const database=await deps.database(revision);
+  const checked=typeof database.checkedAt==="string"?Date.parse(database.checkedAt):NaN;
+  const observed=now();
+  if(database.status!=="VERIFIED_FRESH_STAGING_DB_RECEIPT"||database.revision!==revision||
+    database.liveDatabaseVerifiedAtReceipt!==true||database.deploymentAuthorized!==false||
+    !Number.isFinite(checked)||checked>observed||observed-checked>15*60*1000)
+    throw Error("STUDIO_DB_RECEIPT_UNQUALIFIED");
+  return {status:"STUDIO_RELEASE_EVIDENCE_QUALIFIED_ONLY" as const,revision,
+    repository:ready.repository,environment:ready.environment,worker:ready.worker,
+    build:ready.build,migration:ready.migration,database,configSha256:ready.configSha256,
+    sourceConfigSha256:ready.sourceConfigSha256,resourceReadbackVerified:true as const,
+    liveBindingsVerified:false as const,deploymentAuthorized:false as const};
+}
+export async function prepareStudioStagingReleaseEvidence(revision:string,env:Env){
+  return qualifyStudioStagingReleaseEvidence(revision,{
+    readiness:sha=>prepareStudioStagingReadiness(sha,env),
+    database:sha=>readStudioFreshDbReceipt(sha,()=>createGitHubAppJwt(env))
   });
 }
