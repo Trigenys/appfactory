@@ -3,6 +3,8 @@
 Status: supported reusable AppFactory infrastructure recipe  
 Related: #107
 
+For current staging-specific capabilities, scope and maturity, consult the [infrastructure capability registry](../README.md#infrastructure-capability-registry--reuse-before-implementing) before proposing a new recipe. The production commands below are not an authorization to deploy staging. The existing staging qualifier and Studio-specific gate are implemented separately; the actual TypeScript staging release is still subject to qualification.
+
 ## Purpose
 
 AppFactory can provision a Cloudflare Worker for an **existing** Trigenys repository without copying Cloudflare credentials into that repository.
