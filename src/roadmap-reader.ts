@@ -1,3 +1,5 @@
+import { validateStudioStagingMigrationIntent } from "./auth";
+
 // Fixed, reviewed repositories only. No caller-selected URLs, refs or permissions.
 export const ROADMAP_SOURCES = {
   schoolos: { repository: "EagleFox31/CamerSchool", branch: "main" },
@@ -609,8 +611,18 @@ export async function readStudioMigrationContinuity(revision:string,mintAppJwt:(
     return entries;
   };
   const baseline=await inventory(STUDIO_MIGRATION_BASELINE),candidate=await inventory(revision);
-  for(const name of STUDIO_MIGRATION_PATHS)
-    if(baseline.get(name)!==candidate.get(name))throw Error("STUDIO_MIGRATION_SOURCE_CHANGED");
+  for(const name of STUDIO_MIGRATION_PATHS){
+    if(baseline.get(name)===candidate.get(name))continue;
+    // The intent is an authorization contract, not executable migration code.
+    // Accept only semantically identical, individually validated declarations.
+    if(name!==".appfactory/staging-migration-request.json")throw Error("STUDIO_MIGRATION_SOURCE_CHANGED");
+    for(const [sha,expectedBlob] of [[STUDIO_MIGRATION_BASELINE,baseline.get(name)],[revision,candidate.get(name)]] as const){
+      const file=studioSourceFile((await request(fetcher,token,path+"/contents/"+name+"?ref="+sha)).data,4096);
+      if(file.sha!==expectedBlob)throw new ReadError("invalid");
+      try { validateStudioStagingMigrationIntent(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(file.bytes))); }
+      catch {throw Error("STUDIO_MIGRATION_SOURCE_CHANGED");}
+    }
+  }
   await current();
   return {status:"MIGRATION_SOURCE_CONTINUITY_ONLY" as const,revision,baseline:STUDIO_MIGRATION_BASELINE,
     runId:STUDIO_MIGRATION_RUN,jobId:STUDIO_MIGRATION_JOB,pathsChecked:STUDIO_MIGRATION_PATHS.length,
@@ -704,16 +716,20 @@ export async function readStudioFreshDbReceipt(revision:string,mintAppJwt:()=>Pr
   await current();
   const workflow=studioSourceFile((await request(fetcher,token,path+"/contents/"+STUDIO_MIGRATION_WORKFLOW+"?ref="+revision)).data,65536);
   if(workflow.sha!==STUDIO_DB_RECEIPT_WORKFLOW_BLOB)throw new ReadError("invalid");
-  const listed=await request(fetcher,token,path+"/actions/workflows/appfactory-infrastructure-staging.yml/runs?branch=main&event=push&head_sha="+revision+"&per_page=5");
-  const list=object(listed.data);
-  if(listed.next||!Array.isArray(list.workflow_runs)||list.workflow_runs.length>5||list.total_count!==list.workflow_runs.length)throw new ReadError("invalid");
-  const runs=list.workflow_runs.map(raw=>object(raw));
-  if(!runs.length)throw new ReadError("unavailable");
-  if(runs.some(r=>!positiveId(r.id)||r.head_sha!==revision||r.head_branch!=="main"||r.event!=="push")||
-    new Set(runs.map(r=>r.id)).size!==runs.length)throw new ReadError("invalid");
-  runs.sort((a,b)=>Number(b.id)-Number(a.id));
-  const selected=runs[0]!;
-  if(!positiveId(selected.id)||!positiveId(selected.run_attempt)||selected.status!=="completed"||selected.conclusion!=="success")throw new ReadError("unavailable");
+  const selectLatest=async()=>{
+    const listed=await request(fetcher,token,path+"/actions/workflows/appfactory-infrastructure-staging.yml/runs?branch=main&event=push&head_sha="+revision+"&per_page=5");
+    const list=object(listed.data);
+    if(listed.next||!Array.isArray(list.workflow_runs)||list.workflow_runs.length>5||list.total_count!==list.workflow_runs.length)throw new ReadError("invalid");
+    const runs=list.workflow_runs.map(raw=>object(raw));
+    if(!runs.length)throw new ReadError("unavailable");
+    if(runs.some(r=>!positiveId(r.id)||r.head_sha!==revision||r.head_branch!=="main"||r.event!=="push")||
+      new Set(runs.map(r=>r.id)).size!==runs.length)throw new ReadError("invalid");
+    runs.sort((a,b)=>Number(b.id)-Number(a.id));
+    const selected=runs[0]!;
+    if(!positiveId(selected.id)||!positiveId(selected.run_attempt)||selected.status!=="completed"||selected.conclusion!=="success")throw new ReadError("unavailable");
+    return selected;
+  };
+  const selected=await selectLatest();
   const run=object((await request(fetcher,token,path+"/actions/runs/"+selected.id)).data);
   if(run.id!==selected.id||run.run_attempt!==selected.run_attempt||run.path!==STUDIO_MIGRATION_WORKFLOW||
     run.head_sha!==revision||run.head_branch!=="main"||run.event!=="push"||
@@ -743,6 +759,8 @@ export async function readStudioFreshDbReceipt(revision:string,mintAppJwt:()=>Pr
   const latest=object((await request(fetcher,token,path+"/actions/runs/"+run.id)).data);
   if(latest.id!==run.id||latest.run_attempt!==run.run_attempt||latest.head_sha!==revision||
     latest.status!=="completed"||latest.conclusion!=="success")throw new ReadError("invalid");
+  const newest=await selectLatest();
+  if(newest.id!==run.id||newest.run_attempt!==run.run_attempt)throw new ReadError("invalid");
   await current();
   return receipt;
 }

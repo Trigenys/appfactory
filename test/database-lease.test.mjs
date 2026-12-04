@@ -271,6 +271,9 @@ test("Studio read-only qualification is scoped to its exact signed main workflow
   assert.match(route,/qualifyStudioStagingBuildFromGitHub\(claims.sha!,env\)/);
   assert.match(route,/url.pathname === "\/qualification\/studio-staging\/readiness"/);
   assert.match(route,/prepareStudioStagingReadiness\(claims.sha!,env\)/);
+  assert.match(route,/prepareStudioStagingReleaseEvidence\(claims.sha!,env\)/);
+  assert.ok(route.indexOf("await authenticateStudioBuildQualification")<route.indexOf("await prepareStudioStagingReleaseEvidence"));
+  assert.ok(route.indexOf("await hasEmptyRequestBody")<route.indexOf("await prepareStudioStagingReleaseEvidence"));
   assert.ok(route.indexOf("await authenticateStudioBuildQualification")<route.indexOf("await prepareStudioStagingReadiness"));
   assert.ok(route.indexOf("await hasEmptyRequestBody")<route.indexOf("await prepareStudioStagingReadiness"));
   assert.match(route,/no-store, private/);
