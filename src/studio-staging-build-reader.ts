@@ -8,5 +8,6 @@ export async function qualifyStudioStagingBuildFromGitHub(
   revision:string, env:Env, fetcher:typeof fetch=(...args)=>fetch(...args)
 ){
   const evidence=await readStudioBuildEvidence(revision,()=>createGitHubAppJwt(env),fetcher);
-  return verifyStudioStagingBuildEvidence(evidence.authority,evidence.bytes);
+  const receipt=await verifyStudioStagingBuildEvidence(evidence.authority,evidence.bytes);
+  return {...receipt,sourceConfigSha256:evidence.authority.sourceConfigSha256};
 }

@@ -4,7 +4,7 @@ import test from "node:test";
 import ts from "typescript";
 const source=fs.readFileSync("src/roadmap-reader.ts","utf8");
 const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot,decodeReconciliationArchive,validateReconciliationSnapshot,readStudioBuildEvidence}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
+const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot,decodeReconciliationArchive,validateReconciliationSnapshot,readStudioBuildEvidence,readStudioMigrationContinuity}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
 const sha="a".repeat(40);
 const response=(x,headers={})=>new Response(JSON.stringify(x),{headers});
 const file=x=>response({type:"file",encoding:"base64",content:Buffer.from(JSON.stringify(x)).toString("base64")});
@@ -310,5 +310,56 @@ test("Studio evidence reader fails closed on missing grants, drift, foreign arti
     assert.ok(f.calls.every(c=>c.method==="GET"||c.path==="/app/installations/7/access_tokens"));
     if(options.grant===false||options.write||options.foreign||options.badRedirect||options.wrongWorkflow||options.missing)
       assert.ok(f.calls.every(c=>c.host==="api.github.com"));
+  }
+});
+
+
+function migrationContinuityFixture({changed=false,truncated=false,badJob=false,missing=false,drift=false}={}){
+  const revision="a".repeat(40),baseline="de68c0baed0fb05d514194cf1f9ba585c2774bfc";
+  const repository={id:123,full_name:"Trigenys/trigenys-studio",default_branch:"main"};
+  const root="/repos/"+repository.full_name;
+  const workflow=".github/workflows/appfactory-infrastructure-staging.yml";
+  const paths=["package.json","package-lock.json","services/api/package.json","services/api/drizzle.config.ts","services/api/drizzle","services/api/src/db","services/api/scripts/migrate-staging.ts",workflow,".appfactory/staging-migration-request.json"];
+  const run={id:47308469787,run_attempt:1,head_sha:baseline,path:workflow,event:"push",head_branch:"main",status:"completed",conclusion:"success",repository,head_repository:repository};
+  let heads=0;
+  const fetcher=async(input,init)=>{
+    const url=new URL(String(input)),p=url.pathname;
+    if(p===root+"/installation")return response({id:7,permissions:{actions:"read",contents:"read"}});
+    if(p==="/app/installations/7/access_tokens"){
+      assert.deepEqual(JSON.parse(init.body),{repositories:["trigenys-studio"],permissions:{actions:"read",contents:"read"}});
+      return response({token:"scoped-fixture",permissions:{actions:"read",contents:"read"}});
+    }
+    assert.equal(init.headers.Authorization,"Bearer scoped-fixture");
+    assert.equal(init.method,"GET");
+    if(p===root)return response(repository);
+    if(p===root+"/git/ref/heads/main")return response({object:{sha:drift&&heads++>0?"d".repeat(40):revision}});
+    if(p===root+"/actions/runs/47308469787")return response(run);
+    if(p===root+"/actions/jobs/144957471857")return response({id:144957471857,run_id:run.id,head_sha:baseline,name:"Apply reviewed staging-only schema migrations",status:"completed",conclusion:badJob?"failure":"success",steps:[{name:"Lease, validate, migrate, verify journal and runtime grant metadata",status:"completed",conclusion:"success"}]});
+    if(p===root+"/git/commits/"+baseline)return response({sha:baseline,tree:{sha:"b".repeat(40)}});
+    if(p===root+"/git/commits/"+revision)return response({sha:revision,tree:{sha:"c".repeat(40)}});
+    if(p===root+"/git/trees/"+"b".repeat(40)||p===root+"/git/trees/"+"c".repeat(40)){
+      const candidate=p.endsWith("c".repeat(40));
+      assert.equal(url.searchParams.get("recursive"),"1");
+      return response({sha:(candidate?"c":"b").repeat(40),truncated:candidate&&truncated,tree:paths.filter(path=>!(candidate&&missing&&path==="package-lock.json")).map(path=>{
+        const directory=["services/api/drizzle","services/api/src/db"].includes(path);
+        return {path,type:directory?"tree":"blob",mode:directory?"040000":"100644",sha:(candidate&&changed&&path==="services/api/drizzle"?"e":"f").repeat(40)};
+      })});
+    }
+    throw Error("Unexpected request");
+  };
+  return {revision,fetcher,baseline};
+}
+test("Studio migration source continuity verifies the exact successful migration job and matching source trees",async()=>{
+  const f=migrationContinuityFixture();
+  const result=await readStudioMigrationContinuity(f.revision,async()=>"jwt",f.fetcher);
+  assert.equal(result.status,"MIGRATION_SOURCE_CONTINUITY_ONLY");
+  assert.equal(result.baseline,f.baseline);
+  assert.equal(result.pathsChecked,9);
+  assert.equal(result.liveDatabaseVerified,false);
+});
+test("Studio migration continuity rejects changed migration tree, missing path, truncated inventory, failed job and changed main",async()=>{
+  for(const options of [{changed:true},{truncated:true},{badJob:true},{missing:true},{drift:true}]){
+    const f=migrationContinuityFixture(options);
+    await assert.rejects(readStudioMigrationContinuity(f.revision,async()=>"jwt",f.fetcher));
   }
 });

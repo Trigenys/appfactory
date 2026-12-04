@@ -472,20 +472,7 @@ async function studioDigest(bytes:Uint8Array){
 export async function readStudioBuildEvidence(revision:string,mintAppJwt:()=>Promise<string>,fetcher:typeof fetch=(...a)=>fetch(...a),now=Date.now()){
   const path="/repos/"+STUDIO_BUILD_REPO;
   if(!SHA.test(revision))throw new ReadError("invalid");
-  const jwt=await mintAppJwt();
-  const installation=object((await request(fetcher,jwt,path+"/installation")).data);
-  if(!positiveId(installation.id))throw new ReadError("invalid");
-  const grants=object(installation.permissions??{});
-  if(!["read","write"].includes(String(grants.actions))||!["read","write"].includes(String(grants.contents)))
-    throw new ReadError("denied");
-  const issued=object((await request(fetcher,jwt,"/app/installations/"+installation.id+"/access_tokens",{
-    repositories:["trigenys-studio"],permissions:{actions:"read",contents:"read"}
-  })).data);
-  const permissions=object(issued.permissions??{});
-  if(permissions.actions!=="read"||permissions.contents!=="read"||Object.values(permissions).some(p=>p==="write"))throw new ReadError("denied");
-  const token=valueString(issued.token,1024);
-  const repository=object((await request(fetcher,token,path)).data);
-  if(repository.full_name!==STUDIO_BUILD_REPO||repository.default_branch!=="main"||!positiveId(repository.id))throw new ReadError("invalid");
+  const {token,repository}=await studioReadAuthority(mintAppJwt,fetcher);
   const current=async()=>{
     const ref=object((await request(fetcher,token,path+"/git/ref/heads/main")).data);
     if(object(ref.object).sha!==revision)throw new ReadError("invalid");
@@ -535,4 +522,94 @@ export async function readStudioBuildEvidence(revision:string,mintAppJwt:()=>Pro
   await current();
   return {authority:{revision,repositoryId:repository.id,workflowBlobSha:workflow.sha,
     sourceConfigSha256:await studioDigest(config.bytes),lockfileSha256:await studioDigest(lock.bytes),run,artifact},bytes};
+}
+
+
+// Reuse the same restricted identity for migration continuity and live resource readback.
+async function studioReadAuthority(mintAppJwt:()=>Promise<string>,fetcher:typeof fetch){
+  const path="/repos/"+STUDIO_BUILD_REPO;
+  const jwt=await mintAppJwt();
+  const installation=object((await request(fetcher,jwt,path+"/installation")).data);
+  if(!positiveId(installation.id))throw new ReadError("invalid");
+  const grants=object(installation.permissions??{});
+  if(!["read","write"].includes(String(grants.actions))||!["read","write"].includes(String(grants.contents)))
+    throw new ReadError("denied");
+  const issued=object((await request(fetcher,jwt,"/app/installations/"+installation.id+"/access_tokens",{
+    repositories:["trigenys-studio"],permissions:{actions:"read",contents:"read"}
+  })).data);
+  const permissions=object(issued.permissions??{});
+  if(permissions.actions!=="read"||permissions.contents!=="read"||Object.values(permissions).some(p=>p==="write"))throw new ReadError("denied");
+  const token=valueString(issued.token,1024);
+  const repository=object((await request(fetcher,token,path)).data);
+  if(repository.full_name!==STUDIO_BUILD_REPO||repository.default_branch!=="main"||!positiveId(repository.id))throw new ReadError("invalid");
+  // Return the narrowed identity, not the untyped provider record.
+  return {token,repository:{id:repository.id,full_name:STUDIO_BUILD_REPO,default_branch:"main" as const}};
+}
+
+const STUDIO_MIGRATION_BASELINE="de68c0baed0fb05d514194cf1f9ba585c2774bfc";
+const STUDIO_MIGRATION_RUN=47308469787;
+const STUDIO_MIGRATION_JOB=144957471857;
+const STUDIO_MIGRATION_WORKFLOW=".github/workflows/appfactory-infrastructure-staging.yml";
+const STUDIO_MIGRATION_PATHS=[
+  "package.json","package-lock.json","services/api/package.json","services/api/drizzle.config.ts",
+  "services/api/drizzle","services/api/src/db","services/api/scripts/migrate-staging.ts",
+  STUDIO_MIGRATION_WORKFLOW,".appfactory/staging-migration-request.json"
+] as const;
+
+/** Evidence of continuity from the actual qualified migration run, not a fresh database read.
+ * Exact directory inventories include child tree SHAs, not just file counts.
+ */
+export async function readStudioMigrationContinuity(revision:string,mintAppJwt:()=>Promise<string>,fetcher:typeof fetch=(...args)=>fetch(...args)){
+  if(!SHA.test(revision))throw new ReadError("invalid");
+  const path="/repos/"+STUDIO_BUILD_REPO;
+  const {token,repository}=await studioReadAuthority(mintAppJwt,fetcher);
+  const current=async()=>{
+    const ref=object((await request(fetcher,token,path+"/git/ref/heads/main")).data);
+    if(object(ref.object).sha!==revision)throw new ReadError("invalid");
+  };
+  await current();
+  const run=object((await request(fetcher,token,path+"/actions/runs/"+STUDIO_MIGRATION_RUN)).data);
+  if(run.id!==STUDIO_MIGRATION_RUN||run.run_attempt!==1||run.head_sha!==STUDIO_MIGRATION_BASELINE||
+    run.path!==STUDIO_MIGRATION_WORKFLOW||run.event!=="push"||run.head_branch!=="main"||
+    run.status!=="completed"||run.conclusion!=="success"||object(run.repository).id!==repository.id||
+    object(run.head_repository).id!==repository.id||object(run.repository).full_name!==STUDIO_BUILD_REPO||
+    object(run.head_repository).full_name!==STUDIO_BUILD_REPO)throw new ReadError("invalid");
+  const job=object((await request(fetcher,token,path+"/actions/jobs/"+STUDIO_MIGRATION_JOB)).data);
+  if(job.id!==STUDIO_MIGRATION_JOB||job.run_id!==STUDIO_MIGRATION_RUN||job.head_sha!==STUDIO_MIGRATION_BASELINE||
+    job.name!=="Apply reviewed staging-only schema migrations"||job.status!=="completed"||job.conclusion!=="success"||
+    !Array.isArray(job.steps)||!job.steps.some(raw=>{const step=object(raw);return step.name==="Lease, validate, migrate, verify journal and runtime grant metadata"&&step.status==="completed"&&step.conclusion==="success";}))throw new ReadError("invalid");
+
+  const inventory=async(sha:string)=>{
+    const commit=object((await request(fetcher,token,path+"/git/commits/"+sha)).data);
+    const treeSha=object(commit.tree).sha;
+    if(commit.sha!==sha||typeof treeSha!=="string"||!SHA.test(treeSha))throw new ReadError("invalid");
+    const treeResponse=await request(fetcher,token,path+"/git/trees/"+treeSha+"?recursive=1");
+    const tree=object(treeResponse.data);
+    if(treeResponse.next||tree.sha!==treeSha||tree.truncated!==false||!Array.isArray(tree.tree))throw new ReadError("invalid");
+    const entries=new Map<string,string>();
+    for(const raw of tree.tree){
+      const item=object(raw);
+      if(!STUDIO_MIGRATION_PATHS.includes(item.path as typeof STUDIO_MIGRATION_PATHS[number]))continue;
+      const name=item.path as string;
+      const directory=name==="services/api/drizzle"||name==="services/api/src/db";
+      if(entries.has(name)||item.type!==(directory?"tree":"blob")||item.mode!==(directory?"040000":"100644")||
+        typeof item.sha!=="string"||!SHA.test(item.sha))throw new ReadError("invalid");
+      entries.set(name,item.sha);
+    }
+    if(entries.size!==STUDIO_MIGRATION_PATHS.length)throw new ReadError("invalid");
+    return entries;
+  };
+  const baseline=await inventory(STUDIO_MIGRATION_BASELINE),candidate=await inventory(revision);
+  for(const name of STUDIO_MIGRATION_PATHS)
+    if(baseline.get(name)!==candidate.get(name))throw Error("STUDIO_MIGRATION_SOURCE_CHANGED");
+  await current();
+  return {status:"MIGRATION_SOURCE_CONTINUITY_ONLY" as const,revision,baseline:STUDIO_MIGRATION_BASELINE,
+    runId:STUDIO_MIGRATION_RUN,jobId:STUDIO_MIGRATION_JOB,pathsChecked:STUDIO_MIGRATION_PATHS.length,
+    liveDatabaseVerified:false as const};
+}
+
+/** Internal scoped credential use only; no token leaves AppFactory or is accepted from a caller. */
+export async function withStudioReadAuthority<T>(mintAppJwt:()=>Promise<string>,use:(token:string)=>Promise<T>,fetcher:typeof fetch=(...args)=>fetch(...args)){
+  const {token}=await studioReadAuthority(mintAppJwt,fetcher);
+  return use(token);
 }

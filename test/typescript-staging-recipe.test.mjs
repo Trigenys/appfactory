@@ -243,3 +243,39 @@ test("accepts GitHub upload-artifact stored ZIP order and signed data descriptor
   const result=await verifyStudioStagingBuildEvidence(authority,bytes,now);
   assert.equal(result.archiveSha256,manifest.archiveSha256);
 });
+
+
+const readinessSource=fs.readFileSync("src/studio-staging-readiness.ts","utf8");
+const never= data("export const createGitHubAppJwt=()=>{throw Error('fixture only')};export const qualifyStudioStagingBuildFromGitHub=createGitHubAppJwt;export const prepareStudioStagingReleaseInputs=createGitHubAppJwt;export const readStudioMigrationContinuity=createGitHubAppJwt;export const withStudioReadAuthority=createGitHubAppJwt;");
+const {qualifyStudioStagingReadiness}=await import(data(compile(readinessSource)
+  .replaceAll('from "./github"','from "'+never+'"')
+  .replaceAll('from "./studio-staging-build-reader"','from "'+never+'"')
+  .replaceAll('from "./studio-staging-release-preflight"','from "'+never+'"')
+  .replaceAll('from "./roadmap-reader"','from "'+never+'"')));
+function readinessFixture({build={},migration={},inputs={}}={}){
+  const calls=[],sourceConfigSha256="a".repeat(64),repo="Trigenys/trigenys-studio";
+  return {calls,deps:{
+    build:async sha=>{calls.push(["build",sha]);return {status:"VERIFIED_OFFLINE_BUILD_ONLY",revision:sha,repository:repo,runId:1,runAttempt:1,artifactId:2,archiveSha256:"b".repeat(64),sourceConfigSha256,liveBindingsVerified:false,deploymentAuthorized:false,...build}},
+    migration:async sha=>{calls.push(["migration",sha]);return {status:"MIGRATION_SOURCE_CONTINUITY_ONLY",revision:sha,baseline:"c".repeat(40),runId:3,jobId:4,pathsChecked:9,liveDatabaseVerified:false,...migration}},
+    inputs:async sha=>{calls.push(["inputs",sha]);return {status:"QUALIFIED_INPUTS_ONLY",revision:sha,repository:repo,environment:"staging",worker:"trigenys-studio-staging-api",sourceConfigSha256,configBlobSha:"d".repeat(40),configSha256:"e".repeat(64),config:"fixture",deployCommand:"fixture",...inputs}}
+  }};
+}
+test("Studio release readiness binds build, historical migration continuity and live resource readback without deployment authority",async()=>{
+  const {deps,calls}=readinessFixture();
+  const result=await qualifyStudioStagingReadiness(releaseRevision,deps);
+  assert.deepEqual(calls.map(x=>x[0]),["build","migration","inputs"]);
+  assert.ok(calls.every(x=>x[1]===releaseRevision));
+  assert.equal(result.status,"RELEASE_INPUTS_QUALIFIED_ONLY");
+  assert.equal(result.resourceReadbackVerified,true);
+  assert.equal(result.liveDatabaseVerified,false);
+  assert.equal(result.liveBindingsVerified,false);
+  assert.equal(result.deploymentAuthorized,false);
+  assert.equal("config" in result,false);
+  assert.equal("deployCommand" in result,false);
+});
+test("Studio release readiness rejects cross-revision receipts and config substitution",async()=>{
+  for(const opts of [{build:{revision:"f".repeat(40)}},{build:{deploymentAuthorized:true}},{migration:{revision:"f".repeat(40)}},{migration:{liveDatabaseVerified:true}},{inputs:{environment:"production"}},{inputs:{sourceConfigSha256:"f".repeat(64)}}]){
+    const f=readinessFixture(opts);
+    await assert.rejects(qualifyStudioStagingReadiness(releaseRevision,f.deps));
+  }
+});
