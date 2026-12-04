@@ -490,3 +490,30 @@ export async function prepareStudioStagingR2(
   return {repository, environment:"staging", bucket:{name:bucketName, created, publicManagedDomainEnabled:false, customDomains:0},
     workerBinding:{binding:"VISUALS", bucketName, deferredToDeploy:true}, marker:{path:STUDIO_R2_MARKER_PATH, updated:created}};
 }
+
+
+/** Read-only release preflight: verify marker ownership and live privacy.
+ * Never creates a bucket or alters public domain settings.
+ */
+export async function qualifyOwnedStudioStagingR2BeforeRelease(
+  env: Env, marker: unknown, deps: R2Dependencies
+): Promise<string> {
+  assertConfig(env);
+  const repository = "Trigenys/trigenys-studio";
+  const bucketName = r2BucketName(repository, "staging");
+  const existing = await getBucket(env, deps, bucketName);
+  if (!existing || existing.name !== bucketName || !existing.creation_date ||
+      !Number.isFinite(Date.parse(existing.creation_date)) ||
+      existing.storage_class?.toLowerCase() !== "standard")
+    throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Missing or unexpected staging bucket.");
+  const expected: StagingR2Ownership = {
+    schemaVersion: 1, provider: "cloudflare-r2", repository, environment: "staging",
+    accountId: env.CLOUDFLARE_ACCOUNT_ID, bucketName, creationDate: existing.creation_date
+  };
+  if (!marker || typeof marker !== "object" || Array.isArray(marker) ||
+      Object.keys(marker).length !== Object.keys(expected).length ||
+      !Object.entries(expected).every(([key, value]) => (marker as Record<string, unknown>)[key] === value))
+    throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Staging R2 ownership mismatch.");
+  await qualifyPrivateStagingR2(env, repository, bucketName, deps);
+  return bucketName;
+}
