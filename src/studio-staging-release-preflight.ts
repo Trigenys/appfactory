@@ -57,6 +57,7 @@ export async function qualifyStudioStagingReleaseInputs(revision: string, deps: 
   return {
     status: "QUALIFIED_INPUTS_ONLY" as const, repository: REPOSITORY, environment: "staging" as const,
     worker: WORKER, revision, configBlobSha: configFile!.sha, configSha256,
+    sourceConfigSha256: await sha256Hex(raw),
     config: qualified.config, deployCommand: qualified.deployCommand
   };
 }
