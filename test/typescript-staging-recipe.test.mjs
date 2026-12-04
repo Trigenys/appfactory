@@ -177,3 +177,69 @@ test("first release preparation rejects wrong repository, config or resource ide
     await assert.rejects(qualifyStudioStagingReleaseInputs(releaseRevision,f.deps));
   }
 });
+
+
+const evidenceSource=fs.readFileSync("src/studio-staging-build-evidence.ts","utf8");
+const {validateStudioBuildMetadata,verifyStudioStagingBuildEvidence}=await import(data(compile(evidenceSource)));
+const buildHash=async b=>(await import("node:crypto")).createHash("sha256").update(b).digest("hex");
+// Minimal two-entry stored ZIP fixture, never extracted or executed.
+function evidenceZip(files,{descriptor=false,reverse=false}={}){
+  let offset=0;const local=[],central=[];
+  for(const [name,value] of (reverse?[...files].reverse():files)){
+    const filename=Buffer.from(name),bytes=Buffer.from(value);
+    const l=Buffer.alloc(30),c=Buffer.alloc(46),d=descriptor?Buffer.alloc(16):Buffer.alloc(0);
+    l.writeUInt32LE(0x04034b50);l.writeUInt16LE(20,4);l.writeUInt16LE(descriptor?8:0,6);l.writeUInt32LE(descriptor?0:bytes.length,18);l.writeUInt32LE(descriptor?0:bytes.length,22);l.writeUInt16LE(filename.length,26);
+    c.writeUInt32LE(0x02014b50);c.writeUInt16LE(20,4);c.writeUInt16LE(20,6);c.writeUInt16LE(descriptor?8:0,8);c.writeUInt32LE(bytes.length,20);c.writeUInt32LE(bytes.length,24);c.writeUInt16LE(filename.length,28);c.writeUInt32LE(offset,42);
+    if(descriptor){d.writeUInt32LE(0x08074b50);d.writeUInt32LE(bytes.length,8);d.writeUInt32LE(bytes.length,12);}
+    local.push(l,filename,bytes,d);central.push(c,filename);offset+=l.length+filename.length+bytes.length+d.length;
+  }
+  const directory=Buffer.concat(central),end=Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);end.writeUInt16LE(files.length,8);end.writeUInt16LE(files.length,10);end.writeUInt32LE(directory.length,12);end.writeUInt32LE(offset,16);
+  return Buffer.concat([...local,directory,end]);
+}
+async function evidenceFixture(patch={},filename="staging-build.tar.gz",zipOptions={}){
+  const now=Date.parse("2026-12-04T10:00:00Z");
+  const repository={id:123,full_name:"Trigenys/trigenys-studio"};
+  const archive=(await import("node:zlib")).gzipSync(Buffer.from("synthetic build fixture"));
+  const manifest={schemaVersion:1,kind:"OFFLINE_STAGING_BUILD_ONLY",repository:repository.full_name,revision:releaseRevision,event:"push",runId:"44",runAttempt:"1",nodeVersion:"v24.1.0",worker:identity.worker,sourceConfigSha256:"a".repeat(64),lockfileSha256:"b".repeat(64),archiveSha256:await buildHash(archive),syntheticHyperdrive:true,liveBindingsVerified:false,deployed:false,...patch};
+  const bytes=evidenceZip([["manifest.json",JSON.stringify(manifest)],[filename,archive]],zipOptions);
+  const authority={revision:releaseRevision,repositoryId:repository.id,workflowBlobSha:"b4667e9202095ba8276723be488d62312b2bd0be",sourceConfigSha256:"a".repeat(64),lockfileSha256:"b".repeat(64),
+    run:{id:44,run_attempt:1,path:".github/workflows/staging-build-evidence.yml",head_sha:releaseRevision,head_branch:"main",event:"push",status:"completed",conclusion:"success",repository,head_repository:repository},
+    artifact:{id:55,name:"studio-staging-build-44-1",size_in_bytes:bytes.length,expired:false,expires_at:"2026-12-11T10:00:00Z",digest:"sha256:"+await buildHash(bytes),workflow_run:{id:44,repository_id:repository.id,head_repository_id:repository.id,head_sha:releaseRevision,head_branch:"main"}}};
+  return {authority,bytes,now,manifest};
+}
+test("offline build evidence verifies exact independent metadata and archive bytes",async()=>{
+  const {authority,bytes,now,manifest}=await evidenceFixture();
+  const result=await verifyStudioStagingBuildEvidence(authority,bytes,now);
+  assert.equal(result.status,"VERIFIED_OFFLINE_BUILD_ONLY");
+  assert.equal(result.archiveSha256,manifest.archiveSha256);
+  assert.equal(result.deploymentAuthorized,false);
+  assert.equal(result.liveBindingsVerified,false);
+});
+test("rejects unsuccessful or wrong-branch runs, wrong approved workflow, stale artifact and mismatched identity",async()=>{
+  const {authority:a,now}=await evidenceFixture();
+  for(const patch of [{event:"pull_request"},{head_branch:"dev"},{conclusion:"failure"},{head_sha:"d".repeat(40)},{run_attempt:2}]){
+    assert.throws(()=>validateStudioBuildMetadata({...a,run:{...a.run,...patch}},now));
+  }
+  for(const patch of [{expired:true},{expires_at:"2026-12-03T10:00:00Z"},{name:"other"},{size_in_bytes:99_000_000}]){
+    assert.throws(()=>validateStudioBuildMetadata({...a,artifact:{...a.artifact,...patch}},now));
+  }
+  assert.throws(()=>validateStudioBuildMetadata({...a,workflowBlobSha:"e".repeat(40)},now));
+});
+test("rejects altered wrapper, wrong manifest assertions, unexpected ZIP names and inner digest mismatch",async()=>{
+  const {authority,bytes,now}=await evidenceFixture();
+  const changed=Buffer.from(bytes);changed[35]^=1;
+  await assert.rejects(verifyStudioStagingBuildEvidence(authority,changed,now),/STUDIO_BUILD_WRAPPER_MISMATCH/);
+  for(const patch of [{revision:"f".repeat(40)},{runAttempt:"2"},{sourceConfigSha256:"c".repeat(64)},{lockfileSha256:"d".repeat(64)},{syntheticHyperdrive:false},{deployed:true},{archiveSha256:"e".repeat(64)}]){
+    const f=await evidenceFixture(patch);
+    await assert.rejects(verifyStudioStagingBuildEvidence(f.authority,f.bytes,f.now));
+  }
+  const bad=await evidenceFixture({},"unexpected.tar.gz");
+  await assert.rejects(verifyStudioStagingBuildEvidence(bad.authority,bad.bytes,bad.now));
+});
+
+test("accepts GitHub upload-artifact stored ZIP order and signed data descriptors",async()=>{
+  const {authority,bytes,now,manifest}=await evidenceFixture({},"staging-build.tar.gz",{descriptor:true,reverse:true});
+  const result=await verifyStudioStagingBuildEvidence(authority,bytes,now);
+  assert.equal(result.archiveSha256,manifest.archiveSha256);
+});
