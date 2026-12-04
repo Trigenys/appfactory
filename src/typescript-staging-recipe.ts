@@ -71,3 +71,69 @@ export function stagingWranglerCommand(root: "/backend" | "/services/api", worke
   // This file is the validated, serialized artifact, not a repo-selected config.
   return invocation + " deploy --config .appfactory-qualified-staging.json --name " + worker;
 }
+
+/** Studio's first release has no ingress and no live integrations. This is
+ * intentionally narrower than the reusable staging primitive above. Any new
+ * capability needs a reviewed change to this contract before deployment.
+ */
+const STUDIO_STAGING_FIXED_CONFIG = {
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "trigenys-studio-staging-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "upload_source_maps": true,
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "../../apps/web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/*",
+      "!/assets/*",
+      "!/favicon.svg"
+    ]
+  },
+  "vars": {
+    "SERVICE_NAME": "trigenys-studio-staging-api",
+    "ROADMAP_SYNC_ENABLED": "false",
+    "RECONCILIATION_SYNC_ENABLED": "false",
+    "INSIGHT_STUDIO_PUBLISHING_ENABLED": "false",
+    "ALLOW_DEMO_IMPORTS": "false",
+    "INTEGRATION_PUBLISHER_MODE": "mock",
+    "INTEGRATION_CMS_MODE": "mock",
+    "INTEGRATION_RADAR_MODE": "mock",
+    "INTEGRATION_METRICS_MODE": "mock",
+    "INTEGRATION_EMAIL_MODE": "mock",
+    "INTEGRATION_WHATSAPP_MODE": "mock",
+    "INTEGRATION_LLM_MODE": "mock",
+    "INTEGRATION_MEDIA_MODE": "mock",
+    "WHATSAPP_NOTIFY_EVENTS": "",
+    "PASSKEY_RP_NAME": "Trigenys Studio Staging"
+  }
+} as const;
+function sameShape(a:unknown,b:unknown):boolean {
+  if(a===b)return true;
+  if(Array.isArray(a)||Array.isArray(b))
+    return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>sameShape(v,b[i]));
+  if(!a||!b||typeof a!=="object"||typeof b!=="object")return false;
+  const x=a as Record<string,unknown>,y=b as Record<string,unknown>;
+  return Object.keys(x).length===Object.keys(y).length&&Object.keys(x).every(k=>Object.hasOwn(y,k)&&sameShape(x[k],y[k]));
+}
+export function qualifyStudioStagingRelease(raw:string,identity:StagingIdentity):{config:string;deployCommand:string} {
+  if(identity.repository!=="Trigenys/trigenys-studio"||identity.worker!=="trigenys-studio-staging-api"||
+     identity.mediaBucket!=="staging-trigenys-studio-media-isolated")return fail();
+  const qualified=qualifyTypeScriptStagingConfig(raw,identity);
+  const c=obj(JSON.parse(qualified));
+  const {hyperdrive,r2_buckets,...rest}=c;
+  if(!sameShape(rest,STUDIO_STAGING_FIXED_CONFIG)||
+     !sameShape(hyperdrive,[{binding:"HYPERDRIVE",id:identity.hyperdriveId}])||
+     !sameShape(r2_buckets,[{binding:"VISUALS",bucket_name:identity.mediaBucket}]))return fail();
+  return {config:qualified,deployCommand:stagingWranglerCommand("/services/api",identity.worker)};
+}

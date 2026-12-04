@@ -6,7 +6,7 @@ const source=fs.readFileSync("src/typescript-staging-recipe.ts","utf8");
 const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const data=s=>"data:text/javascript;base64,"+Buffer.from(s).toString("base64");
 const r2=data(compile(fs.readFileSync("src/r2-provisioning.ts","utf8")));
-const {qualifyTypeScriptStagingConfig,stagingWranglerCommand}=await import(data(compile(source).replace('from "./r2-provisioning"','from "'+r2+'"')));
+const {qualifyTypeScriptStagingConfig,stagingWranglerCommand,qualifyStudioStagingRelease}=await import(data(compile(source).replace('from "./r2-provisioning"','from "'+r2+'"')));
 const identity={repository:"Trigenys/trigenys-studio",worker:"trigenys-studio-staging-api",mediaBucket:"staging-trigenys-studio-media-isolated",hyperdriveId:"a".repeat(32)};
 const vars=Object.fromEntries(["PUBLISHER","CMS","RADAR","EMAIL","WHATSAPP","LLM","METRICS","MEDIA"].map(key=>["INTEGRATION_"+key+"_MODE","mock"]));
 const fixture=()=>({name:identity.worker,main:"src/index.ts",compatibility_date:"2026-11-01",workers_dev:false,preview_urls:false,vars:{...vars,ROADMAP_SYNC_ENABLED:"false",RECONCILIATION_SYNC_ENABLED:"false"},hyperdrive:[{binding:"HYPERDRIVE",id:"appfactory-managed-hyperdrive"}],r2_buckets:[{binding:"VISUALS",bucket_name:identity.mediaBucket}]});
@@ -41,4 +41,88 @@ test("deployment command pins staging name and validated file, not production co
   }
   assert.throws(()=>stagingWranglerCommand("/backend","trigenys-studio-api"),/STAGING_CONFIG_NOT_ISOLATED/);
   assert.throws(()=>stagingWranglerCommand("/backend","bad;evil-staging-api"),/STAGING_CONFIG_NOT_ISOLATED/);
+});
+
+const studioConfig=()=>({
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "trigenys-studio-staging-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "upload_source_maps": true,
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "../../apps/web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/*",
+      "!/assets/*",
+      "!/favicon.svg"
+    ]
+  },
+  "vars": {
+    "SERVICE_NAME": "trigenys-studio-staging-api",
+    "ROADMAP_SYNC_ENABLED": "false",
+    "RECONCILIATION_SYNC_ENABLED": "false",
+    "INSIGHT_STUDIO_PUBLISHING_ENABLED": "false",
+    "ALLOW_DEMO_IMPORTS": "false",
+    "INTEGRATION_PUBLISHER_MODE": "mock",
+    "INTEGRATION_CMS_MODE": "mock",
+    "INTEGRATION_RADAR_MODE": "mock",
+    "INTEGRATION_METRICS_MODE": "mock",
+    "INTEGRATION_EMAIL_MODE": "mock",
+    "INTEGRATION_WHATSAPP_MODE": "mock",
+    "INTEGRATION_LLM_MODE": "mock",
+    "INTEGRATION_MEDIA_MODE": "mock",
+    "WHATSAPP_NOTIFY_EVENTS": "",
+    "PASSKEY_RP_NAME": "Trigenys Studio Staging"
+  },
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "appfactory-managed-hyperdrive"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "VISUALS",
+      "bucket_name": "staging-trigenys-studio-media-isolated"
+    }
+  ]
+});
+test("Studio release candidate matches the actual reviewed configuration and fixes output target",()=>{
+  const artifact=qualifyStudioStagingRelease(JSON.stringify(studioConfig()),identity);
+  assert.deepEqual(JSON.parse(artifact.config).hyperdrive,[{binding:"HYPERDRIVE",id:identity.hyperdriveId}]);
+  assert.match(artifact.deployCommand,/--config \.appfactory-qualified-staging\.json --name trigenys-studio-staging-api$/);
+  assert.doesNotMatch(artifact.deployCommand,/production|--keep-vars/);
+  assert.throws(()=>qualifyStudioStagingRelease(JSON.stringify(studioConfig()),{...identity,repository:"Trigenys/other"}),/STAGING_CONFIG_NOT_ISOLATED/);
+});
+test("Studio denies unknown variables, asset drift and privilege-enabling config",()=>{
+  for(const [key,value] of [
+    ["INSIGHT_STUDIO_PUBLISHING_ENABLED","true"],["ALLOW_DEMO_IMPORTS","true"],
+    ["WORKFLOW_DISPATCH_ENABLED","true"],["ROADMAP_EVENT_REFRESH_ENABLED","true"],
+    ["INTEGRATION_MEDIA_MODE","live"],["WHATSAPP_NOTIFY_EVENTS","task_assigned"],
+    ["SERVICE_NAME","trigenys-studio-api"],["AUTH_BASE_URL","https://prod.invalid"],
+    ["OIDC_APP","production"],["UNRECOGNIZED_FLAG","true"]
+  ]){
+    const c=studioConfig();c.vars[key]=value;
+    assert.throws(()=>qualifyStudioStagingRelease(JSON.stringify(c),identity),/STAGING_CONFIG_NOT_ISOLATED/);
+  }
+  for(const patch of [
+    {assets:{...studioConfig().assets,directory:"../../.."}},
+    {assets:{...studioConfig().assets,binding:"OTHER"}},
+    {assets:{...studioConfig().assets,run_worker_first:false}},
+    {compatibility_flags:["nodejs_compat","allow_eval"]},
+    {observability:{enabled:false}},{upload_source_maps:false},
+    {r2_buckets:[{binding:"MEDIA_BUCKET",bucket_name:identity.mediaBucket}]}
+  ])assert.throws(()=>qualifyStudioStagingRelease(JSON.stringify({...studioConfig(),...patch}),identity),/STAGING_CONFIG_NOT_ISOLATED/);
+  const missing=studioConfig();delete missing.vars.INTEGRATION_MEDIA_MODE;
+  assert.throws(()=>qualifyStudioStagingRelease(JSON.stringify(missing),identity),/STAGING_CONFIG_NOT_ISOLATED/);
 });
