@@ -1,3 +1,4 @@
+import { decodeStudioReleasePackage } from "./studio-staging-release-package";
 // Fixed Studio pilot. Validation only; no deployment or execution of downloaded files.
 const REPOSITORY="Trigenys/trigenys-studio";
 const WORKFLOW=".github/workflows/staging-build-evidence.yml";
@@ -106,4 +107,13 @@ export async function verifyStudioStagingBuildEvidence(authority:StudioBuildAuth
   return {status:"VERIFIED_OFFLINE_BUILD_ONLY" as const,revision:authority.revision,repository:REPOSITORY,
     runId:metadata.runId,runAttempt:metadata.runAttempt,artifactId:metadata.artifactId,
     wrapperDigest:metadata.digest,archiveSha256,liveBindingsVerified:false as const,deploymentAuthorized:false as const};
+}
+
+/** Internal artifact-to-release-package boundary. The original authority, outer
+ * digest and manifest must qualify before any decompression. No public route.
+ */
+export async function readVerifiedStudioStagingPackage(authority:StudioBuildAuthority,bytes:Uint8Array,now=Date.now()){
+  const receipt=await verifyStudioStagingBuildEvidence(authority,bytes,now);
+  const archive=readStoredEvidenceZip(bytes).get("staging-build.tar.gz")!;
+  return {receipt,package:await decodeStudioReleasePackage(archive)};
 }
