@@ -4,7 +4,7 @@ import test from "node:test";
 import ts from "typescript";
 const source=fs.readFileSync("src/roadmap-reader.ts","utf8");
 const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot,decodeReconciliationArchive,validateReconciliationSnapshot}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
+const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot,decodeReconciliationArchive,validateReconciliationSnapshot,readStudioBuildEvidence}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
 const sha="a".repeat(40);
 const response=(x,headers={})=>new Response(JSON.stringify(x),{headers});
 const file=x=>response({type:"file",encoding:"base64",content:Buffer.from(JSON.stringify(x)).toString("base64")});
@@ -241,4 +241,74 @@ test("unexpected trigger from workflow listing fails closed",async()=>{
    return res;
  };
  assert.deepEqual(await probeReconciliationPilot(async()=>"jwt",fetcher,pilotNow),{status:"invalid"});
+});
+
+
+function studioBuildFixture({grant=true,write=false,drift=false,foreign=false,badRedirect=false,wrongWorkflow=false,rerun=false,missing=false}={}){
+  const revision="a".repeat(40), repository={id:123,full_name:"Trigenys/trigenys-studio",default_branch:"main"};
+  const path="/repos/"+repository.full_name;
+  const bytes=new Uint8Array([1,2,3,4]);
+  const run={id:44,run_attempt:1,event:"push",head_sha:revision,head_branch:"main",path:".github/workflows/staging-build-evidence.yml",status:"completed",conclusion:"success",repository,head_repository:repository};
+  const artifact={id:55,name:"studio-staging-build-44-1",size_in_bytes:bytes.length,expired:false,expires_at:"2026-12-11T00:00:00Z",digest:"sha256:"+"b".repeat(64),workflow_run:{id:44,repository_id:123,head_repository_id:foreign?999:123,head_sha:revision,head_branch:"main"}};
+  let heads=0,details=0;const calls=[];
+  const file=(contents,sha)=>response({type:"file",encoding:"base64",content:Buffer.from(contents).toString("base64"),sha});
+  const fetcher=async(input,init={})=>{
+    const url=new URL(String(input));calls.push({path:url.pathname,method:init.method??"GET",host:url.hostname});
+    if(url.hostname==="fixture.blob.core.windows.net"){
+      assert.equal(init.headers,undefined);assert.equal(init.redirect,"manual");
+      return new Response(bytes);
+    }
+    assert.equal(url.hostname,"api.github.com");assert.equal(init.redirect,"manual");
+    if(url.pathname===path+"/installation"){
+      assert.equal(init.headers.Authorization,"Bearer jwt-fixture");
+      return response({id:7,permissions:{actions:grant?"read":"none",contents:"read"}});
+    }
+    if(url.pathname==="/app/installations/7/access_tokens"){
+      assert.deepEqual(JSON.parse(init.body),{repositories:["trigenys-studio"],permissions:{actions:"read",contents:"read"}});
+      return response({token:"scoped-fixture",permissions:{actions:"read",contents:write?"write":"read",metadata:"read"}});
+    }
+    assert.equal(init.headers.Authorization,"Bearer scoped-fixture");assert.equal(init.method??"GET","GET");
+    if(url.pathname===path)return response(repository);
+    if(url.pathname===path+"/git/ref/heads/main")return response({object:{sha:drift&&heads++>0?"d".repeat(40):revision}});
+    if(url.pathname.startsWith(path+"/contents/")){
+      assert.equal(url.searchParams.get("ref"),revision);
+      if(url.pathname.endsWith("/staging-build-evidence.yml"))return file("reviewed workflow",wrongWorkflow?"c".repeat(40):"b4667e9202095ba8276723be488d62312b2bd0be");
+      if(url.pathname.endsWith("/wrangler.staging.jsonc"))return file("staging config","c".repeat(40));
+      if(url.pathname.endsWith("/package-lock.json"))return file("lockfile","d".repeat(40));
+    }
+    if(url.pathname===path+"/actions/workflows/staging-build-evidence.yml/runs"){
+      assert.equal(url.searchParams.get("head_sha"),revision);assert.equal(url.searchParams.get("branch"),"main");assert.equal(url.searchParams.get("status"),"success");
+      const list=url.searchParams.get("event")==="push"&&!missing?[run]:[];
+      return response({total_count:list.length,workflow_runs:list});
+    }
+    if(url.pathname===path+"/actions/runs/44")return response({...run,run_attempt:rerun&&details++>0?2:1});
+    if(url.pathname===path+"/actions/runs/44/artifacts"){
+      assert.equal(url.searchParams.get("name"),artifact.name);
+      return response({total_count:1,artifacts:[artifact]});
+    }
+    if(url.pathname===path+"/actions/artifacts/55/zip")
+      return new Response(null,{status:302,headers:{location:badRedirect?"https://unexpected.invalid/archive":"https://fixture.blob.core.windows.net/archive?sig=fixture"}});
+    throw Error("Unexpected request");
+  };
+  return {revision,fetcher,calls,bytes};
+}
+test("Studio evidence reader pins source revision and shares bounded read-only artifact download",async()=>{
+  const f=studioBuildFixture();
+  const result=await readStudioBuildEvidence(f.revision,async()=>"jwt-fixture",f.fetcher,Date.parse("2026-12-04T00:00:00Z"));
+  const hash=s=>crypto.subtle.digest("SHA-256",new TextEncoder().encode(s)).then(x=>Buffer.from(x).toString("hex"));
+  assert.equal(result.authority.sourceConfigSha256,await hash("staging config"));
+  assert.equal(result.authority.lockfileSha256,await hash("lockfile"));
+  assert.equal(result.authority.repositoryId,123);
+  assert.deepEqual(result.bytes,f.bytes);
+  assert.equal(f.calls.filter(c=>c.method==="POST").length,1);
+  assert.equal(f.calls.filter(c=>c.host==="fixture.blob.core.windows.net").length,1);
+});
+test("Studio evidence reader fails closed on missing grants, drift, foreign artifact, rerun and unapproved workflow",async()=>{
+  for(const options of [{grant:false},{write:true},{drift:true},{foreign:true},{badRedirect:true},{wrongWorkflow:true},{rerun:true},{missing:true}]){
+    const f=studioBuildFixture(options);
+    await assert.rejects(readStudioBuildEvidence(f.revision,async()=>"jwt-fixture",f.fetcher,Date.parse("2026-12-04T00:00:00Z")));
+    assert.ok(f.calls.every(c=>c.method==="GET"||c.path==="/app/installations/7/access_tokens"));
+    if(options.grant===false||options.write||options.foreign||options.badRedirect||options.wrongWorkflow||options.missing)
+      assert.ok(f.calls.every(c=>c.host==="api.github.com"));
+  }
 });
