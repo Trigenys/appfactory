@@ -126,3 +126,54 @@ test("Studio denies unknown variables, asset drift and privilege-enabling config
   const missing=studioConfig();delete missing.vars.INTEGRATION_MEDIA_MODE;
   assert.throws(()=>qualifyStudioStagingRelease(JSON.stringify(missing),identity),/STAGING_CONFIG_NOT_ISOLATED/);
 });
+
+
+const stagingRecipeModule = data(compile(source).replace('from "./r2-provisioning"','from "'+r2+'"'));
+const hyperdriveModule = data(compile(fs.readFileSync("src/hyperdrive.ts","utf8")));
+const idempotencyModule = data(compile(fs.readFileSync("src/idempotency.ts","utf8")));
+const preflightSource = fs.readFileSync("src/studio-staging-release-preflight.ts","utf8");
+const {qualifyStudioStagingReleaseInputs} = await import(data(compile(preflightSource)
+  .replace('from "./idempotency"','from "'+idempotencyModule+'"')
+  .replace('from "./hyperdrive"','from "'+hyperdriveModule+'"')
+  .replace('from "./r2-provisioning"','from "'+r2+'"')
+  .replace('from "./typescript-staging-recipe"','from "'+stagingRecipeModule+'"')));
+const releaseRevision = "c".repeat(40);
+function releaseFixture({config=studioConfig(), heads=[releaseRevision,releaseRevision], repository=identity.repository, branch="main", missingConfig=false, marker={fixture:true}, hd=identity.hyperdriveId, bucket=identity.mediaBucket}={}){
+  const calls=[];
+  const file=value=>({encoding:"base64",content:Buffer.from(JSON.stringify(value)).toString("base64"),sha:"b".repeat(40)});
+  let cursor=0;
+  const deps={
+    repository:async()=>({full_name:repository,default_branch:branch}),
+    head:async()=>heads[Math.min(cursor++,heads.length-1)],
+    read:async(path,revision)=>{calls.push([path,revision]);return path.endsWith("wrangler.staging.jsonc")?(missingConfig?null:file(config)):file(marker);},
+    hyperdrive:async revision=>{calls.push(["hyperdrive",revision]);return hd;},
+    r2:async actual=>{assert.deepEqual(actual,marker);return bucket;}
+  };
+  return {deps,calls};
+}
+test("read-only first release preparation pins exact main and produces deterministic artifact",async()=>{
+  const {deps,calls}=releaseFixture();
+  const result=await qualifyStudioStagingReleaseInputs(releaseRevision,deps);
+  assert.equal(result.status,"QUALIFIED_INPUTS_ONLY");
+  assert.equal(result.revision,releaseRevision);
+  assert.equal(result.configBlobSha,"b".repeat(40));
+  assert.equal(result.worker,identity.worker);
+  assert.equal(result.environment,"staging");
+  assert.equal(result.configSha256,(await import("node:crypto")).createHash("sha256").update(result.config).digest("hex"));
+  assert.equal(JSON.parse(result.config).hyperdrive[0].id,identity.hyperdriveId);
+  assert.ok(calls.every(([,revision])=>revision===releaseRevision));
+});
+test("first release preparation rejects stale main before reads and after provider qualification",async()=>{
+  const stale=releaseFixture({heads:["d".repeat(40)]});
+  await assert.rejects(qualifyStudioStagingReleaseInputs(releaseRevision,stale.deps),{code:"STUDIO_STAGING_REVISION_STALE"});
+  assert.equal(stale.calls.length,0);
+  const drift=releaseFixture({heads:[releaseRevision,"d".repeat(40)]});
+  await assert.rejects(qualifyStudioStagingReleaseInputs(releaseRevision,drift.deps),{code:"STUDIO_STAGING_REVISION_STALE"});
+  assert.ok(drift.calls.length>0);
+});
+test("first release preparation rejects wrong repository, config or resource identities",async()=>{
+  for(const opts of [{repository:"Trigenys/other"},{branch:"dev"},{missingConfig:true},{hd:"0".repeat(32)},{bucket:"trigenys-studio-media"},{config:{...studioConfig(),workers_dev:true}}]){
+    const f=releaseFixture(opts);
+    await assert.rejects(qualifyStudioStagingReleaseInputs(releaseRevision,f.deps));
+  }
+});
