@@ -542,7 +542,8 @@ async function studioReadAuthority(mintAppJwt:()=>Promise<string>,fetcher:typeof
   const token=valueString(issued.token,1024);
   const repository=object((await request(fetcher,token,path)).data);
   if(repository.full_name!==STUDIO_BUILD_REPO||repository.default_branch!=="main"||!positiveId(repository.id))throw new ReadError("invalid");
-  return {token,repository};
+  // Return the narrowed identity, not the untyped provider record.
+  return {token,repository:{id:repository.id,full_name:STUDIO_BUILD_REPO,default_branch:"main" as const}};
 }
 
 const STUDIO_MIGRATION_BASELINE="de68c0baed0fb05d514194cf1f9ba585c2774bfc";
