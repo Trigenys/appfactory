@@ -446,6 +446,23 @@ interface StagingR2OwnershipStore {
   claim(marker: StagingR2Ownership): Promise<void>;
 }
 
+function studioStagingR2Identity(accountId: string, bucketName: string, bucket: R2Bucket): StagingR2Ownership {
+  if (bucket.name !== bucketName || !bucket.creation_date ||
+      !Number.isFinite(Date.parse(bucket.creation_date)) ||
+      bucket.storage_class?.toLowerCase() !== "standard") {
+    throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Unexpected bucket identity or storage class.");
+  }
+  return {schemaVersion:1, provider:"cloudflare-r2", repository:"Trigenys/trigenys-studio", environment:"staging",
+    accountId, bucketName, creationDate:bucket.creation_date};
+}
+function assertStudioStagingR2Ownership(marker: unknown, expected: StagingR2Ownership): void {
+  if (!marker || typeof marker !== "object" || Array.isArray(marker) ||
+      Object.keys(marker).length !== Object.keys(expected).length ||
+      !Object.entries(expected).every(([key,value]) => (marker as Record<string,unknown>)[key] === value)) {
+    throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Unclaimed or changed staging bucket; review required.");
+  }
+}
+
 /** Strict preparation; callers must authenticate the exact staging workflow.
  * Never adopt a bucket by name alone, change its domains or delete it.
  */
@@ -457,23 +474,9 @@ export async function prepareStudioStagingR2(
   assertConfig(env);
   const marker = await store.read();
   const existing = await getBucket(env, deps, bucketName);
-  const identity = (bucket: R2Bucket): StagingR2Ownership => {
-    if (bucket.name !== bucketName || !bucket.creation_date ||
-        !Number.isFinite(Date.parse(bucket.creation_date)) ||
-        bucket.storage_class?.toLowerCase() !== "standard") {
-      throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Unexpected bucket identity or storage class.");
-    }
-    return {schemaVersion:1, provider:"cloudflare-r2", repository, environment:"staging",
-      accountId:env.CLOUDFLARE_ACCOUNT_ID, bucketName, creationDate:bucket.creation_date};
-  };
   let created = false;
   if (existing) {
-    const expected = identity(existing);
-    if (!marker || typeof marker !== "object" ||
-        Object.keys(marker).length !== Object.keys(expected).length ||
-        !Object.entries(expected).every(([key,value]) => (marker as Record<string,unknown>)[key] === value)) {
-      throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Unclaimed or changed staging bucket; review required.");
-    }
+    assertStudioStagingR2Ownership(marker, studioStagingR2Identity(env.CLOUDFLARE_ACCOUNT_ID, bucketName, existing));
     await qualifyPrivateStagingR2(env, repository, bucketName, deps);
   } else {
     if (marker !== null) throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Staging marker exists without its bucket.");
@@ -482,11 +485,28 @@ export async function prepareStudioStagingR2(
     // Re-read provider metadata; POST may omit creation date.
     const actual = await getBucket(env, deps, bucketName);
     if (!actual) throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Created bucket not found.");
-    const claim = identity(actual);
+    const claim = studioStagingR2Identity(env.CLOUDFLARE_ACCOUNT_ID, bucketName, actual);
     await qualifyPrivateStagingR2(env, repository, bucketName, deps);
     await store.claim(claim);
     created = true;
   }
   return {repository, environment:"staging", bucket:{name:bucketName, created, publicManagedDomainEnabled:false, customDomains:0},
     workerBinding:{binding:"VISUALS", bucketName, deferredToDeploy:true}, marker:{path:STUDIO_R2_MARKER_PATH, updated:created}};
+}
+
+
+/** Read-only release preflight: verify marker ownership and live privacy.
+ * Never creates a bucket or alters public domain settings.
+ */
+export async function qualifyOwnedStudioStagingR2BeforeRelease(
+  env: Env, marker: unknown, deps: R2Dependencies
+): Promise<string> {
+  assertConfig(env);
+  const repository = "Trigenys/trigenys-studio";
+  const bucketName = r2BucketName(repository, "staging");
+  const existing = await getBucket(env, deps, bucketName);
+  if (!existing) throw new R2ProvisioningError("R2_STAGING_RECOVERY_REQUIRED", "Missing staging bucket.");
+  assertStudioStagingR2Ownership(marker, studioStagingR2Identity(env.CLOUDFLARE_ACCOUNT_ID, bucketName, existing));
+  await qualifyPrivateStagingR2(env, repository, bucketName, deps);
+  return bucketName;
 }

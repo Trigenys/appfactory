@@ -192,3 +192,31 @@ test("push R2 requires exact signed revision and current main intent; no other i
   assert.ok(route.indexOf("validateStudioStagingR2Intent(intent)")<route.indexOf("await prepareStudioStagingR2"));
   assert.match(index.slice(index.indexOf('url.pathname === "/infrastructure/hyperdrive/studio-staging/prepare"')),/authenticateNeonProvisioning/);
 });
+
+
+test("first-release R2 readback rejects replacement and public access without mutations",async()=>{
+  const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+  const {qualifyOwnedStudioStagingR2BeforeRelease}=await import("data:text/javascript;base64,"+Buffer.from(compiled).toString("base64"));
+  const env={CLOUDFLARE_ACCOUNT_ID:"fixture",CLOUDFLARE_R2_TOKEN:"fixture-token"};
+  const bucket={name:stagingName,creation_date:"2026-12-03T00:00:00Z",storage_class:"Standard"};
+  const marker={schemaVersion:1,provider:"cloudflare-r2",repository,environment:"staging",accountId:"fixture",bucketName:stagingName,creationDate:bucket.creation_date};
+  let actual=bucket,managed=false,custom=[];
+  const calls=[];
+  const deps={fetch:async(input,init={})=>{
+    const url=String(input),method=init.method||"GET";calls.push(method);
+    assert.equal(method,"GET");
+    if(url.endsWith("/domains/managed"))return Response.json({success:true,result:{enabled:managed}});
+    if(url.endsWith("/domains/custom"))return Response.json({success:true,result:{domains:custom}});
+    return actual?Response.json({success:true,result:actual}):new Response("",{status:404});
+  }};
+  assert.equal(await qualifyOwnedStudioStagingR2BeforeRelease(env,marker,deps),stagingName);
+  for(const value of [null,{...marker,accountId:"other"},{...marker,environment:"production"}])
+    await assert.rejects(qualifyOwnedStudioStagingR2BeforeRelease(env,value,deps));
+  actual={...bucket,creation_date:"2026-12-04T00:00:00Z"};
+  await assert.rejects(qualifyOwnedStudioStagingR2BeforeRelease(env,marker,deps));
+  actual=bucket;managed=true;
+  await assert.rejects(qualifyOwnedStudioStagingR2BeforeRelease(env,marker,deps));
+  managed=false;custom=[{enabled:false}];
+  await assert.rejects(qualifyOwnedStudioStagingR2BeforeRelease(env,marker,deps));
+  assert.ok(calls.every(method=>method==="GET"));
+});

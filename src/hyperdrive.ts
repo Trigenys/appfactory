@@ -1086,6 +1086,39 @@ export function validateStudioHyperdrivePreparation(claims: GitHubOidcClaims, in
  * Never adopt an unclaimed configuration, change an existing origin, or
  * delete anything on a partial failure. Marker loss requires operator review.
  */
+function studioStagingHyperdriveMatches(value: HyperdriveConfig, name: string, profile: HyperdriveProfile): boolean {
+  return /^[a-f0-9]{32}$/.test(value.id) && value.name === name &&
+    ["postgres", "postgresql"].includes(value.origin?.scheme || "") &&
+    value.origin?.host === profile.origin.host && value.origin?.port === 5432 &&
+    value.origin?.database === profile.origin.database && value.origin?.user === profile.origin.user &&
+    value.caching?.disabled === true && value.origin_connection_limit === 5;
+}
+
+/** Read-only first-release gate, using markers from the exact reviewed revision.
+ * Unlike managedHyperdriveEvidence, this does not require an existing Worker.
+ */
+export async function qualifyStudioStagingHyperdriveBeforeRelease(
+  githubToken: string, env: Env, repository: GitHubRepository, revision: string
+): Promise<string> {
+  assertCloudflareConfig(env);
+  if (repository.full_name !== "Trigenys/trigenys-studio" || repository.default_branch !== "main" || !/^[a-f0-9]{40}$/.test(revision))
+    throw new HyperdriveProvisioningError("HYPERDRIVE_STAGING_RECOVERY_REQUIRED", "Invalid staging release identity.");
+  const request = validateRequest(repository, repository.full_name, {repository: repository.full_name, environment: "staging"});
+  const profile = managedProfile(env, request.profile);
+  const file = await readGitHubFile(githubToken, repository, STAGING_HYPERDRIVE_MARKER_PATH, revision);
+  if (!file || file.encoding !== "base64" || file.content.length > 8192)
+    throw new HyperdriveProvisioningError("HYPERDRIVE_STAGING_RECOVERY_REQUIRED", "Missing staging ownership marker.");
+  const marker = JSON.parse(decodeBase64(file.content)) as HyperdriveMarker;
+  if (!marker || marker.environment !== "staging")
+    throw new HyperdriveProvisioningError("HYPERDRIVE_STAGING_RECOVERY_REQUIRED", "Invalid staging marker.");
+  validateExistingMarker(marker, request);
+  const matches = (await listHyperdrives(env)).filter(config => config.name === request.hyperdriveName);
+  if (matches.length !== 1 || !matches[0] || matches[0].id !== marker.id ||
+      !studioStagingHyperdriveMatches(matches[0], request.hyperdriveName, profile))
+    throw new HyperdriveProvisioningError("HYPERDRIVE_STAGING_RECOVERY_REQUIRED", "Staging Hyperdrive ownership or origin drift.");
+  return matches[0].id;
+}
+
 export async function prepareStudioStagingHyperdrive(
   githubToken: string, env: Env, claims: GitHubOidcClaims, input: unknown
 ): Promise<HyperdriveProvisioningResult> {
@@ -1103,15 +1136,8 @@ export async function prepareStudioStagingHyperdrive(
   if (matches.length > 1) throw new HyperdriveProvisioningError("HYPERDRIVE_NAME_AMBIGUOUS", "Ambiguous staging configuration.");
   let config = matches[0];
   let created = false;
-  // Verify explicit required fields, ignoring provider defaults for disabled caching.
-  const qualified = (value: HyperdriveConfig) =>
-    /^[a-f0-9]{32}$/.test(value.id) && value.name === request.hyperdriveName &&
-    ["postgres", "postgresql"].includes(value.origin?.scheme || "") &&
-    value.origin?.host === profile.origin.host && value.origin?.port === 5432 &&
-    value.origin?.database === profile.origin.database && value.origin?.user === profile.origin.user &&
-    value.caching?.disabled === true && value.origin_connection_limit === 5;
   if (config) {
-    if (!markerFile || markerFile.marker.id !== config.id || !qualified(config))
+    if (!markerFile || markerFile.marker.id !== config.id || !studioStagingHyperdriveMatches(config, request.hyperdriveName, profile))
       throw new HyperdriveProvisioningError("HYPERDRIVE_STAGING_RECOVERY_REQUIRED", "Unclaimed or drifted staging configuration; operator review required.");
   } else {
     if (markerFile) throw new HyperdriveProvisioningError("HYPERDRIVE_STAGING_RECOVERY_REQUIRED", "Staging ownership marker has no matching configuration.");
@@ -1119,7 +1145,7 @@ export async function prepareStudioStagingHyperdrive(
     if (configs.length >= 10) throw new HyperdriveProvisioningError("HYPERDRIVE_FREE_LIMIT_REACHED", "Free-tier configuration budget exhausted.");
     config = await createHyperdrive(env, request.hyperdriveName, profile);
     created = true;
-    if (!qualified(config)) throw new HyperdriveProvisioningError("HYPERDRIVE_STAGING_RECOVERY_REQUIRED", "Provider returned an unexpected staging configuration; operator review required.");
+    if (!studioStagingHyperdriveMatches(config, request.hyperdriveName, profile)) throw new HyperdriveProvisioningError("HYPERDRIVE_STAGING_RECOVERY_REQUIRED", "Provider returned an unexpected staging configuration; operator review required.");
     const marker: HyperdriveMarker = {
       schemaVersion: SCHEMA_VERSION, provider: "cloudflare-hyperdrive",
       repository: repository.full_name, workerName: request.workerName,
