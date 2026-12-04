@@ -425,7 +425,16 @@ async function downloadReconciliationSnapshot(fetcher:typeof fetch,token:string,
     run.path!==RECONCILIATION_WORKFLOW||(run.event!=="workflow_dispatch"&&run.event!=="schedule")||run.head_branch!=="main"||run.status!=="completed"||run.conclusion!=="success"||
     object(run.repository).full_name!==authority.repository||object(run.head_repository).full_name!==authority.repository||
     !Array.isArray(run.referenced_workflows)||!run.referenced_workflows.some(raw=>{const ref=object(raw);return ref.path===APPROVED_RECONCILIATION_CALL&&ref.sha===APPROVED_RECONCILIATION_RUNTIME;}))throw new ReadError("invalid");
-  const response=await fetcher(API+path+"/actions/artifacts/"+authority.artifactId+"/zip",{
+  const bytes=await downloadApprovedArtifactBytes(fetcher,token,path,authority.artifactId,MAX_RECONCILIATION_ARCHIVE);
+  return validateReconciliationSnapshot(await decodeReconciliationArchive(bytes,authority.digest),authority,now);
+}
+
+
+/** Internal shared download for the two reviewed evidence repositories only. */
+async function downloadApprovedArtifactBytes(fetcher:typeof fetch,token:string,path:string,artifactId:number,limit:number) {
+  if(!positiveId(artifactId)||!((path==="/repos/"+RECONCILIATION_PILOT&&limit===MAX_RECONCILIATION_ARCHIVE)||
+    (path==="/repos/Trigenys/trigenys-studio"&&limit<=16*1024*1024&&limit>0)))throw new ReadError("invalid");
+  const response=await fetcher(API+path+"/actions/artifacts/"+artifactId+"/zip",{
     headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"Trigenys-AppFactory-Roadmaps"},redirect:"manual",signal:AbortSignal.timeout(12_000)
   });
   if(response.status!==302)throw new ReadError(response.status===401||response.status===403||response.status===404?"denied":"unavailable",response.status);
@@ -435,7 +444,95 @@ async function downloadReconciliationSnapshot(fetcher:typeof fetch,token:string,
   // Do not forward the GitHub token or follow a second redirect.
   const archive=await fetcher(target.toString(),{redirect:"manual",signal:AbortSignal.timeout(12_000)});
   if(!archive.ok||!archive.body)throw new ReadError("unavailable");
-  if(Number(archive.headers.get("content-length"))>MAX_RECONCILIATION_ARCHIVE)throw new ReadError("invalid");
-  const bytes=await boundedBytes(archive.body,MAX_RECONCILIATION_ARCHIVE);
-  return validateReconciliationSnapshot(await decodeReconciliationArchive(bytes,authority.digest),authority,now);
+  if(Number(archive.headers.get("content-length"))>limit)throw new ReadError("invalid");
+  const bytes=await boundedBytes(archive.body,limit);
+  return bytes;
+}
+
+const STUDIO_BUILD_REPO="Trigenys/trigenys-studio";
+const STUDIO_BUILD_WORKFLOW=".github/workflows/staging-build-evidence.yml";
+const STUDIO_BUILD_APPROVED_BLOB="b4667e9202095ba8276723be488d62312b2bd0be";
+const STUDIO_BUILD_MAX=16*1024*1024;
+
+function studioSourceFile(value:unknown,max:number){
+  const file=object(value);
+  if(file.type!=="file"||file.encoding!=="base64"||typeof file.content!=="string"||
+    file.content.length>max||typeof file.sha!=="string"||!SHA.test(file.sha))throw new ReadError("invalid");
+  const bytes=Uint8Array.from(atob(file.content.replace(/\s/g,"")),c=>c.charCodeAt(0));
+  return {sha:file.sha,bytes};
+}
+async function studioDigest(bytes:Uint8Array){
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",Uint8Array.from(bytes).buffer)),x=>x.toString(16).padStart(2,"0")).join("");
+}
+
+/** Fixed read-only evidence acquisition. No caller-selected URL, repo, or artifact.
+ * Only existing installation grants may be narrowed; never request a new grant.
+ * Result is raw evidence for the independent verifier, not an authorization.
+ */
+export async function readStudioBuildEvidence(revision:string,mintAppJwt:()=>Promise<string>,fetcher:typeof fetch=(...a)=>fetch(...a),now=Date.now()){
+  const path="/repos/"+STUDIO_BUILD_REPO;
+  if(!SHA.test(revision))throw new ReadError("invalid");
+  const jwt=await mintAppJwt();
+  const installation=object((await request(fetcher,jwt,path+"/installation")).data);
+  if(!positiveId(installation.id))throw new ReadError("invalid");
+  const grants=object(installation.permissions??{});
+  if(!["read","write"].includes(String(grants.actions))||!["read","write"].includes(String(grants.contents)))
+    throw new ReadError("denied");
+  const issued=object((await request(fetcher,jwt,"/app/installations/"+installation.id+"/access_tokens",{
+    repositories:["trigenys-studio"],permissions:{actions:"read",contents:"read"}
+  })).data);
+  const permissions=object(issued.permissions??{});
+  if(permissions.actions!=="read"||permissions.contents!=="read"||Object.values(permissions).some(p=>p==="write"))throw new ReadError("denied");
+  const token=valueString(issued.token,1024);
+  const repository=object((await request(fetcher,token,path)).data);
+  if(repository.full_name!==STUDIO_BUILD_REPO||repository.default_branch!=="main"||!positiveId(repository.id))throw new ReadError("invalid");
+  const current=async()=>{
+    const ref=object((await request(fetcher,token,path+"/git/ref/heads/main")).data);
+    if(object(ref.object).sha!==revision)throw new ReadError("invalid");
+  };
+  await current();
+  const readFile=async(name:string,max:number)=>studioSourceFile((await request(fetcher,token,path+"/contents/"+name+"?ref="+revision)).data,max);
+  const workflow=await readFile(STUDIO_BUILD_WORKFLOW,65536);
+  if(workflow.sha!==STUDIO_BUILD_APPROVED_BLOB)throw new ReadError("invalid");
+  const config=await readFile("services/api/wrangler.staging.jsonc",65536);
+  const lock=await readFile("package-lock.json",1_000_000);
+  const runs:Record<string,unknown>[]=[];
+  const seen=new Set<number>();
+  for(const event of ["push","workflow_dispatch"]){
+    const response=await request(fetcher,token,path+"/actions/workflows/staging-build-evidence.yml/runs?branch=main&event="+event+"&head_sha="+revision+"&status=success&per_page=5");
+    const list=object(response.data);
+    if(response.next||!Array.isArray(list.workflow_runs)||list.workflow_runs.length>5||list.total_count!==list.workflow_runs.length)throw new ReadError("invalid");
+    for(const raw of list.workflow_runs){
+      const run=object(raw);
+      if(!positiveId(run.id)||seen.has(run.id)||run.event!==event||run.head_sha!==revision)throw new ReadError("invalid");
+      seen.add(run.id);runs.push(run);
+    }
+  }
+  runs.sort((a,b)=>Number(b.id)-Number(a.id));
+  const selected=runs[0];
+  if(!selected||!positiveId(selected.id)||!positiveId(selected.run_attempt))throw new ReadError("unavailable");
+  const run=object((await request(fetcher,token,path+"/actions/runs/"+selected.id)).data);
+  if(run.id!==selected.id||run.run_attempt!==selected.run_attempt||run.event!==selected.event||
+    run.path!==STUDIO_BUILD_WORKFLOW||run.head_sha!==revision||run.head_branch!=="main"||
+    run.status!=="completed"||run.conclusion!=="success"||
+    object(run.repository).id!==repository.id||object(run.head_repository).id!==repository.id||
+    object(run.repository).full_name!==STUDIO_BUILD_REPO||object(run.head_repository).full_name!==STUDIO_BUILD_REPO)throw new ReadError("invalid");
+  const name="studio-staging-build-"+run.id+"-"+run.run_attempt;
+  const listed=await request(fetcher,token,path+"/actions/runs/"+run.id+"/artifacts?name="+name+"&per_page=10");
+  const result=object(listed.data);
+  if(listed.next||!Array.isArray(result.artifacts)||result.total_count!==1||result.artifacts.length!==1)throw new ReadError("invalid");
+  const artifact=object(result.artifacts[0]),owner=object(artifact.workflow_run);
+  if(!positiveId(artifact.id)||!positiveId(artifact.size_in_bytes)||artifact.size_in_bytes>STUDIO_BUILD_MAX||
+    artifact.name!==name||artifact.expired!==false||typeof artifact.expires_at!=="string"||
+    !(Date.parse(artifact.expires_at)>now)||typeof artifact.digest!=="string"||!/^sha256:[a-f0-9]{64}$/.test(artifact.digest)||
+    owner.id!==run.id||owner.repository_id!==repository.id||owner.head_repository_id!==repository.id||
+    owner.head_sha!==revision||owner.head_branch!=="main")throw new ReadError("invalid");
+  const bytes=await downloadApprovedArtifactBytes(fetcher,token,path,artifact.id,artifact.size_in_bytes);
+  if(bytes.length!==artifact.size_in_bytes)throw new ReadError("invalid");
+  const latest=object((await request(fetcher,token,path+"/actions/runs/"+run.id)).data);
+  if(latest.id!==run.id||latest.run_attempt!==run.run_attempt||latest.head_sha!==revision||
+    latest.status!=="completed"||latest.conclusion!=="success")throw new ReadError("invalid");
+  await current();
+  return {authority:{revision,repositoryId:repository.id,workflowBlobSha:workflow.sha,
+    sourceConfigSha256:await studioDigest(config.bytes),lockfileSha256:await studioDigest(lock.bytes),run,artifact},bytes};
 }
