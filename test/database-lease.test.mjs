@@ -267,9 +267,28 @@ test("Studio read-only qualification is scoped to its exact signed main workflow
   await assert.rejects(authenticateStudioBuildQualification(new Request("https://fixture.invalid"),{ENVIRONMENT:"development"}),{code:"AUTH_REQUIRED"});
   const route=router.slice(router.indexOf('url.pathname === "/qualification/studio-staging/build"'),router.indexOf('url.pathname === "/infrastructure/database-lease/studio-staging/migrate"'));
   assert.ok(route.indexOf("await authenticateStudioBuildQualification")<route.indexOf("await qualifyStudioStagingBuildFromGitHub"));
-  assert.match(route,/request.body !== null/);
+  assert.match(route,/!await hasEmptyRequestBody\(request\)/);
   assert.match(route,/qualifyStudioStagingBuildFromGitHub\(claims.sha!,env\)/);
   assert.match(route,/no-store, private/);
   assert.doesNotMatch(route,/getInstallationToken|issueDatabaseLease|provisionBrownfieldWorker|putSecret/);
   assert.match(auth,/GITHUB_OIDC_AUDIENCE:"appfactory-studio-build-qualification"/);
+});
+
+
+test("payload-free qualification accepts empty streams, rejects actual payloads and invalid lengths",async()=>{
+  const source=fs.readFileSync("src/empty-request-body.ts","utf8");
+  const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+  const {hasEmptyRequestBody}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
+  const request=(body,headers={})=>new Request("https://fixture.invalid",{method:"POST",body,headers,...(body instanceof ReadableStream?{duplex:"half"}:{})});
+  assert.equal(await hasEmptyRequestBody(request(null)),true);
+  assert.equal(await hasEmptyRequestBody(request("")),true);
+  assert.equal(await hasEmptyRequestBody(request(new ReadableStream({start(c){c.close()}}),{"content-length":"0"})),true);
+  assert.equal(await hasEmptyRequestBody(request(new ReadableStream({start(c){c.enqueue(new Uint8Array());c.close()}}))),true);
+  for(const body of [" ","{}","null","0"])assert.equal(await hasEmptyRequestBody(request(body)),false);
+  assert.equal(await hasEmptyRequestBody(request(null,{"content-length":"1"})),false);
+  assert.equal(await hasEmptyRequestBody(request("x",{"content-length":"0"})),false);
+  let cancelled=false;
+  const stream=new ReadableStream({start(c){c.enqueue(new Uint8Array([1]));},cancel(){cancelled=true}});
+  assert.equal(await hasEmptyRequestBody(request(stream)),false);
+  assert.equal(cancelled,true);
 });
