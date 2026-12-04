@@ -339,8 +339,8 @@ async function boundedBytes(stream:ReadableStream<Uint8Array>,limit:number):Prom
   return bytes;
 }
 
-export async function decodeReconciliationArchive(bytes:Uint8Array, expectedDigest:string):Promise<unknown> {
-  if(bytes.length<98||bytes.length>MAX_RECONCILIATION_ARCHIVE)throw new ReadError("invalid");
+async function decodeSingleJsonArchive(bytes:Uint8Array,expectedDigest:string,filename:string,maxArchive:number,maxJson:number,storedOnly:boolean):Promise<unknown> {
+  if(bytes.length<98||bytes.length>maxArchive)throw new ReadError("invalid");
   const actual=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",Uint8Array.from(bytes).buffer)),x=>x.toString(16).padStart(2,"0")).join("");
   if(expectedDigest!=="sha256:"+actual)throw new ReadError("invalid");
   const d=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
@@ -353,13 +353,13 @@ export async function decodeReconciliationArchive(bytes:Uint8Array, expectedDige
   if(central<30||central+46>end||central+centralSize!==end||u32(central)!==0x02014b50)throw new ReadError("invalid");
   const flags=u16(central+8),method=u16(central+10),packed=u32(central+20),unpacked=u32(central+24);
   const nameSize=u16(central+28),extra=u16(central+30),comment=u16(central+32);
-  if((flags&~0x080e)!==0||![0,8].includes(method)||packed<1||unpacked<1||unpacked>MAX_RECONCILIATION_JSON||
+  if((flags&~0x080e)!==0||!(storedOnly?[0]:[0,8]).includes(method)||packed<1||unpacked<1||unpacked>maxJson||
     central+46+nameSize+extra+comment!==end||u16(central+34)!==0||u32(central+42)!==0)throw new ReadError("invalid");
   const decode=(v:Uint8Array)=>new TextDecoder("utf-8",{fatal:true}).decode(v);
-  if(decode(bytes.slice(central+46,central+46+nameSize))!==SNAPSHOT_FILENAME||
+  if(decode(bytes.slice(central+46,central+46+nameSize))!==filename||
     u32(0)!==0x04034b50||u16(6)!==flags||u16(8)!==method||u16(26)!==nameSize)throw new ReadError("invalid");
   const start=30+nameSize+u16(28);
-  if(start>central||start+packed>central||decode(bytes.slice(30,30+nameSize))!==SNAPSHOT_FILENAME)throw new ReadError("invalid");
+  if(start>central||start+packed>central||decode(bytes.slice(30,30+nameSize))!==filename)throw new ReadError("invalid");
   const gap=central-start-packed;
   if(flags&8){
     if(gap!==12&&gap!==16)throw new ReadError("invalid");
@@ -371,6 +371,14 @@ export async function decodeReconciliationArchive(bytes:Uint8Array, expectedDige
   if(plain.length!==unpacked)throw new ReadError("invalid");
   return JSON.parse(decode(plain));
 }
+
+export async function decodeReconciliationArchive(bytes:Uint8Array,expectedDigest:string):Promise<unknown>{
+  return decodeSingleJsonArchive(bytes,expectedDigest,SNAPSHOT_FILENAME,MAX_RECONCILIATION_ARCHIVE,MAX_RECONCILIATION_JSON,false);
+}
+export async function decodeStudioDbReceiptArchive(bytes:Uint8Array,expectedDigest:string):Promise<unknown>{
+  return decodeSingleJsonArchive(bytes,expectedDigest,"studio-staging-db-receipt.json",16*1024,8*1024,true);
+}
+
 type SnapshotAuthority={repository:string;runId:number;runAttempt:number;workflowRevision:string;artifactId:number;digest:string;expiresAt:string};
 export function validateReconciliationSnapshot(raw:unknown,authority:SnapshotAuthority,now=Date.now()) {
   const x=object(raw),scan=object(x.scan),enrichment=object(x.enrichment);
@@ -612,4 +620,64 @@ export async function readStudioMigrationContinuity(revision:string,mintAppJwt:(
 export async function withStudioReadAuthority<T>(mintAppJwt:()=>Promise<string>,use:(token:string)=>Promise<T>,fetcher:typeof fetch=(...args)=>fetch(...args)){
   const {token}=await studioReadAuthority(mintAppJwt,fetcher);
   return use(token);
+}
+
+
+/** Independent authority supplied by the internal read-only GitHub reader.
+ * This verifier does not select a workflow, issue a lease, or authorize a release.
+ * The workflow blob must be the reviewed candidate with DB receipt publication.
+ */
+export interface StudioDbReceiptAuthority {
+  revision:string;
+  repositoryId:number;
+  workflowBlobSha:string;
+  expectedJournalSha256:string;
+  expectedMigrations:number;
+  run:unknown;
+  job:unknown;
+  artifact:unknown;
+}
+const STUDIO_DB_RECEIPT_WORKFLOW_BLOB="5f895a5be6f722032f433608fe16a54d73495ab0";
+const STUDIO_DB_RECEIPT_MAX_AGE_MS=15*60*1000;
+const STUDIO_DB_RECEIPT_KEYS=["schemaVersion","kind","repository","database","revision","runId","runAttempt","migrations","tables","journalSha256","checkedAt","readOnly","isolation","clientTlsPolicy","runtimeGrants","auditAcl","deploymentAuthorized"];
+export async function verifyStudioDbReceiptEvidence(authority:StudioDbReceiptAuthority,bytes:Uint8Array,now=Date.now()){
+  const run=object(authority.run),job=object(authority.job),artifact=object(authority.artifact);
+  const owner=object(artifact.workflow_run),repository=object(run.repository),head=object(run.head_repository);
+  const fail=()=>{throw Error("STUDIO_DB_RECEIPT_UNQUALIFIED");};
+  if(!SHA.test(authority.revision)||!positiveId(authority.repositoryId)||
+    authority.workflowBlobSha!==STUDIO_DB_RECEIPT_WORKFLOW_BLOB||
+    !/^[a-f0-9]{64}$/.test(authority.expectedJournalSha256)||!positiveId(authority.expectedMigrations)||
+    !positiveId(run.id)||!positiveId(run.run_attempt)||run.path!==STUDIO_MIGRATION_WORKFLOW||
+    run.event!=="push"||run.head_branch!=="main"||run.head_sha!==authority.revision||
+    run.status!=="completed"||run.conclusion!=="success"||repository.id!==authority.repositoryId||
+    head.id!==authority.repositoryId||repository.full_name!==STUDIO_BUILD_REPO||head.full_name!==STUDIO_BUILD_REPO)fail();
+  if(!positiveId(job.id)||job.run_id!==run.id||job.head_sha!==authority.revision||
+    job.name!=="Apply reviewed staging-only schema migrations"||job.status!=="completed"||job.conclusion!=="success"||
+    !Array.isArray(job.steps)||!["Lease, validate, migrate, verify journal and runtime grant metadata","Publish bounded database qualification receipt"].every(name=>Array.isArray(job.steps)&&job.steps.some(raw=>{
+      const step=object(raw);return step.name===name&&step.status==="completed"&&step.conclusion==="success";
+    })))fail();
+  if(!positiveId(artifact.id)||!positiveId(artifact.size_in_bytes)||artifact.size_in_bytes>16*1024||
+    artifact.size_in_bytes!==bytes.length||artifact.name!=="studio-staging-db-"+run.id+"-"+run.run_attempt||
+    artifact.expired!==false||typeof artifact.expires_at!=="string"||!(Date.parse(artifact.expires_at)>now)||
+    typeof artifact.digest!=="string"||!/^sha256:[a-f0-9]{64}$/.test(artifact.digest)||
+    owner.id!==run.id||owner.repository_id!==authority.repositoryId||owner.head_repository_id!==authority.repositoryId||
+    owner.head_sha!==authority.revision||owner.head_branch!=="main")fail();
+  const raw=object(await decodeStudioDbReceiptArchive(bytes,String(artifact.digest)));
+  const checked=typeof raw.checkedAt==="string"?Date.parse(raw.checkedAt):NaN;
+  const started=typeof job.started_at==="string"?Date.parse(job.started_at):NaN;
+  const completed=typeof job.completed_at==="string"?Date.parse(job.completed_at):NaN;
+  if(Object.keys(raw).length!==STUDIO_DB_RECEIPT_KEYS.length||!STUDIO_DB_RECEIPT_KEYS.every(k=>Object.hasOwn(raw,k))||
+    raw.schemaVersion!==1||raw.kind!=="STUDIO_STAGING_DB_READ_ONLY"||raw.repository!==STUDIO_BUILD_REPO||
+    raw.database!=="trigenys_studio_staging"||raw.revision!==authority.revision||
+    raw.runId!==String(run.id)||raw.runAttempt!==String(run.run_attempt)||
+    raw.migrations!==authority.expectedMigrations||!positiveId(raw.tables)||raw.journalSha256!==authority.expectedJournalSha256||
+    !Number.isFinite(checked)||!Number.isFinite(started)||!Number.isFinite(completed)||
+    checked<started||checked>completed||checked>now||checked<now-STUDIO_DB_RECEIPT_MAX_AGE_MS||
+    raw.readOnly!==true||raw.isolation!=="repeatable read"||raw.clientTlsPolicy!=="verify-full"||
+    raw.runtimeGrants!==true||raw.auditAcl!==true||raw.deploymentAuthorized!==false)fail();
+  return {status:"VERIFIED_FRESH_STAGING_DB_RECEIPT" as const,revision:authority.revision,
+    runId:run.id,runAttempt:run.run_attempt,jobId:job.id,artifactId:artifact.id,
+    checkedAt:raw.checkedAt,journalSha256:authority.expectedJournalSha256,
+    migrations:authority.expectedMigrations,tables:raw.tables,
+    liveDatabaseVerifiedAtReceipt:true as const,deploymentAuthorized:false as const};
 }
