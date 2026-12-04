@@ -246,8 +246,8 @@ test("accepts GitHub upload-artifact stored ZIP order and signed data descriptor
 
 
 const readinessSource=fs.readFileSync("src/studio-staging-readiness.ts","utf8");
-const never= data("export const createGitHubAppJwt=()=>{throw Error('fixture only')};export const qualifyStudioStagingBuildFromGitHub=createGitHubAppJwt;export const prepareStudioStagingReleaseInputs=createGitHubAppJwt;export const readStudioMigrationContinuity=createGitHubAppJwt;export const withStudioReadAuthority=createGitHubAppJwt;");
-const {qualifyStudioStagingReadiness}=await import(data(compile(readinessSource)
+const never= data("export const createGitHubAppJwt=()=>{throw Error('fixture only')};export const qualifyStudioStagingBuildFromGitHub=createGitHubAppJwt;export const prepareStudioStagingReleaseInputs=createGitHubAppJwt;export const readStudioMigrationContinuity=createGitHubAppJwt;export const readStudioFreshDbReceipt=createGitHubAppJwt;export const withStudioReadAuthority=createGitHubAppJwt;");
+const {qualifyStudioStagingReadiness,qualifyStudioStagingReleaseEvidence}=await import(data(compile(readinessSource)
   .replaceAll('from "./github"','from "'+never+'"')
   .replaceAll('from "./studio-staging-build-reader"','from "'+never+'"')
   .replaceAll('from "./studio-staging-release-preflight"','from "'+never+'"')
@@ -278,4 +278,20 @@ test("Studio release readiness rejects cross-revision receipts and config substi
     const f=readinessFixture(opts);
     await assert.rejects(qualifyStudioStagingReadiness(releaseRevision,f.deps));
   }
+});
+
+
+test("final release evidence joins independently qualified database observation without authorizing deployment",async()=>{
+  const ready=await qualifyStudioStagingReadiness(releaseRevision,readinessFixture().deps);
+  const now=Date.parse("2026-12-04T12:05:00Z");
+  const database={status:"VERIFIED_FRESH_STAGING_DB_RECEIPT",revision:releaseRevision,checkedAt:"2026-12-04T12:04:00Z",liveDatabaseVerifiedAtReceipt:true,deploymentAuthorized:false};
+  const deps={readiness:async()=>ready,database:async()=>database};
+  const result=await qualifyStudioStagingReleaseEvidence(releaseRevision,deps,()=>now);
+  assert.equal(result.status,"STUDIO_RELEASE_EVIDENCE_QUALIFIED_ONLY");
+  assert.equal(result.deploymentAuthorized,false);
+  assert.equal(result.liveBindingsVerified,false);
+  for(const patch of [{revision:"f".repeat(40)},{checkedAt:"2026-12-04T11:49:00Z"},{checkedAt:"2026-12-04T12:06:00Z"},{liveDatabaseVerifiedAtReceipt:false},{deploymentAuthorized:true}]){
+    await assert.rejects(qualifyStudioStagingReleaseEvidence(releaseRevision,{...deps,database:async()=>({...database,...patch})},()=>now));
+  }
+  await assert.rejects(qualifyStudioStagingReleaseEvidence(releaseRevision,{...deps,readiness:async()=>({...ready,revision:"f".repeat(40)})},()=>now));
 });
