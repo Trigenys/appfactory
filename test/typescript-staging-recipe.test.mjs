@@ -246,7 +246,7 @@ test("accepts GitHub upload-artifact stored ZIP order and signed data descriptor
 
 
 const readinessSource=fs.readFileSync("src/studio-staging-readiness.ts","utf8");
-const never= data("export const createGitHubAppJwt=()=>{throw Error('fixture only')};export const qualifyStudioStagingBuildFromGitHub=createGitHubAppJwt;export const prepareStudioStagingReleaseInputs=createGitHubAppJwt;export const readStudioMigrationContinuity=createGitHubAppJwt;export const readStudioFreshDbReceipt=createGitHubAppJwt;export const withStudioReadAuthority=createGitHubAppJwt;");
+const never= data("export const createGitHubAppJwt=()=>{throw Error('fixture only')};export const qualifyStudioStagingBuildFromGitHub=createGitHubAppJwt;export const prepareStudioStagingReleaseInputs=createGitHubAppJwt;export const readStudioMigrationContinuity=createGitHubAppJwt;export const readStudioFreshDbReceipt=createGitHubAppJwt;export const withStudioDbEvidenceReader=createGitHubAppJwt;export const withStudioReadAuthority=createGitHubAppJwt;");
 const {qualifyStudioStagingReadiness,qualifyStudioStagingReleaseEvidence}=await import(data(compile(readinessSource)
   .replaceAll('from "./github"','from "'+never+'"')
   .replaceAll('from "./studio-staging-build-reader"','from "'+never+'"')

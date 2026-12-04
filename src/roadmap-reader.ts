@@ -572,8 +572,13 @@ const STUDIO_MIGRATION_PATHS=[
  */
 export async function readStudioMigrationContinuity(revision:string,mintAppJwt:()=>Promise<string>,fetcher:typeof fetch=(...args)=>fetch(...args)){
   if(!SHA.test(revision))throw new ReadError("invalid");
+  return readStudioMigrationContinuityWithAuthority(revision,await studioReadAuthority(mintAppJwt,fetcher),fetcher);
+}
+type StudioReadAuthority=Awaited<ReturnType<typeof studioReadAuthority>>;
+async function readStudioMigrationContinuityWithAuthority(revision:string,authority:StudioReadAuthority,fetcher:typeof fetch){
+  if(!SHA.test(revision))throw new ReadError("invalid");
   const path="/repos/"+STUDIO_BUILD_REPO;
-  const {token,repository}=await studioReadAuthority(mintAppJwt,fetcher);
+  const {token,repository}=authority;
   const current=async()=>{
     const ref=object((await request(fetcher,token,path+"/git/ref/heads/main")).data);
     if(object(ref.object).sha!==revision)throw new ReadError("invalid");
@@ -705,10 +710,11 @@ export async function verifyStudioDbReceiptEvidence(authority:StudioDbReceiptAut
  * and current receipt freshness are deliberately separate checks.
  */
 export async function readStudioFreshDbReceipt(revision:string,mintAppJwt:()=>Promise<string>,fetcher:typeof fetch=(...args)=>fetch(...args),now=Date.now()){
-  const continuity=await readStudioMigrationContinuity(revision,mintAppJwt,fetcher);
-  if(continuity.baseline!==STUDIO_MIGRATION_BASELINE||continuity.revision!==revision)throw new ReadError("invalid");
+  return withStudioDbEvidenceReader(revision,mintAppJwt,reader=>reader.fresh(now),fetcher);
+}
+async function readStudioFreshDbReceiptWithAuthority(revision:string,authority:StudioReadAuthority,fetcher:typeof fetch,now:number){
   const path="/repos/"+STUDIO_BUILD_REPO;
-  const {token,repository}=await studioReadAuthority(mintAppJwt,fetcher);
+  const {token,repository}=authority;
   const current=async()=>{
     const ref=object((await request(fetcher,token,path+"/git/ref/heads/main")).data);
     if(object(ref.object).sha!==revision)throw new ReadError("invalid");
@@ -763,4 +769,25 @@ export async function readStudioFreshDbReceipt(revision:string,mintAppJwt:()=>Pr
   if(newest.id!==run.id||newest.run_attempt!==run.run_attempt)throw new ReadError("invalid");
   await current();
   return receipt;
+}
+
+
+/** One request-local scoped authority and one historical continuity proof.
+ * No global cache or reuse across requests, revisions or repositories.
+ * Fresh evidence always follows the independent continuity check.
+ */
+export async function withStudioDbEvidenceReader<T>(revision:string,mintAppJwt:()=>Promise<string>,use:(reader:{
+  continuity:()=>ReturnType<typeof readStudioMigrationContinuityWithAuthority>;
+  fresh:(now?:number)=>ReturnType<typeof readStudioFreshDbReceiptWithAuthority>;
+  inputs:<R>(read:(token:string)=>Promise<R>)=>Promise<R>;
+})=>Promise<T>,fetcher:typeof fetch=(...args)=>fetch(...args)){
+  if(!SHA.test(revision))throw new ReadError("invalid");
+  const authority=await studioReadAuthority(mintAppJwt,fetcher);
+  let checked:ReturnType<typeof readStudioMigrationContinuityWithAuthority>|undefined;
+  const continuity=()=>checked??=readStudioMigrationContinuityWithAuthority(revision,authority,fetcher);
+  return use({
+    continuity,
+    fresh:async(now=Date.now())=>{await continuity();return readStudioFreshDbReceiptWithAuthority(revision,authority,fetcher,now);},
+    inputs:read=>read(authority.token)
+  });
 }

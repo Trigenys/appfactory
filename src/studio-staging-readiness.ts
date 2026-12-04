@@ -2,7 +2,7 @@ import type { Env } from "./types";
 import { createGitHubAppJwt } from "./github";
 import { qualifyStudioStagingBuildFromGitHub } from "./studio-staging-build-reader";
 import { prepareStudioStagingReleaseInputs } from "./studio-staging-release-preflight";
-import { readStudioMigrationContinuity, readStudioFreshDbReceipt, withStudioReadAuthority } from "./roadmap-reader";
+import { readStudioMigrationContinuity, readStudioFreshDbReceipt, withStudioReadAuthority, withStudioDbEvidenceReader } from "./roadmap-reader";
 
 type Build=Awaited<ReturnType<typeof qualifyStudioStagingBuildFromGitHub>>;
 type Migration=Awaited<ReturnType<typeof readStudioMigrationContinuity>>;
@@ -83,8 +83,14 @@ export async function qualifyStudioStagingReleaseEvidence(revision:string,deps:{
     liveBindingsVerified:false as const,deploymentAuthorized:false as const};
 }
 export async function prepareStudioStagingReleaseEvidence(revision:string,env:Env){
-  return qualifyStudioStagingReleaseEvidence(revision,{
-    readiness:sha=>prepareStudioStagingReadiness(sha,env),
-    database:sha=>readStudioFreshDbReceipt(sha,()=>createGitHubAppJwt(env))
-  });
+  return withStudioDbEvidenceReader(revision,()=>createGitHubAppJwt(env),reader=>
+    qualifyStudioStagingReleaseEvidence(revision,{
+      readiness:sha=>qualifyStudioStagingReadiness(sha,{
+        build:ref=>qualifyStudioStagingBuildFromGitHub(ref,env),
+        migration:()=>reader.continuity(),
+        inputs:ref=>reader.inputs(token=>prepareStudioStagingReleaseInputs(token,env,ref))
+      }),
+      database:()=>reader.fresh()
+    })
+  );
 }

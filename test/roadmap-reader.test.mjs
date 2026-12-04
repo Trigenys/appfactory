@@ -7,7 +7,7 @@ const moduleUrl=s=>"data:text/javascript;base64,"+Buffer.from(ts.transpileModule
 const registryUrl=moduleUrl(fs.readFileSync("src/interservice-contracts.ts","utf8"));
 const authUrl=moduleUrl(fs.readFileSync("src/auth.ts","utf8").replace('from "./interservice-contracts"','from "'+registryUrl+'"'));
 const code=ts.transpileModule(source.replace('from "./auth"','from "'+authUrl+'"'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot,decodeReconciliationArchive,validateReconciliationSnapshot,readStudioBuildEvidence,readStudioMigrationContinuity,verifyStudioDbReceiptEvidence,decodeStudioDbReceiptArchive,readStudioFreshDbReceipt}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
+const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot,decodeReconciliationArchive,validateReconciliationSnapshot,readStudioBuildEvidence,readStudioMigrationContinuity,verifyStudioDbReceiptEvidence,decodeStudioDbReceiptArchive,readStudioFreshDbReceipt,withStudioDbEvidenceReader}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
 const sha="a".repeat(40);
 const response=(x,headers={})=>new Response(JSON.stringify(x),{headers});
 const file=x=>response({type:"file",encoding:"base64",content:Buffer.from(JSON.stringify(x)).toString("base64")});
@@ -419,7 +419,7 @@ async function freshDbReaderFixture({pending=false,foreign=false,rerun=false,sta
   const f=await studioDbReceiptFixture({receipt:{journalSha256,...(stale?{checkedAt:"2026-12-04T11:40:00Z"}:{})},job:stale?{started_at:"2026-12-04T11:39:00Z",completed_at:"2026-12-04T11:41:00Z"}:{}});
   const run=f.authority.run,job=f.authority.job,artifact=f.authority.artifact;
   if(foreign)artifact.workflow_run.head_repository_id=999;
-  let detailReads=0,downloads=0;
+  let detailReads=0,downloads=0,authorityRequests=0,baselineRequests=0;
   const fetcher=async(input,init)=>{
     const u=new URL(String(input)),p=u.pathname;
     if(u.hostname==="fixture.blob.core.windows.net"){
@@ -427,6 +427,8 @@ async function freshDbReaderFixture({pending=false,foreign=false,rerun=false,sta
       return new Response(f.bytes);
     }
     const root="/repos/Trigenys/trigenys-studio";
+    if(p==="/app/installations/7/access_tokens")authorityRequests++;
+    if(p===root+"/actions/runs/47357163693/attempts/1")baselineRequests++;
     if(p===root+"/contents/.github/workflows/appfactory-infrastructure-staging.yml"){
       assert.equal(u.searchParams.get("ref"),revision);
       return response({type:"file",encoding:"base64",content:Buffer.from("reviewed workflow").toString("base64"),sha:wrongWorkflow?"b".repeat(40):f.authority.workflowBlobSha});
@@ -443,7 +445,7 @@ async function freshDbReaderFixture({pending=false,foreign=false,rerun=false,sta
     if(p===root+"/actions/artifacts/55/zip")return new Response(null,{status:302,headers:{location:"https://fixture.blob.core.windows.net/receipt"}});
     return base.fetcher(input,init);
   };
-  return {revision,fetcher,now:f.now,downloads:()=>downloads};
+  return {revision,fetcher,now:f.now,downloads:()=>downloads,counts:()=>({authorityRequests,baselineRequests})};
 }
 test("Studio fresh DB reader checks source continuity, exact run attempt and independent pinned journal digest",async()=>{
   const f=await freshDbReaderFixture();
@@ -469,4 +471,19 @@ test("Studio migration continuity accepts only the same reviewed declaration sem
     const fixture=migrationContinuityFixture(opts);
     await assert.rejects(readStudioMigrationContinuity(fixture.revision,async()=>"jwt",fixture.fetcher));
   }
+});
+
+
+test("combined Studio DB evidence uses one restricted identity and checks historical continuity once",async()=>{
+  const f=await freshDbReaderFixture();
+  const result=await withStudioDbEvidenceReader(f.revision,async()=>"jwt",async reader=>{
+    const first=await reader.continuity();
+    assert.equal(first.status,"MIGRATION_SOURCE_CONTINUITY_ONLY");
+    assert.equal(await reader.inputs(async token=>token),"scoped-fixture");
+    const fresh=await reader.fresh(f.now);
+    assert.deepEqual(await reader.continuity(),first);
+    return fresh;
+  },f.fetcher);
+  assert.equal(result.status,"VERIFIED_FRESH_STAGING_DB_RECEIPT");
+  assert.deepEqual(f.counts(),{authorityRequests:1,baselineRequests:1});
 });
