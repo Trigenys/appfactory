@@ -161,3 +161,39 @@ test("staging-only Hyperdrive preparation rejects untrusted calls and never touc
     assert.match(index,/validateStudioHyperdrivePreparation\(claims, body\)/);
   } finally {globalThis.fetch=original;}
 });
+
+
+test("first release verifies the pinned Hyperdrive marker and actual origin without a Worker or mutations", async()=>{
+  const ts=(await import("typescript")).default;
+  const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+  const {qualifyStudioStagingHyperdriveBeforeRelease}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
+  const repository={name:"trigenys-studio",full_name:"Trigenys/trigenys-studio",default_branch:"main"};
+  const revision="b".repeat(40),host="ep-fixture-stage.eu-central-1.aws.neon.tech";
+  const env={CLOUDFLARE_ACCOUNT_ID:"fixture-account",CLOUDFLARE_API_TOKEN:"fixture-token",STUDIO_STAGING_NEON_PROJECT_ID:"fixture-staging-project",STUDIO_STAGING_NEON_BRANCH_ID:"br-fixture-stage",STUDIO_STAGING_NEON_HOST:host,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME:"postgresql://trigenys_studio_staging_runtime:fixture@"+host+"/trigenys_studio_staging"};
+  const baseConfig={id:"a".repeat(32),name:"trigenys-studio-staging",origin:{scheme:"postgresql",host,port:5432,database:"trigenys_studio_staging",user:"trigenys_studio_staging_runtime"},caching:{disabled:true},origin_connection_limit:5};
+  const baseMarker={schemaVersion:1,provider:"cloudflare-hyperdrive",repository:repository.full_name,workerName:"trigenys-studio-staging-api",profile:"trigenys-studio-staging",hyperdriveName:"trigenys-studio-staging",binding:"HYPERDRIVE",id:baseConfig.id,environment:"staging"};
+  let marker=baseMarker,configs=[baseConfig];
+  const original=globalThis.fetch,calls=[];
+  globalThis.fetch=async (input,init={})=>{
+    const url=new URL(String(input)),method=init.method||"GET";calls.push({path:url.pathname,method});
+    assert.equal(method,"GET");
+    if(url.pathname.endsWith("/contents/.appfactory/hyperdrive.staging.json")){
+      assert.equal(url.searchParams.get("ref"),revision);
+      return marker?Response.json({sha:"c".repeat(40),encoding:"base64",content:Buffer.from(JSON.stringify(marker)).toString("base64")}):new Response("",{status:404});
+    }
+    if(url.pathname.endsWith("/hyperdrive/configs"))return Response.json({success:true,result:configs});
+    throw Error("Unexpected provider call");
+  };
+  const qualify=()=>qualifyStudioStagingHyperdriveBeforeRelease("token",env,repository,revision);
+  try{
+    assert.equal(await qualify(),baseConfig.id);
+    for(const invalid of [null,{...baseMarker,id:"d".repeat(32)},{...baseMarker,environment:"production"}]){
+      marker=invalid;await assert.rejects(qualify());
+    }
+    marker=baseMarker;
+    for(const invalid of [[],[baseConfig,baseConfig],[{...baseConfig,origin:{...baseConfig.origin,user:"trigenys_studio_owner"}}],[{...baseConfig,caching:{disabled:false}}]]){
+      configs=invalid;await assert.rejects(qualify());
+    }
+    assert.ok(calls.every(c=>c.method==="GET"&&!c.path.includes("/workers/scripts")));
+  }finally{globalThis.fetch=original;}
+});
