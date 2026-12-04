@@ -5,7 +5,7 @@ import { authenticateStudioStagingMigration, validateStudioStagingMigrationInten
 import { issueDatabaseLease, DatabaseLeaseError } from "./database-lease";
 import { authenticateStudioBuildQualification } from "./auth";
 import { qualifyStudioStagingBuildFromGitHub } from "./studio-staging-build-reader";
-import { prepareStudioStagingReadiness, prepareStudioStagingReleaseEvidence } from "./studio-staging-readiness";
+import { StudioQualificationPhaseError, prepareStudioStagingReadiness, prepareStudioStagingReleaseEvidence } from "./studio-staging-readiness";
 import { hasEmptyRequestBody } from "./empty-request-body";
 import { provisionApprovedNeon, NeonProvisioningError } from "./neon-provisioning";
 import { listSecretNames, putSecret } from "./brownfield-worker";
@@ -1454,6 +1454,7 @@ export default {
           "STUDIO_STAGING_REVISION_INVALID","STUDIO_STAGING_REVISION_STALE","STUDIO_STAGING_REPOSITORY_INVALID",
           "STUDIO_STAGING_R2_MARKER_INVALID","STAGING_CONFIG_NOT_ISOLATED",
           "STUDIO_DB_RECEIPT_UNQUALIFIED","STUDIO_RELEASE_INPUTS_MISMATCH"]);
+        if(error instanceof StudioQualificationPhaseError)return receipt({error:error.message,phase:error.phase},503);
         return receipt({error:known.has(code)?code:"STUDIO_BUILD_QUALIFICATION_UNAVAILABLE"},503);
       }
     }

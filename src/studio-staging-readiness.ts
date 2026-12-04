@@ -1,9 +1,42 @@
 import type { Env } from "./types";
 import { createGitHubAppJwt } from "./github";
 import { qualifyStudioStagingBuildFromGitHub } from "./studio-staging-build-reader";
+import { verifyStudioStagingBuildEvidence } from "./studio-staging-build-evidence";
 import { prepareStudioStagingReleaseInputs } from "./studio-staging-release-preflight";
 import { readStudioMigrationContinuity, readStudioFreshDbReceipt, withStudioReadAuthority, withStudioDbEvidenceReader } from "./roadmap-reader";
 
+type QualificationPhase = "AUTHORITY" | "BUILD" | "MIGRATION" | "RESOURCES" | "DATABASE";
+const SAFE_PHASE_CODES = new Set([
+  "STUDIO_BUILD_AUTHORITY_INVALID", "STUDIO_BUILD_RUN_UNQUALIFIED", "STUDIO_BUILD_ARTIFACT_UNQUALIFIED",
+  "STUDIO_BUILD_WRAPPER_MISMATCH", "STUDIO_BUILD_MANIFEST_MISMATCH", "STUDIO_BUILD_ARCHIVE_MISMATCH",
+  "STUDIO_BUILD_EVIDENCE_INVALID", "ROADMAP_DENIED", "ROADMAP_INVALID", "ROADMAP_UNAVAILABLE",
+  "STUDIO_RELEASE_REVISION_INVALID", "STUDIO_RELEASE_BUILD_MISMATCH", "STUDIO_RELEASE_MIGRATION_MISMATCH",
+  "STUDIO_RELEASE_CONFIG_MISMATCH", "STUDIO_MIGRATION_SOURCE_CHANGED", "STUDIO_STAGING_FILE_UNQUALIFIED",
+  "STUDIO_STAGING_REVISION_INVALID", "STUDIO_STAGING_REVISION_STALE", "STUDIO_STAGING_REPOSITORY_INVALID",
+  "STUDIO_STAGING_R2_MARKER_INVALID", "STAGING_CONFIG_NOT_ISOLATED", "STUDIO_DB_RECEIPT_UNQUALIFIED",
+  "STUDIO_RELEASE_INPUTS_MISMATCH", "HYPERDRIVE_STAGING_RECOVERY_REQUIRED",
+  "HYPERDRIVE_STAGING_PROFILE_NOT_QUALIFIED", "HYPERDRIVE_DATABASE_PROFILE_NOT_FOUND",
+  "HYPERDRIVE_MARKER_INVALID", "HYPERDRIVE_MARKER_MISMATCH", "HYPERDRIVE_NAME_AMBIGUOUS",
+  "R2_STAGING_RECOVERY_REQUIRED", "R2_STAGING_OWNERSHIP_REQUIRED", "R2_STAGING_BUCKET_NOT_QUALIFIED",
+  "R2_STAGING_PUBLIC_ACCESS_UNQUALIFIED", "CLOUDFLARE_R2_ACCESS_DENIED", "CLOUDFLARE_R2_API_ERROR",
+  "CLOUDFLARE_R2_TOKEN_REQUIRED", "CLOUDFLARE_RESOURCE_TOKEN_REQUIRED", "CLOUDFLARE_ACCOUNT_ID_REQUIRED"
+]);
+export class StudioQualificationPhaseError extends Error {
+  constructor(readonly phase:QualificationPhase, error:unknown) {
+    const candidate=error instanceof Error?error.message:"";
+    const typedCode=error instanceof Error?(error as Error & {code?:unknown}).code:undefined;
+    super(typeof typedCode==="string"&&SAFE_PHASE_CODES.has(typedCode)?typedCode:
+      SAFE_PHASE_CODES.has(candidate)?candidate:"STUDIO_QUALIFICATION_"+phase+"_UNAVAILABLE");
+    this.name="StudioQualificationPhaseError";
+  }
+}
+async function inPhase<T>(phase:QualificationPhase, work:()=>Promise<T>):Promise<T>{
+  try{return await work();}
+  catch(error){
+    if(error instanceof StudioQualificationPhaseError)throw error;
+    throw new StudioQualificationPhaseError(phase,error);
+  }
+}
 type Build=Awaited<ReturnType<typeof qualifyStudioStagingBuildFromGitHub>>;
 type Migration=Awaited<ReturnType<typeof readStudioMigrationContinuity>>;
 type Inputs=Awaited<ReturnType<typeof prepareStudioStagingReleaseInputs>>;
@@ -19,16 +52,16 @@ interface ReadinessDependencies {
  */
 export async function qualifyStudioStagingReadiness(revision:string,deps:ReadinessDependencies){
   if(!/^[a-f0-9]{40}$/.test(revision))throw Error("STUDIO_RELEASE_REVISION_INVALID");
-  const build=await deps.build(revision);
+  const build=await inPhase("BUILD",()=>deps.build(revision));
   if(build.status!=="VERIFIED_OFFLINE_BUILD_ONLY"||build.revision!==revision||
     build.repository!=="Trigenys/trigenys-studio"||build.deploymentAuthorized!==false||
     build.liveBindingsVerified!==false||!/^[a-f0-9]{64}$/.test(build.sourceConfigSha256))
     throw Error("STUDIO_RELEASE_BUILD_MISMATCH");
-  const migration=await deps.migration(revision);
+  const migration=await inPhase("MIGRATION",()=>deps.migration(revision));
   if(migration.status!=="MIGRATION_SOURCE_CONTINUITY_ONLY"||migration.revision!==revision||migration.liveDatabaseVerified!==false)
     throw Error("STUDIO_RELEASE_MIGRATION_MISMATCH");
   // Live provider readback last; preflight rechecks current main before return.
-  const inputs=await deps.inputs(revision);
+  const inputs=await inPhase("RESOURCES",()=>deps.inputs(revision));
   if(inputs.status!=="QUALIFIED_INPUTS_ONLY"||inputs.revision!==revision||inputs.repository!==build.repository||
     inputs.environment!=="staging"||inputs.worker!=="trigenys-studio-staging-api"||
     inputs.sourceConfigSha256!==build.sourceConfigSha256||!/^[a-f0-9]{64}$/.test(inputs.configSha256))
@@ -69,7 +102,7 @@ export async function qualifyStudioStagingReleaseEvidence(revision:string,deps:{
     ready.worker!=="trigenys-studio-staging-api"||ready.resourceReadbackVerified!==true||
     ready.liveBindingsVerified!==false||ready.deploymentAuthorized!==false)
     throw Error("STUDIO_RELEASE_INPUTS_MISMATCH");
-  const database=await deps.database(revision);
+  const database=await inPhase("DATABASE",()=>deps.database(revision));
   const checked=typeof database.checkedAt==="string"?Date.parse(database.checkedAt):NaN;
   const observed=now();
   if(database.status!=="VERIFIED_FRESH_STAGING_DB_RECEIPT"||database.revision!==revision||
@@ -83,14 +116,18 @@ export async function qualifyStudioStagingReleaseEvidence(revision:string,deps:{
     liveBindingsVerified:false as const,deploymentAuthorized:false as const};
 }
 export async function prepareStudioStagingReleaseEvidence(revision:string,env:Env){
-  return withStudioDbEvidenceReader(revision,()=>createGitHubAppJwt(env),reader=>
+  return inPhase("AUTHORITY",()=>withStudioDbEvidenceReader(revision,()=>createGitHubAppJwt(env),reader=>
     qualifyStudioStagingReleaseEvidence(revision,{
       readiness:sha=>qualifyStudioStagingReadiness(sha,{
-        build:ref=>qualifyStudioStagingBuildFromGitHub(ref,env),
+        build:async()=>{
+          const evidence=await reader.build();
+          const receipt=await verifyStudioStagingBuildEvidence(evidence.authority,evidence.bytes);
+          return {...receipt,sourceConfigSha256:evidence.authority.sourceConfigSha256};
+        },
         migration:()=>reader.continuity(),
         inputs:ref=>reader.inputs(token=>prepareStudioStagingReleaseInputs(token,env,ref))
       }),
       database:()=>reader.fresh()
     })
-  );
+  ));
 }
