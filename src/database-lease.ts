@@ -69,10 +69,15 @@ function leaseTarget(repository: string | undefined): LeaseTarget {
 export function issueDatabaseLease(
   env: Env,
   claims: GitHubOidcClaims,
-  payload: unknown
+  payload: unknown,
+  purpose: "legacy" | "reviewed-staging-migration" = "legacy"
 ): DatabaseLease {
   const staging = claims.repository === "Trigenys/trigenys-studio" &&
     claims.workflow_ref === "Trigenys/trigenys-studio/.github/workflows/appfactory-infrastructure-staging.yml@refs/heads/main";
+  if (purpose === "reviewed-staging-migration" && (!staging || claims.ref !== "refs/heads/main" ||
+      claims.event_name !== "push" || typeof claims.sha !== "string" || !/^[a-f0-9]{40}$/.test(claims.sha))) {
+    throw new DatabaseLeaseError(403,"DATABASE_LEASE_ENVIRONMENT_FORBIDDEN","Reviewed migration requires its exact staging push identity.");
+  }
   const target: LeaseTarget = staging ? {
     repository: "Trigenys/trigenys-studio", database: "trigenys_studio_staging",
     roleName: "trigenys_studio_staging_owner", envKey: "HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING"
@@ -92,7 +97,7 @@ export function issueDatabaseLease(
       "Repository identity mismatch."
     );
   }
-  if (staging && (claims.ref !== "refs/heads/main" || claims.event_name !== "workflow_dispatch" || body.environment !== "staging")) {
+  if (staging && (claims.ref !== "refs/heads/main" || claims.event_name !== (purpose === "reviewed-staging-migration" ? "push" : "workflow_dispatch") || body.environment !== "staging")) {
     throw new DatabaseLeaseError(403, "DATABASE_LEASE_ENVIRONMENT_FORBIDDEN", "Staging requires its exact manual workflow and explicit environment.");
   }
   if (Object.keys(body).some((key) => key !== "repository" && !(staging && key === "environment"))) {

@@ -12,7 +12,7 @@ const {issueDatabaseLease}=await import("data:text/javascript;base64,"+Buffer.fr
 const registry=fs.readFileSync("src/interservice-contracts.ts","utf8");
 const registryUrl="data:text/javascript;base64,"+Buffer.from(ts.transpileModule(registry,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString("base64");
 const authJs=ts.transpileModule(auth.replace('from "./interservice-contracts"','from "'+registryUrl+'"'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {authorizeDatabaseLeaseClaims,authorizeRoadmapRefreshClaims,authenticateRoadmapRefresh}=await import("data:text/javascript;base64,"+Buffer.from(authJs).toString("base64"));
+const {authorizeDatabaseLeaseClaims,authorizeRoadmapRefreshClaims,authenticateRoadmapRefresh,authorizeStudioStagingMigrationClaims,validateStudioStagingMigrationIntent}=await import("data:text/javascript;base64,"+Buffer.from(authJs).toString("base64"));
 
 const seoClaims={repository:"Trigenys/trigenys-seo-monitor"};
 const seoUrl="postgresql://seo_monitor_owner:test-not-a-real-password@ep-demo.c-6.eu-central-1.aws.neon.tech:5432/seo_monitor?sslmode=require";
@@ -228,4 +228,28 @@ test("roadmap refresh binds signed workflow, source, main ref, event and commit"
   assert.throws(()=>authorizeRoadmapRefreshClaims(base,"refs/heads/dev",sources));
   await assert.rejects(authenticateRoadmapRefresh("",{ENVIRONMENT:"development"},sources),e=>e.code==="AUTH_REQUIRED");
   await assert.rejects(authenticateRoadmapRefresh("x".repeat(16385),{},sources),e=>e.code==="ROADMAP_REFRESH_AUTH_INVALID");
+});
+
+test("reviewed staging migration keeps the legacy push denial and cannot select production",()=>{
+  const repository="Trigenys/trigenys-studio",ref="refs/heads/main";
+  const claims={repository,ref,workflow_ref:repository+"/.github/workflows/appfactory-infrastructure-staging.yml@"+ref,event_name:"push",sha:"a".repeat(40)};
+  const host="ep-stage.eu-central-1.aws.neon.tech";
+  const env={STUDIO_STAGING_NEON_PROJECT_ID:"stage",STUDIO_STAGING_NEON_BRANCH_ID:"br-stage",STUDIO_STAGING_NEON_HOST:host,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:"postgresql://trigenys_studio_staging_owner:fixture@"+host+"/trigenys_studio_staging"};
+  const body={repository,environment:"staging"};
+  assert.doesNotThrow(()=>authorizeStudioStagingMigrationClaims(claims,ref));
+  assert.throws(()=>authorizeDatabaseLeaseClaims(claims,ref));
+  assert.throws(()=>issueDatabaseLease(env,claims,body),{code:"DATABASE_LEASE_ENVIRONMENT_FORBIDDEN"});
+  assert.equal(issueDatabaseLease(env,claims,body,"reviewed-staging-migration").database,"trigenys_studio_staging");
+  for(const patch of [{ref:"refs/heads/dev"},{event_name:"workflow_dispatch"},{sha:undefined},{repository:"Trigenys/other"},{workflow_ref:repository+"/.github/workflows/appfactory-infrastructure.yml@"+ref}]){
+    assert.throws(()=>authorizeStudioStagingMigrationClaims({...claims,...patch},ref),{code:"STUDIO_STAGING_MIGRATION_FORBIDDEN"});
+    assert.throws(()=>issueDatabaseLease(env,{...claims,...patch},body,"reviewed-staging-migration"),{code:"DATABASE_LEASE_ENVIRONMENT_FORBIDDEN"});
+  }
+  assert.throws(()=>issueDatabaseLease(env,claims,{...body,environment:"production"},"reviewed-staging-migration"),{code:"DATABASE_LEASE_ENVIRONMENT_FORBIDDEN"});
+  const intent={schemaVersion:1,contract:"studio-staging-migration:v1",repository,environment:"staging",database:"trigenys_studio_staging",recipe:"drizzle-migrate"};
+  assert.doesNotThrow(()=>validateStudioStagingMigrationIntent(intent));
+  for(const bad of [{...intent,database:"trigenys_studio"},{...intent,extra:true},null])assert.throws(()=>validateStudioStagingMigrationIntent(bad),{code:"STUDIO_STAGING_MIGRATION_INTENT_INVALID"});
+  const route=router.slice(router.indexOf('url.pathname === "/infrastructure/database-lease/studio-staging/migrate"'),router.indexOf('url.pathname === "/infrastructure/database-lease")'));
+  assert.match(route,/getRepositoryHeadSha\(token,repository\)!==claims.sha/);
+  assert.ok(route.indexOf("validateStudioStagingMigrationIntent(intent)")<route.indexOf("issueDatabaseLease(env,claims,body"));
+  assert.match(auth,/GITHUB_OIDC_AUDIENCE:"appfactory-studio-staging-migration"/);
 });

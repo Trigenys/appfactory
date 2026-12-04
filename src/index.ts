@@ -1,6 +1,7 @@
 import { AuthenticationError, authenticateInterserviceSecret, authenticateDatabaseLease, authenticateNeonProvisioning, authenticateInfrastructureMutation, authenticateMutation, type GitHubOidcClaims } from "./auth";
 import { authenticateD1Documents, authenticateStudioStagingR2, validateStudioStagingR2Intent, STUDIO_R2_INTENT_PATH } from "./auth";
 import { handleD1DocumentRequest, D1BrokerError } from "./d1-document-broker";
+import { authenticateStudioStagingMigration, validateStudioStagingMigrationIntent, STUDIO_STAGING_MIGRATION_INTENT_PATH } from "./auth";
 import { issueDatabaseLease, DatabaseLeaseError } from "./database-lease";
 import { provisionApprovedNeon, NeonProvisioningError } from "./neon-provisioning";
 import { listSecretNames, putSecret } from "./brownfield-worker";
@@ -1418,6 +1419,38 @@ export default {
         }
         // Never log bearer tokens, D1 record values, or provider responses.
         return json({error:"D1_DOCUMENT_OPERATION_FAILED"}, 502);
+      }
+    }
+
+    if (request.method === "POST" && url.pathname === "/infrastructure/database-lease/studio-staging/migrate") {
+      try {
+        const claims = await authenticateStudioStagingMigration(request,env);
+        const body:unknown = await request.json();
+        if (!body || typeof body !== "object" || Array.isArray(body) ||
+            Object.keys(body).length !== 2 ||
+            (body as Record<string,unknown>).repository !== claims.repository ||
+            (body as Record<string,unknown>).environment !== "staging")
+          return json({error:"DATABASE_LEASE_INVALID_REQUEST"},400);
+        const token=await getInstallationToken(env);
+        const repository=await repositoryByFullName(token,"Trigenys/trigenys-studio");
+        if(repository.full_name!=="Trigenys/trigenys-studio"||repository.default_branch!=="main"||
+           await getRepositoryHeadSha(token,repository)!==claims.sha)
+          return json({error:"STUDIO_STAGING_MIGRATION_REVISION_STALE"},409);
+        const file=await readGitHubFile(token,repository,STUDIO_STAGING_MIGRATION_INTENT_PATH,claims.sha);
+        let intent:unknown;
+        try {
+          if(!file||file.encoding!=="base64"||file.content.length>4096)throw Error("intent");
+          intent=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(file.content.replace(/\s/g,"")),c=>c.charCodeAt(0))));
+        }catch{return json({error:"STUDIO_STAGING_MIGRATION_INTENT_INVALID"},403);}
+        validateStudioStagingMigrationIntent(intent);
+        const lease=issueDatabaseLease(env,claims,body,"reviewed-staging-migration");
+        return new Response(JSON.stringify(lease),{status:200,headers:{
+          "content-type":"application/json; charset=utf-8","cache-control":"no-store, private","pragma":"no-cache","x-content-type-options":"nosniff"
+        }});
+      }catch(error){
+        if(error instanceof AuthenticationError||error instanceof DatabaseLeaseError)
+          return json({error:error.code},error.status);
+        return json({error:"STUDIO_STAGING_MIGRATION_LEASE_FAILED"},503);
       }
     }
 
