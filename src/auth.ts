@@ -557,3 +557,22 @@ export function validateStudioStagingMigrationIntent(value:unknown):void {
      !Object.entries(expected).every(([key,v])=>(value as Record<string,unknown>)[key]===v))
     throw new AuthenticationError(403,"STUDIO_STAGING_MIGRATION_INTENT_INVALID","Reviewed staging migration declaration is missing or invalid.");
 }
+
+
+/** Read-only Studio build evidence probe. No infrastructure, deployment or
+ * database authority is granted by this audience or workflow identity. */
+export function authorizeStudioBuildQualificationClaims(claims:GitHubOidcClaims,expectedRef:string):void {
+  const repository="Trigenys/trigenys-studio";
+  if(expectedRef!=="refs/heads/main"||claims.ref!==expectedRef||
+     claims.repository!==repository||
+     claims.workflow_ref!==repository+"/.github/workflows/studio-build-qualification.yml@"+expectedRef||
+     !["push","workflow_dispatch"].includes(claims.event_name??"")||
+     typeof claims.sha!=="string"||!(/^[a-f0-9]{40}$/).test(claims.sha))
+    throw new AuthenticationError(403,"STUDIO_BUILD_QUALIFICATION_FORBIDDEN","Only the exact Studio build qualification workflow on main is allowed.");
+}
+export async function authenticateStudioBuildQualification(request:Request,env:Env):Promise<GitHubOidcClaims>{
+  const {claims,expectedRef}=await verifyOidcToken(request,{...env,ENVIRONMENT:"production",
+    GITHUB_OIDC_AUDIENCE:"appfactory-studio-build-qualification",GITHUB_OIDC_REF:"refs/heads/main"});
+  authorizeStudioBuildQualificationClaims(claims,expectedRef);
+  return claims;
+}
