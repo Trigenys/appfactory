@@ -4,7 +4,7 @@ import test from "node:test";
 import ts from "typescript";
 const source=fs.readFileSync("src/roadmap-reader.ts","utf8");
 const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot,decodeReconciliationArchive,validateReconciliationSnapshot,readStudioBuildEvidence,readStudioMigrationContinuity,verifyStudioDbReceiptEvidence,decodeStudioDbReceiptArchive}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
+const {readRoadmap,roadmapIssue,roadmapAppCredentials,probeReconciliationPilot,decodeReconciliationArchive,validateReconciliationSnapshot,readStudioBuildEvidence,readStudioMigrationContinuity,verifyStudioDbReceiptEvidence,decodeStudioDbReceiptArchive,readStudioFreshDbReceipt}=await import("data:text/javascript;base64,"+Buffer.from(code).toString("base64"));
 const sha="a".repeat(40);
 const response=(x,headers={})=>new Response(JSON.stringify(x),{headers});
 const file=x=>response({type:"file",encoding:"base64",content:Buffer.from(JSON.stringify(x)).toString("base64")});
@@ -315,12 +315,12 @@ test("Studio evidence reader fails closed on missing grants, drift, foreign arti
 
 
 function migrationContinuityFixture({changed=false,truncated=false,badJob=false,missing=false,drift=false}={}){
-  const revision="a".repeat(40),baseline="de68c0baed0fb05d514194cf1f9ba585c2774bfc";
+  const revision="a".repeat(40),baseline="5b90b87b2e6cb23ac5982ad1750e6eb34fb6832e";
   const repository={id:123,full_name:"Trigenys/trigenys-studio",default_branch:"main"};
   const root="/repos/"+repository.full_name;
   const workflow=".github/workflows/appfactory-infrastructure-staging.yml";
-  const paths=["package.json","package-lock.json","services/api/package.json","services/api/drizzle.config.ts","services/api/drizzle","services/api/src/db","services/api/scripts/migrate-staging.ts",workflow,".appfactory/staging-migration-request.json"];
-  const run={id:47308469787,run_attempt:1,head_sha:baseline,path:workflow,event:"push",head_branch:"main",status:"completed",conclusion:"success",repository,head_repository:repository};
+  const paths=["package.json","package-lock.json","services/api/package.json","services/api/drizzle.config.ts","services/api/drizzle","services/api/src/db","services/api/scripts/migrate-staging.ts","services/api/scripts/staging-db-readiness.ts","services/api/scripts/verify-staging-db.ts",workflow,".appfactory/staging-migration-request.json"];
+  const run={id:47357163693,run_attempt:1,head_sha:baseline,path:workflow,event:"push",head_branch:"main",status:"completed",conclusion:"success",repository,head_repository:repository};
   let heads=0;
   const fetcher=async(input,init)=>{
     const url=new URL(String(input)),p=url.pathname;
@@ -333,8 +333,8 @@ function migrationContinuityFixture({changed=false,truncated=false,badJob=false,
     assert.equal(init.method,"GET");
     if(p===root)return response(repository);
     if(p===root+"/git/ref/heads/main")return response({object:{sha:drift&&heads++>0?"d".repeat(40):revision}});
-    if(p===root+"/actions/runs/47308469787")return response(run);
-    if(p===root+"/actions/jobs/144957471857")return response({id:144957471857,run_id:run.id,head_sha:baseline,name:"Apply reviewed staging-only schema migrations",status:"completed",conclusion:badJob?"failure":"success",steps:[{name:"Lease, validate, migrate, verify journal and runtime grant metadata",status:"completed",conclusion:"success"}]});
+    if(p===root+"/actions/runs/47357163693/attempts/1")return response(run);
+    if(p===root+"/actions/jobs/145124727411")return response({id:145124727411,run_id:run.id,head_sha:baseline,name:"Apply reviewed staging-only schema migrations",status:"completed",conclusion:badJob?"failure":"success",steps:[{name:"Lease, validate, migrate, verify journal and runtime grant metadata",status:"completed",conclusion:"success"}]});
     if(p===root+"/git/commits/"+baseline)return response({sha:baseline,tree:{sha:"b".repeat(40)}});
     if(p===root+"/git/commits/"+revision)return response({sha:revision,tree:{sha:"c".repeat(40)}});
     if(p===root+"/git/trees/"+"b".repeat(40)||p===root+"/git/trees/"+"c".repeat(40)){
@@ -354,7 +354,7 @@ test("Studio migration source continuity verifies the exact successful migration
   const result=await readStudioMigrationContinuity(f.revision,async()=>"jwt",f.fetcher);
   assert.equal(result.status,"MIGRATION_SOURCE_CONTINUITY_ONLY");
   assert.equal(result.baseline,f.baseline);
-  assert.equal(result.pathsChecked,9);
+  assert.equal(result.pathsChecked,11);
   assert.equal(result.liveDatabaseVerified,false);
 });
 test("Studio migration continuity rejects changed migration tree, missing path, truncated inventory, failed job and changed main",async()=>{
@@ -400,5 +400,54 @@ test("Studio DB receipt fails closed on stale or mismatched evidence and unexpec
   ]){
     const f=await studioDbReceiptFixture(options);
     await assert.rejects(verifyStudioDbReceiptEvidence(f.authority,f.bytes,f.now));
+  }
+});
+
+
+async function freshDbReaderFixture({pending=false,foreign=false,rerun=false,stale=false,wrongWorkflow=false,duplicate=false}={}){
+  const base=migrationContinuityFixture(),revision=base.revision;
+  const journalSha256="cd6d8975a3ba232b05c6ebb7423a011a4ac281236236e3d30145ec594e16c09e";
+  const f=await studioDbReceiptFixture({receipt:{journalSha256,...(stale?{checkedAt:"2026-12-04T11:40:00Z"}:{})},job:stale?{started_at:"2026-12-04T11:39:00Z",completed_at:"2026-12-04T11:41:00Z"}:{}});
+  const run=f.authority.run,job=f.authority.job,artifact=f.authority.artifact;
+  if(foreign)artifact.workflow_run.head_repository_id=999;
+  let detailReads=0,downloads=0;
+  const fetcher=async(input,init)=>{
+    const u=new URL(String(input)),p=u.pathname;
+    if(u.hostname==="fixture.blob.core.windows.net"){
+      assert.equal(init.headers,undefined);downloads++;
+      return new Response(f.bytes);
+    }
+    const root="/repos/Trigenys/trigenys-studio";
+    if(p===root+"/contents/.github/workflows/appfactory-infrastructure-staging.yml"){
+      assert.equal(u.searchParams.get("ref"),revision);
+      return response({type:"file",encoding:"base64",content:Buffer.from("reviewed workflow").toString("base64"),sha:wrongWorkflow?"b".repeat(40):f.authority.workflowBlobSha});
+    }
+    if(p===root+"/actions/workflows/appfactory-infrastructure-staging.yml/runs"){
+      assert.equal(u.searchParams.get("head_sha"),revision);
+      const runs=pending?[run,{...run,id:45,status:"in_progress",conclusion:null}]:duplicate?[run,run]:[run];
+      return response({total_count:runs.length,workflow_runs:runs});
+    }
+    if(p===root+"/actions/runs/44")return response({...run,run_attempt:rerun&&detailReads++>0?2:1});
+    if(p===root+"/actions/runs/44/attempts/1/jobs")return response({total_count:1,jobs:[job]});
+    if(p===root+"/actions/jobs/45")return response(job);
+    if(p===root+"/actions/runs/44/artifacts")return response({total_count:1,artifacts:[artifact]});
+    if(p===root+"/actions/artifacts/55/zip")return new Response(null,{status:302,headers:{location:"https://fixture.blob.core.windows.net/receipt"}});
+    return base.fetcher(input,init);
+  };
+  return {revision,fetcher,now:f.now,downloads:()=>downloads};
+}
+test("Studio fresh DB reader checks source continuity, exact run attempt and independent pinned journal digest",async()=>{
+  const f=await freshDbReaderFixture();
+  const result=await readStudioFreshDbReceipt(f.revision,async()=>"jwt",f.fetcher,f.now);
+  assert.equal(result.status,"VERIFIED_FRESH_STAGING_DB_RECEIPT");
+  assert.equal(result.migrations,15);
+  assert.equal(result.deploymentAuthorized,false);
+  assert.equal(f.downloads(),1);
+});
+test("Studio fresh DB reader refuses pending newer runs, foreign artifacts, wrong workflow, duplicates, stale receipts and concurrent reruns",async()=>{
+  for(const opts of [{pending:true},{foreign:true},{wrongWorkflow:true},{duplicate:true},{stale:true},{rerun:true}]){
+    const f=await freshDbReaderFixture(opts);
+    await assert.rejects(readStudioFreshDbReceipt(f.revision,async()=>"jwt",f.fetcher,f.now));
+    if(opts.pending||opts.foreign||opts.wrongWorkflow||opts.duplicate)assert.equal(f.downloads(),0);
   }
 });
