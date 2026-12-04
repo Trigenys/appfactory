@@ -66,6 +66,34 @@ AppFactory's own [workflow](.github/workflows/project-automation.yml) and [opt-i
 
 **Reliability and boundaries:** the native queue retains up to 100 pending jobs; uncertain writes are checked by exact readback rather than blindly repeated. A rerun can resynchronize an already completed issue, but unattended retry and exactly-once delivery are not guaranteed. Advanced main revisions or changed issue snapshots block new mutations until reviewed again. Implementation acceptance is not deployment or operational acceptance. The runtime reuses GitHub Actions and existing Project authorization, with no additional infrastructure or secrets.
 
+## Infrastructure capability registry — reuse before implementing
+
+**Agent and maintainer entry point (verified 2026-12-04).** Before adding an infrastructure workflow, credential broker, provider adapter or deployment recipe, inspect this registry and the linked implementation. Prefer an existing qualified contract (RAIDER); if the product is outside its approved scope, propose a reviewed extension rather than duplicating the mechanism or treating a pilot as a general authorization.
+
+Status legend: **Qualified** = operational evidence for the stated scope; **Implemented** = code merged, possibly deployed, but the stated end-to-end operation is not yet qualified; **Disabled** = deliberately unavailable for execution. These labels are not interchangeable.
+
+| Capability | Status and scope | Reuse / evidence |
+| --- | --- | --- |
+| Isolated Neon staging database | **Qualified — Studio pilot only.** Separate project, database and owner/runtime identities; runtime cannot create schemas or tables. | [Neon provisioner](src/neon-provisioning.ts), [Studio tracking](https://github.com/Trigenys/trigenys-studio/issues/66). |
+| Environment-aware Hyperdrive | **Qualified — Studio staging.** Dedicated runtime-role origin and ownership marker; separate production identity. | [Hyperdrive implementation](src/hyperdrive.ts), [TypeScript runtime](docs/typescript-worker-runtime.md), [#211](https://github.com/Trigenys/appfactory/issues/211). |
+| Private R2 preparation | **Qualified — Studio staging.** Dedicated private bucket, managed public domain disabled, no custom domains; ownership readback verified. Existing R2 provisioning primitives are reusable; this staging authorization is fixed to Studio. | [R2 implementation](src/r2-provisioning.ts), [#243](https://github.com/Trigenys/appfactory/pull/243), [successful reconciliation](https://github.com/Trigenys/trigenys-studio/actions/runs/47215173198). |
+| Declarative infrastructure reconciliation | **Qualified — R2 pilot.** A reviewed main-branch declaration triggers the existing OIDC-protected workflow. Exact repository/workflow/revision and ownership checks remain authoritative. Event-driven, not a continuous drift controller. | [#243](https://github.com/Trigenys/appfactory/pull/243), [Studio #111](https://github.com/Trigenys/trigenys-studio/pull/111). |
+| Reviewed PostgreSQL migration authorization | **Implemented and deployed — Studio staging only.** Existing lease mechanism, separate audience and exact reviewed current revision; cannot select production. Migration itself still awaiting successful live qualification. | [Lease implementation](src/database-lease.ts), [#244](https://github.com/Trigenys/appfactory/pull/244), [Studio #113](https://github.com/Trigenys/trigenys-studio/pull/113). |
+| TypeScript staging release qualification | **Implemented — not a deployed staging Worker.** Existing reusable configuration qualifier plus strict Studio first-release contract. Actual deployment wiring and smoke tests still pending; production recipe must not be used for staging. | [Staging recipe](src/typescript-staging-recipe.ts), [#245](https://github.com/Trigenys/appfactory/pull/245), [runtime contract](docs/typescript-worker-runtime.md). |
+| Private workflow dispatch broker | **Disabled for execution.** Fixed Studio pilot contract and durable claim/run tracking; provider preflight only. No generic workflow dispatch, arbitrary target, public execution interface or automatic retry of uncertain outcomes. | [Contract](src/workflow-dispatch.ts), [Coordinator](src/workflow-dispatch-coordinator.ts), [#238](https://github.com/Trigenys/appfactory/pull/238), [#242](https://github.com/Trigenys/appfactory/pull/242). |
+| Access interservice identity / Radar | **Not yet qualified for Studio-to-Editorial.** Existing staging integration contract still needs isolated Worker and actual read-only acceptance; no production-to-staging connection or publication permission implied. | [#211](https://github.com/Trigenys/appfactory/issues/211), [Studio #66](https://github.com/Trigenys/trigenys-studio/issues/66). |
+
+### Adoption and operating boundaries
+
+- Start from the existing product infrastructure workflow and canonical ownership markers; do not copy credentials, construct arbitrary provider requests, or remove staging guards to make a workflow succeed.
+- Prefer reviewed declarative changes and CI reconciliation over asking a maintainer to execute a routine CLI command. Do not equate this with permission to dispatch arbitrary workflows or bypass approval boundaries.
+- Keep provider authorization separated: R2 provisioning uses its dedicated Cloudflare secret, not an enlarged Worker/Pages/D1 token. Bucket creation requires account-level R2 authorization; the Studio contract narrows its use in application code. Secret values never belong in the repository or logs.
+- The migration lease authorizes access to a preconfigured staging owner connection for the approved operation; it does not mint a temporary PostgreSQL role or guarantee provider-side credential expiry. Keep migration and runtime roles separate, enforce certificate-verified TLS and verify actual target, history and permissions. Do not use the owner credential in the deployed Worker.
+- Readiness gates: validate exact CI revision, active deployment (where applicable), provider readback, ownership marker, application permissions and smoke tests. Never declare a capability qualified merely because code or a PR exists.
+- **Documentation handoff:** any agent adding or extending an AppFactory capability should update this registry and the relevant contract documentation in the delivery PR, record scope, maturity, known limits and links to tests/evidence, and update the status only after verification. Do not open a parallel service for a capability already owned by AppFactory without recording the gap.
+
+Current pilot follow-up: finish the Studio schema migration, independently qualify runtime access, wire and qualify the isolated Worker release, then test the Radar interservice read-only integration. Progress and acceptance evidence live in [AppFactory #211](https://github.com/Trigenys/appfactory/issues/211) and [Studio #66](https://github.com/Trigenys/trigenys-studio/issues/66).
+
 ## Delivery architecture
 
 ```mermaid
@@ -423,7 +451,7 @@ markers:    .appfactory/worker-infrastructure.staging.json
             .appfactory/hyperdrive.staging.json
 ```
 
-Database credentials still live only in AppFactory's central `HYPERDRIVE_DATABASE_PROFILES`; callers never submit host/user/password fields.
+Hyperdrive database credentials are resolved from AppFactory-owned profiles and configured secrets; callers never submit host/user/password fields. The separate, explicitly authorized migration lease is a controlled exception that returns an approved connection to its trusted migration job; it is not a general credential API. See the [infrastructure capability registry](#infrastructure-capability-registry--reuse-before-implementing).
 
 ## Security Assurance
 
