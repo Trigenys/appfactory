@@ -71,6 +71,6 @@ export async function prepareStudioStagingReleaseInputs(token: string, env: Env,
     head: () => getRepositoryHeadSha(token, repository),
     read: (path, sha) => readGitHubFile(token, repository, path, sha),
     hyperdrive: sha => qualifyStudioStagingHyperdriveBeforeRelease(token, env, repository, sha),
-    r2: marker => qualifyOwnedStudioStagingR2BeforeRelease(env, marker, {fetch})
+    r2: marker => qualifyOwnedStudioStagingR2BeforeRelease(env, marker, {fetch: (input, init) => fetch(input, init)})
   });
 }
