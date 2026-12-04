@@ -356,3 +356,66 @@ test("release package refuses unsupported layout, duplicate names, missing files
   const malformed=releaseTar();malformed[0]^=1;
   await assert.rejects(decodeStudioReleasePackage(gzipSync(malformed)),/STUDIO_RELEASE_PACKAGE_INVALID/);
 });
+
+
+const {planStudioAssets,uploadStudioAssets}=await import(data(compile(fs.readFileSync("src/studio-staging-assets.ts","utf8"))));
+const assetPackage=()=>({module:new Uint8Array([1]),sourceMap:new Uint8Array([2]),assets:new Map([
+  ["index.html",Buffer.from("identical")],["assets/index-fixture.js",Buffer.from("identical")],
+  ["assets/other.js",Buffer.from("identical")]
+])});
+const fixtureJwt="fixture.upload.token",completionJwt="fixture.complete.token";
+test("Studio asset manifest uses documented hash convention and MIME-safe deduplication",async()=>{
+  const plan=await planStudioAssets(assetPackage());
+  const expected=(await buildHash(Buffer.from(Buffer.from("identical").toString("base64")+"js"))).slice(0,32);
+  assert.equal(plan.manifest["/assets/index-fixture.js"].hash,expected);
+  assert.equal(plan.manifest["/assets/other.js"].hash,expected);
+  assert.notEqual(plan.manifest["/index.html"].hash,expected);
+  assert.equal(plan.byHash.size,2);
+  assert.equal(Object.keys(plan.manifest).length,3);
+  assert.equal(plan.total,27);
+});
+test("Studio asset uploader follows fixed target, known buckets and final completion receipt",async()=>{
+  const pkg=assetPackage(),plan=await planStudioAssets(pkg),hashes=[...plan.byHash.keys()],calls=[];
+  const fetcher=async(url,init)=>{
+    calls.push({url,init});
+    assert.equal(init.redirect,"manual");
+    if(calls.length===1){
+      assert.ok(url.endsWith("/scripts/trigenys-studio-staging-api/assets-upload-session"));
+      assert.deepEqual(JSON.parse(init.body).manifest,JSON.parse(JSON.stringify(plan.manifest)));
+      assert.equal(init.headers.authorization,"Bearer fixture-api");
+      return Response.json({success:true,result:{jwt:fixtureJwt,buckets:hashes.map(h=>[h])}});
+    }
+    assert.ok(url.endsWith("/workers/assets/upload?base64=true"));
+    assert.equal(init.headers.authorization,"Bearer "+fixtureJwt);
+    const hash=hashes[calls.length-2],part=init.body.get(hash);
+    assert.equal(await part.text(),plan.byHash.get(hash).encoded);
+    assert.equal(part.type,plan.byHash.get(hash).mime);
+    return Response.json({success:true,result:calls.length===3?{jwt:completionJwt}:{}},{status:calls.length===3?201:200});
+  };
+  const result=await uploadStudioAssets(pkg,{accountId:"a".repeat(32),apiToken:"fixture-api",fetcher});
+  assert.equal(result.completion,completionJwt);
+  assert.equal(result.assetCount,3);
+  assert.equal(calls.length,3);
+});
+test("asset uploader fails closed before content uploads for duplicate or foreign bucket hashes",async()=>{
+  const pkg=assetPackage(),plan=await planStudioAssets(pkg),hash=[...plan.byHash.keys()][0];
+  for(const buckets of [[[hash],[hash]],[["unknown"]],[[]]]){
+    let calls=0;
+    await assert.rejects(uploadStudioAssets(pkg,{accountId:"a".repeat(32),apiToken:"fixture",fetcher:async()=>{
+      calls++;return Response.json({success:true,result:{jwt:fixtureJwt,buckets}});
+    }}),/STUDIO_RELEASE_ASSETS_UNQUALIFIED/);
+    assert.equal(calls,1);
+  }
+  const result=await uploadStudioAssets(pkg,{accountId:"a".repeat(32),apiToken:"fixture",fetcher:async()=>Response.json({success:true,result:{jwt:completionJwt,buckets:[]}})});
+  assert.equal(result.completion,completionJwt);
+});
+test("asset uploader rejects redirects, uncertain completion and unsafe paths without retry",async()=>{
+  const pkg=assetPackage(),plan=await planStudioAssets(pkg),hash=[...plan.byHash.keys()][0];
+  let calls=0;
+  await assert.rejects(uploadStudioAssets(pkg,{accountId:"a".repeat(32),apiToken:"fixture",fetcher:async()=>{
+    calls++;return calls===1?Response.json({success:true,result:{jwt:fixtureJwt,buckets:[[hash]]}}):new Response(null,{status:302,headers:{location:"https://example.invalid"}});
+  }}),/STUDIO_RELEASE_ASSETS_UNQUALIFIED/);
+  assert.equal(calls,2);
+  pkg.assets.set("assets/../escape.js",Buffer.from("invalid"));
+  await assert.rejects(planStudioAssets(pkg),/STUDIO_RELEASE_ASSETS_UNQUALIFIED/);
+});
