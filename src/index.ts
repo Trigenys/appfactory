@@ -3,6 +3,8 @@ import { authenticateD1Documents, authenticateStudioStagingR2, validateStudioSta
 import { handleD1DocumentRequest, D1BrokerError } from "./d1-document-broker";
 import { authenticateStudioStagingMigration, validateStudioStagingMigrationIntent, STUDIO_STAGING_MIGRATION_INTENT_PATH } from "./auth";
 import { issueDatabaseLease, DatabaseLeaseError } from "./database-lease";
+import { authenticateStudioBuildQualification } from "./auth";
+import { qualifyStudioStagingBuildFromGitHub } from "./studio-staging-build-reader";
 import { provisionApprovedNeon, NeonProvisioningError } from "./neon-provisioning";
 import { listSecretNames, putSecret } from "./brownfield-worker";
 import {provisionInterserviceSecret,InterserviceSecretError} from "./interservice-secret";
@@ -1419,6 +1421,29 @@ export default {
         }
         // Never log bearer tokens, D1 record values, or provider responses.
         return json({error:"D1_DOCUMENT_OPERATION_FAILED"}, 502);
+      }
+    }
+
+    // Fixed read-only evidence receipt. Caller cannot select a repository,
+    // revision, artifact or credentials. No provider mutation or deployment.
+    if (request.method === "POST" && url.pathname === "/qualification/studio-staging/build") {
+      const receipt = (body:unknown,status:number) => new Response(JSON.stringify(body),{status,headers:{
+        "content-type":"application/json; charset=utf-8","cache-control":"no-store, private","pragma":"no-cache","x-content-type-options":"nosniff"
+      }});
+      try {
+        const claims = await authenticateStudioBuildQualification(request,env);
+        // No request payload is accepted; revision comes exclusively from signed claims.
+        if (request.body !== null) return receipt({error:"STUDIO_BUILD_QUALIFICATION_BODY_FORBIDDEN"},400);
+        const result = await qualifyStudioStagingBuildFromGitHub(claims.sha!,env);
+        return receipt(result,200);
+      } catch(error) {
+        if(error instanceof AuthenticationError)return receipt({error:error.code},error.status);
+        // Only fixed classifications, never provider text, URLs, credentials or archive bytes.
+        const code = error instanceof Error ? error.message : "";
+        const known = new Set(["STUDIO_BUILD_AUTHORITY_INVALID","STUDIO_BUILD_RUN_UNQUALIFIED",
+          "STUDIO_BUILD_ARTIFACT_UNQUALIFIED","STUDIO_BUILD_WRAPPER_MISMATCH","STUDIO_BUILD_MANIFEST_MISMATCH",
+          "STUDIO_BUILD_ARCHIVE_MISMATCH","STUDIO_BUILD_EVIDENCE_INVALID","ROADMAP_DENIED","ROADMAP_INVALID","ROADMAP_UNAVAILABLE"]);
+        return receipt({error:known.has(code)?code:"STUDIO_BUILD_QUALIFICATION_UNAVAILABLE"},503);
       }
     }
 
