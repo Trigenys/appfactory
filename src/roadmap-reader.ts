@@ -480,9 +480,12 @@ async function studioDigest(bytes:Uint8Array){
  * Result is raw evidence for the independent verifier, not an authorization.
  */
 export async function readStudioBuildEvidence(revision:string,mintAppJwt:()=>Promise<string>,fetcher:typeof fetch=(...a)=>fetch(...a),now=Date.now()){
-  const path="/repos/"+STUDIO_BUILD_REPO;
   if(!SHA.test(revision))throw new ReadError("invalid");
-  const {token,repository}=await studioReadAuthority(mintAppJwt,fetcher);
+  return readStudioBuildEvidenceWithAuthority(revision,await studioReadAuthority(mintAppJwt,fetcher),fetcher,now);
+}
+async function readStudioBuildEvidenceWithAuthority(revision:string,authority:StudioReadAuthority,fetcher:typeof fetch,now:number){
+  const path="/repos/"+STUDIO_BUILD_REPO;
+  const {token,repository}=authority;
   const current=async()=>{
     const ref=object((await request(fetcher,token,path+"/git/ref/heads/main")).data);
     if(object(ref.object).sha!==revision)throw new ReadError("invalid");
@@ -777,6 +780,7 @@ async function readStudioFreshDbReceiptWithAuthority(revision:string,authority:S
  * Fresh evidence always follows the independent continuity check.
  */
 export async function withStudioDbEvidenceReader<T>(revision:string,mintAppJwt:()=>Promise<string>,use:(reader:{
+  build:(now?:number)=>ReturnType<typeof readStudioBuildEvidenceWithAuthority>;
   continuity:()=>ReturnType<typeof readStudioMigrationContinuityWithAuthority>;
   fresh:(now?:number)=>ReturnType<typeof readStudioFreshDbReceiptWithAuthority>;
   inputs:<R>(read:(token:string)=>Promise<R>)=>Promise<R>;
@@ -786,6 +790,7 @@ export async function withStudioDbEvidenceReader<T>(revision:string,mintAppJwt:(
   let checked:ReturnType<typeof readStudioMigrationContinuityWithAuthority>|undefined;
   const continuity=()=>checked??=readStudioMigrationContinuityWithAuthority(revision,authority,fetcher);
   return use({
+    build:(now=Date.now())=>readStudioBuildEvidenceWithAuthority(revision,authority,fetcher,now),
     continuity,
     fresh:async(now=Date.now())=>{await continuity();return readStudioFreshDbReceiptWithAuthority(revision,authority,fetcher,now);},
     inputs:read=>read(authority.token)
