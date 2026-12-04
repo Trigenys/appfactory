@@ -119,3 +119,7 @@ When the repository carries an AppFactory Hyperdrive marker, the release deploys
   The deploy fails before calling Wrangler unless the placeholder appears exactly once; it is then replaced in the copy by the validated id, and the copy is removed on exit. The post-deploy check still verifies that the deployed `HYPERDRIVE` binding matches the marker.
 
 Commerce Factory is the first planned consumer of this runtime. Trigenys Studio is the first consumer of the npm-workspace variant.
+
+## First isolated Studio staging release — input preparation
+
+The internal `prepareStudioStagingReleaseInputs` adapter reuses the strict configuration qualifier. It reads the fixed configuration and ownership markers from the exact current Studio main revision, checks the dedicated Hyperdrive origin, role, disabled cache and connection limit without relying on an existing Worker, verifies R2 ownership and private domain state, and produces the qualified configuration plus SHA-256. Main is checked again after provider readback. Missing, stale, replaced or public resources fail closed without provider mutation. This is not a public route, authorization receipt, build attestation or deployment. The existing generic TypeScript staging refusal is deliberately retained. The next reviewed increment must qualify the exact build, migration receipt and release execution before allowing any deployment, then verify the deployed bindings and protected smoke tests.
