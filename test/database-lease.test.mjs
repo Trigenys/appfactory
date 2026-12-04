@@ -12,7 +12,7 @@ const {issueDatabaseLease}=await import("data:text/javascript;base64,"+Buffer.fr
 const registry=fs.readFileSync("src/interservice-contracts.ts","utf8");
 const registryUrl="data:text/javascript;base64,"+Buffer.from(ts.transpileModule(registry,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString("base64");
 const authJs=ts.transpileModule(auth.replace('from "./interservice-contracts"','from "'+registryUrl+'"'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {authorizeDatabaseLeaseClaims,authorizeRoadmapRefreshClaims,authenticateRoadmapRefresh,authorizeStudioStagingMigrationClaims,validateStudioStagingMigrationIntent}=await import("data:text/javascript;base64,"+Buffer.from(authJs).toString("base64"));
+const {authorizeDatabaseLeaseClaims,authorizeRoadmapRefreshClaims,authenticateRoadmapRefresh,authorizeStudioStagingMigrationClaims,validateStudioStagingMigrationIntent,authorizeStudioBuildQualificationClaims,authenticateStudioBuildQualification}=await import("data:text/javascript;base64,"+Buffer.from(authJs).toString("base64"));
 
 const seoClaims={repository:"Trigenys/trigenys-seo-monitor"};
 const seoUrl="postgresql://seo_monitor_owner:test-not-a-real-password@ep-demo.c-6.eu-central-1.aws.neon.tech:5432/seo_monitor?sslmode=require";
@@ -252,4 +252,24 @@ test("reviewed staging migration keeps the legacy push denial and cannot select 
   assert.match(route,/getRepositoryHeadSha\(token,repository\)!==claims.sha/);
   assert.ok(route.indexOf("validateStudioStagingMigrationIntent(intent)")<route.indexOf("issueDatabaseLease(env,claims,body"));
   assert.match(auth,/GITHUB_OIDC_AUDIENCE:"appfactory-studio-staging-migration"/);
+});
+
+
+test("Studio read-only qualification is scoped to its exact signed main workflow and cannot use legacy mutation identity",async()=>{
+  const repository="Trigenys/trigenys-studio",ref="refs/heads/main";
+  const claims={repository,ref,workflow_ref:repository+"/.github/workflows/studio-build-qualification.yml@"+ref,event_name:"push",sha:"a".repeat(40)};
+  assert.doesNotThrow(()=>authorizeStudioBuildQualificationClaims(claims,ref));
+  assert.doesNotThrow(()=>authorizeStudioBuildQualificationClaims({...claims,event_name:"workflow_dispatch"},ref));
+  for(const patch of [{repository:"Trigenys/other"},{ref:"refs/heads/dev"},{workflow_ref:repository+"/.github/workflows/staging-build-evidence.yml@"+ref},{event_name:"pull_request"},{event_name:"pull_request_target"},{sha:undefined},{sha:"HEAD"}])
+    assert.throws(()=>authorizeStudioBuildQualificationClaims({...claims,...patch},ref),{code:"STUDIO_BUILD_QUALIFICATION_FORBIDDEN"});
+  assert.throws(()=>authorizeStudioStagingMigrationClaims(claims,ref));
+  assert.throws(()=>authorizeDatabaseLeaseClaims(claims,ref));
+  await assert.rejects(authenticateStudioBuildQualification(new Request("https://fixture.invalid"),{ENVIRONMENT:"development"}),{code:"AUTH_REQUIRED"});
+  const route=router.slice(router.indexOf('url.pathname === "/qualification/studio-staging/build"'),router.indexOf('url.pathname === "/infrastructure/database-lease/studio-staging/migrate"'));
+  assert.ok(route.indexOf("await authenticateStudioBuildQualification")<route.indexOf("await qualifyStudioStagingBuildFromGitHub"));
+  assert.match(route,/request.body !== null/);
+  assert.match(route,/qualifyStudioStagingBuildFromGitHub\(claims.sha!,env\)/);
+  assert.match(route,/no-store, private/);
+  assert.doesNotMatch(route,/getInstallationToken|issueDatabaseLease|provisionBrownfieldWorker|putSecret/);
+  assert.match(auth,/GITHUB_OIDC_AUDIENCE:"appfactory-studio-build-qualification"/);
 });
