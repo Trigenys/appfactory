@@ -5,6 +5,7 @@ import { authenticateStudioStagingMigration, validateStudioStagingMigrationInten
 import { issueDatabaseLease, DatabaseLeaseError } from "./database-lease";
 import { authenticateStudioBuildQualification } from "./auth";
 import { qualifyStudioStagingBuildFromGitHub } from "./studio-staging-build-reader";
+import { prepareStudioStagingReadiness } from "./studio-staging-readiness";
 import { hasEmptyRequestBody } from "./empty-request-body";
 import { provisionApprovedNeon, NeonProvisioningError } from "./neon-provisioning";
 import { listSecretNames, putSecret } from "./brownfield-worker";
@@ -1427,7 +1428,7 @@ export default {
 
     // Fixed read-only evidence receipt. Caller cannot select a repository,
     // revision, artifact or credentials. No provider mutation or deployment.
-    if (request.method === "POST" && url.pathname === "/qualification/studio-staging/build") {
+    if (request.method === "POST" && (url.pathname === "/qualification/studio-staging/build" || url.pathname === "/qualification/studio-staging/readiness")) {
       const receipt = (body:unknown,status:number) => new Response(JSON.stringify(body),{status,headers:{
         "content-type":"application/json; charset=utf-8","cache-control":"no-store, private","pragma":"no-cache","x-content-type-options":"nosniff"
       }});
@@ -1435,7 +1436,9 @@ export default {
         const claims = await authenticateStudioBuildQualification(request,env);
         // No request payload is accepted; revision comes exclusively from signed claims.
         if (!await hasEmptyRequestBody(request)) return receipt({error:"STUDIO_BUILD_QUALIFICATION_BODY_FORBIDDEN"},400);
-        const result = await qualifyStudioStagingBuildFromGitHub(claims.sha!,env);
+        const result = url.pathname === "/qualification/studio-staging/readiness"
+          ? await prepareStudioStagingReadiness(claims.sha!,env)
+          : await qualifyStudioStagingBuildFromGitHub(claims.sha!,env);
         return receipt(result,200);
       } catch(error) {
         if(error instanceof AuthenticationError)return receipt({error:error.code},error.status);
@@ -1443,7 +1446,11 @@ export default {
         const code = error instanceof Error ? error.message : "";
         const known = new Set(["STUDIO_BUILD_AUTHORITY_INVALID","STUDIO_BUILD_RUN_UNQUALIFIED",
           "STUDIO_BUILD_ARTIFACT_UNQUALIFIED","STUDIO_BUILD_WRAPPER_MISMATCH","STUDIO_BUILD_MANIFEST_MISMATCH",
-          "STUDIO_BUILD_ARCHIVE_MISMATCH","STUDIO_BUILD_EVIDENCE_INVALID","ROADMAP_DENIED","ROADMAP_INVALID","ROADMAP_UNAVAILABLE"]);
+          "STUDIO_BUILD_ARCHIVE_MISMATCH","STUDIO_BUILD_EVIDENCE_INVALID","ROADMAP_DENIED","ROADMAP_INVALID","ROADMAP_UNAVAILABLE",
+          "STUDIO_RELEASE_REVISION_INVALID","STUDIO_RELEASE_BUILD_MISMATCH","STUDIO_RELEASE_MIGRATION_MISMATCH",
+          "STUDIO_RELEASE_CONFIG_MISMATCH","STUDIO_MIGRATION_SOURCE_CHANGED","STUDIO_STAGING_FILE_UNQUALIFIED",
+          "STUDIO_STAGING_REVISION_INVALID","STUDIO_STAGING_REVISION_STALE","STUDIO_STAGING_REPOSITORY_INVALID",
+          "STUDIO_STAGING_R2_MARKER_INVALID","STAGING_CONFIG_NOT_ISOLATED"]);
         return receipt({error:known.has(code)?code:"STUDIO_BUILD_QUALIFICATION_UNAVAILABLE"},503);
       }
     }
