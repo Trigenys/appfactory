@@ -8,7 +8,7 @@
 **A RAIDER-governed software delivery control plane for generating, validating and provisioning real applications through reusable blueprints and secure GitHub workflows.**
 
 [![Stage: Active beta](https://img.shields.io/badge/Stage-Active%20beta-orange)](#maturity-and-boundaries)
-[![Blueprints: 5 families](https://img.shields.io/badge/Blueprints-5%20families-2563eb)](#blueprint-catalog)
+[![Blueprints: 5 families](https://img.shields.io/badge/Blueprints-6%20families-2563eb)](#blueprint-catalog)
 [![Identity: OIDC + GitHub App](https://img.shields.io/badge/Identity-OIDC%20%2B%20GitHub%20App-263238)](#security-model)
 [![Runtime: Cloudflare Workers](https://img.shields.io/badge/Runtime-Cloudflare%20Workers-0969da)](#runtime)
 [![Governance: RAIDER](https://img.shields.io/badge/Governance-RAIDER-6d28d9)](#engineering-governance)
@@ -124,8 +124,11 @@ The diagram describes the **platform's delivery boundaries**, not a claim that e
 | **Web applications** | React 19 / TypeScript / Vite | Repository + CI + Project Automation; hosting and auth remain product decisions |
 | **Windows desktop** | Tauri 2 / Rust / React | Native app foundations and CI; no Cloudflare Pages assumption |
 | **Android mobile** | Jetpack Compose + test/CI baseline | Android repository and governed workflow; no implicit app-store release |
+| **Stack-neutral repository** | README, documentation baseline, ownership marker and shared Project Automation | Private repository only; no framework, build, release or cloud deployment |
 
 Implementation details live in [service](docs/service-blueprints.md), [webapp](docs/webapp-blueprints.md), [desktop](docs/desktop-blueprints.md) and [Android](docs/mobile-blueprints.md) blueprint contracts. The [README quality contract](docs/product-readme-contract.md) covers product documentation independently of the application runtime.
+
+See [stack-neutral repository bootstrap](docs/repository-blueprints.md) for its reviewed GitOps contract, replay and recovery boundaries.
 
 ## Quick start
 
