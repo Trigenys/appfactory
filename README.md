@@ -8,7 +8,7 @@
 **A RAIDER-governed software delivery control plane for generating, validating and provisioning real applications through reusable blueprints and secure GitHub workflows.**
 
 [![Stage: Active beta](https://img.shields.io/badge/Stage-Active%20beta-orange)](#maturity-and-boundaries)
-[![Blueprints: 5 families](https://img.shields.io/badge/Blueprints-6%20families-2563eb)](#blueprint-catalog)
+[![Blueprints: 6 families](https://img.shields.io/badge/Blueprints-6%20families-2563eb)](#blueprint-catalog)
 [![Identity: OIDC + GitHub App](https://img.shields.io/badge/Identity-OIDC%20%2B%20GitHub%20App-263238)](#security-model)
 [![Runtime: Cloudflare Workers](https://img.shields.io/badge/Runtime-Cloudflare%20Workers-0969da)](#runtime)
 [![Governance: RAIDER](https://img.shields.io/badge/Governance-RAIDER-6d28d9)](#engineering-governance)
