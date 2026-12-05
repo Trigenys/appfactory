@@ -19,7 +19,7 @@ const RECIPES = new Set<DesignRecipe>(["corporate", "luxury", "saas"]);
 const ANIMATIONS = new Set<AnimationLevel>(["none", "subtle", "expressive"]);
 const LANGUAGES = new Set<ProjectLanguage>(["fr", "en"]);
 const ENGINES = new Set<GenerationEngine>(["native", "openpage"]);
-const PROJECT_TYPES = new Set<ProjectType>(["landing", "service", "mobile", "desktop", "webapp", "profile"]);
+const PROJECT_TYPES = new Set<ProjectType>(["landing", "service", "mobile", "desktop", "webapp", "profile", "repository"]);
 const SERVICE_PRESETS = new Set<ServicePreset>(["entitlements", "typescript-api"]);
 const MOBILE_PLATFORMS = new Set<MobilePlatform>(["android"]);
 const MOBILE_PRESETS = new Set<MobilePreset>(["android-compose"]);
@@ -73,7 +73,22 @@ export function validateCreateProject(input: unknown): CreateProjectRequest & { 
 
   const projectType = body.projectType ?? "landing";
   if (typeof projectType !== "string" || !PROJECT_TYPES.has(projectType as ProjectType)) {
-    throw new Error("projectType must be one of: landing, service, mobile, desktop, webapp, profile.");
+    throw new Error("projectType must be one of: landing, service, mobile, desktop, webapp, profile, repository.");
+  }
+
+  if (projectType === "repository") {
+    if (requestedSlug !== slug || !requestedSlug || slug === ".github") {
+      throw new Error("repository projects require an explicit canonical non-reserved slug.");
+    }
+    if (body.private !== undefined && body.private !== true) {
+      throw new Error("repository projects are private-only in blueprint v1.");
+    }
+    if (body.engine !== undefined && body.engine !== "native") {
+      throw new Error("repository projects do not support external generation engines.");
+    }
+    if (typeof body.description !== "string" || !body.description.trim()) {
+      throw new Error("repository projects require a description.");
+    }
   }
 
   const preset = body.preset;
@@ -172,6 +187,10 @@ export function validateCreateProject(input: unknown): CreateProjectRequest & { 
     primaryCtaLabel: optionalTrimmedString(body, "primaryCtaLabel", 80),
     primaryCtaHref: optionalTrimmedString(body, "primaryCtaHref", 500)
   };
+
+  if (projectType === "repository") {
+    return { ...result, projectType: "repository", private: true };
+  }
 
   if (projectType === "profile") {
     return {
