@@ -26,6 +26,7 @@ import {
   saveProjectState
 } from "./idempotency";
 import { buildLandingManifest } from "./manifest";
+import { provisionNeutralRepository } from "./repository-provisioning";
 import { provisionDesktopRepository } from "./desktop-provisioning";
 import { provisionWebAppRepository } from "./webapp-provisioning";
 import { provisionMobileRepository } from "./mobile-provisioning";
@@ -363,6 +364,24 @@ async function createProject(request: Request, env: Env): Promise<Response> {
 
   try {
     const token = await getInstallationToken(env);
+
+    if (input.projectType === "repository") {
+      const provisioned = await provisionNeutralRepository(token, env, input);
+      return json({
+        status: "PROVISIONED",
+        projectType: "repository",
+        repository: provisioned.repository.full_name,
+        repositoryUrl: provisioned.repository.html_url,
+        defaultBranch: provisioned.repository.default_branch,
+        commitSha: provisioned.commitSha,
+        blueprintVersion: 1,
+        idempotency: { repositoryReplay: provisioned.replay },
+        nextSteps: {
+          projectAutomation: "Project Automation is preconfigured through GitHub Actions OIDC.",
+          productBootstrap: "Select and qualify the product stack before adding build or deployment workflows."
+        }
+      }, provisioned.replay ? 200 : 201);
+    }
 
     if (input.projectType === "profile") {
       const provisioned = await provisionOrganizationProfileRepository(
