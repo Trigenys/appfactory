@@ -1,0 +1,8 @@
+{
+  "name": "Statecraft",
+  "slug": "statecraft",
+  "projectType": "repository",
+  "private": true,
+  "description": "Cross-platform political RPG and governance simulation with a deterministic socio-economic and institutional engine.",
+  "language": "fr"
+}
