@@ -49,6 +49,12 @@
       "name": "External OpenPage engine adapter",
       "status": "in-development",
       "description": "Develop the isolated proof-of-concept generation path before allowing full project provisioning."
+    },
+    {
+      "name": "Stack-neutral repository bootstrap",
+      "status": "in-development",
+      "description": "Create private governed repositories without choosing a runtime or cloud infrastructure; live qualification pending.",
+      "evidence": "docs/repository-blueprints.md"
     }
   ],
   "roadmap": [
@@ -115,7 +121,8 @@
     "docs/mutation-authentication.md",
     "docs/openpage-engine-poc.md",
     ".github/workflows/project-automation.yml",
-    ".github/issue-reconciliation-policy.json"
+    ".github/issue-reconciliation-policy.json",
+    "docs/repository-blueprints.md"
   ],
   "presentation": {
     "variant": "centered",
@@ -130,7 +137,7 @@
       },
       {
         "label": "Blueprints",
-        "value": "5 families",
+        "value": "6 families",
         "color": "2563eb",
         "href": "#blueprint-catalog"
       },
