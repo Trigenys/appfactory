@@ -47,6 +47,8 @@ export interface MaterializeBlueprintOptions {
   /** Adds files from outside the prefix; later entries win on duplicate target paths. */
   extraFiles?(context: BlueprintSourceContext): Promise<BlueprintFile[]>;
   binaryExtensions?: readonly string[];
+  /** Optional bootstrap guard: refuse to replace a tree if the target has changed. */
+  expectedHead?: string;
 }
 
 export class BlueprintGitHubError extends Error {
@@ -60,7 +62,7 @@ export class BlueprintGitHubError extends Error {
   }
 }
 
-async function githubRequest<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
+export async function githubRequest<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`${GITHUB_API}${path}`, {
     ...init,
     headers: {
@@ -157,6 +159,9 @@ export async function materializeBlueprint(options: MaterializeBlueprintOptions)
     token,
     `${repoPath(repository.full_name.split("/")[0], targetRepo)}/git/ref/heads/${encodeURIComponent(branch)}`
   );
+  if (options.expectedHead !== undefined && head.object.sha !== options.expectedHead) {
+    throw new Error("Target repository changed during bootstrap; refusing to replace its tree.");
+  }
   const commit = await githubRequest<{ sha: string }>(token, `${targetRepoPath}/git/commits`, {
     method: "POST",
     body: JSON.stringify({
