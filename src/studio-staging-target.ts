@@ -35,21 +35,36 @@ function emptyEnvelope(v:unknown){
   const e=obj(v);
   return e.success===true&&empty(e.result);
 }
-export function qualifyStudioFirstVersionTarget(marker:unknown,observation:TargetObservation){
+function qualifyIsolatedTarget(marker:unknown,observation:TargetObservation,expectedVersionId?:string){
   qualifyStudioWorkerMarker(marker);
   const w=obj(observation.worker),subdomain=obj(w.subdomain),refs=obj(w.references),obs=obj(w.observability);
   ensure(w.id===WORKER_ID&&w.name===WORKER&&w.created_on===CREATED&&w.deployed_on===null);
   ensure(subdomain.enabled===false&&subdomain.previews_enabled===false&&obs.enabled===true);
   const referenceKinds=["workers","domains","dispatch_namespace_outbounds","durable_objects","queues"];
   ensure(Object.keys(refs).length===referenceKinds.length&&referenceKinds.every(k=>empty(refs[k])));
-  ensure(emptyPage(observation.versions)&&emptyPage(observation.previews));
+  ensure(emptyPage(observation.previews));
+  if(expectedVersionId===undefined)ensure(emptyPage(observation.versions));
+  else{
+    ensure(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(expectedVersionId));
+    const page=obj(observation.versions),info=obj(page.result_info);
+    ensure(page.success===true&&Array.isArray(page.result)&&page.result.length===1&&
+      info.page===1&&info.count===1&&info.total_count===1);
+    const version=obj((page.result as unknown[])[0]);
+    ensure(version.id===expectedVersionId&&version.number===1);
+  }
   const schedules=obj(observation.schedules);
   ensure(schedules.success===true&&empty(obj(schedules.result).schedules));
   ensure(emptyEnvelope(observation.triggers)&&emptyEnvelope(observation.domains));
   ensure(observation.zoneInventoryComplete===true&&observation.matchingRoutes===0);
-  return {status:"STUDIO_EMPTY_TARGET_VERIFIED_ONLY" as const,worker:WORKER,workerId:WORKER_ID,
-    repository:REPOSITORY,environment:"staging" as const,versions:0 as const,
+  return {worker:WORKER,workerId:WORKER_ID,repository:REPOSITORY,environment:"staging" as const,
     publicIngressVerifiedAbsent:true as const,deploymentAuthorized:false as const};
+}
+export function qualifyStudioFirstVersionTarget(marker:unknown,observation:TargetObservation){
+  return {...qualifyIsolatedTarget(marker,observation),status:"STUDIO_EMPTY_TARGET_VERIFIED_ONLY" as const,versions:0 as const};
+}
+export function qualifyStudioUploadedVersionTarget(marker:unknown,observation:TargetObservation,versionId:string){
+  return {...qualifyIsolatedTarget(marker,observation,versionId),status:"STUDIO_SINGLE_VERSION_ISOLATED_ONLY" as const,
+    versions:1 as const,versionId};
 }
 
 
@@ -57,9 +72,8 @@ export function qualifyStudioFirstVersionTarget(marker:unknown,observation:Targe
  * the reviewed current Studio main revision. No implicit pagination fallback,
  * no credential forwarding on redirects and no mutation.
  */
-export async function readStudioFirstVersionTarget(marker:unknown,env:{
-  accountId:string;apiToken:string;fetcher:typeof fetch;
-}){
+type Provider={accountId:string;apiToken:string;fetcher:typeof fetch;};
+async function readTargetObservation(marker:unknown,env:Provider,expectedVersionId?:string){
   try{
     qualifyStudioWorkerMarker(marker);
     ensure(/^[a-f0-9]{32}$/.test(env.accountId)&&env.apiToken.length>0);
@@ -112,9 +126,18 @@ export async function readStudioFirstVersionTarget(marker:unknown,env:{
     }
     const observation={worker,versions,previews,schedules,triggers,domains,
       zoneInventoryComplete:true,matchingRoutes};
-    qualifyStudioFirstVersionTarget(marker,observation);
+    qualifyIsolatedTarget(marker,observation,expectedVersionId);
     // Re-read Worker identity/exposure after the independent inventory reads.
     const last=(await read(workerPath)).result;
-    return qualifyStudioFirstVersionTarget(marker,{...observation,worker:last});
+    const final={...observation,worker:last};
+    qualifyIsolatedTarget(marker,final,expectedVersionId);
+    return final;
   }catch{throw Error("STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED");}
+}
+
+export async function readStudioFirstVersionTarget(marker:unknown,env:Provider){
+  return qualifyStudioFirstVersionTarget(marker,await readTargetObservation(marker,env));
+}
+export async function readStudioUploadedVersionTarget(marker:unknown,versionId:string,env:Provider){
+  return qualifyStudioUploadedVersionTarget(marker,await readTargetObservation(marker,env,versionId),versionId);
 }
