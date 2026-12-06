@@ -620,3 +620,50 @@ test("first-version ledger rejects missing schema, wrong target and mismatched p
     assert.equal(f.rows()[0].version_id,null);
   }finally{missing.sqlite.close();f.sqlite.close();}
 });
+
+const assemblyRecipeUrl=data(compile(source).replace('from "./r2-provisioning"','from "'+r2+'"'));
+const assemblyEvidenceUrl=data(compile(evidenceSource).replace('from "./studio-staging-release-package"','from "'+packageUrl+'"'));
+const assemblyAssetsUrl=data(compile(fs.readFileSync("src/studio-staging-assets.ts","utf8")));
+const {assembleStudioFirstVersion}=await import(data(compile(fs.readFileSync("src/studio-first-version-assembly.ts","utf8"))
+  .replace('from "./studio-staging-build-evidence"','from "'+assemblyEvidenceUrl+'"')
+  .replace('from "./typescript-staging-recipe"','from "'+assemblyRecipeUrl+'"')
+  .replace('from "./studio-staging-assets"','from "'+assemblyAssetsUrl+'"')));
+async function assemblyFixture(){
+  const raw=JSON.stringify(studioConfig()),sourceConfigSha256=await buildHash(Buffer.from(raw));
+  const {gzipSync}=await import("node:zlib");
+  const f=await evidenceFixture({sourceConfigSha256},"staging-build.tar.gz",{},gzipSync(releaseTar()));
+  f.authority.sourceConfigSha256=sourceConfigSha256;
+  const evidence={status:"STUDIO_RELEASE_EVIDENCE_QUALIFIED_ONLY",revision:releaseRevision,
+    repository:identity.repository,worker:identity.worker,environment:"staging",resourceReadbackVerified:true,
+    liveBindingsVerified:false,deploymentAuthorized:false,sourceConfigSha256,
+    configSha256:await buildHash(Buffer.from(qualifyStudioStagingRelease(raw,identity).config)),
+    build:{runId:44,runAttempt:1,artifactId:55,archiveSha256:f.manifest.archiveSha256},
+    migration:{status:"MIGRATION_SOURCE_CONTINUITY_ONLY",revision:releaseRevision,liveDatabaseVerified:false},
+    database:{status:"VERIFIED_FRESH_STAGING_DB_RECEIPT",revision:releaseRevision,
+      checkedAt:new Date(f.now-1000).toISOString(),liveDatabaseVerifiedAtReceipt:true,deploymentAuthorized:false}};
+  return {...f,evidence,raw};
+}
+test("first-version assembly binds original artifact bytes, source configuration, fresh evidence and isolated resources",async()=>{
+  const f=await assemblyFixture();
+  const r=await assembleStudioFirstVersion(f.evidence,f.authority,f.bytes,f.raw,identity,()=>f.now);
+  assert.equal(r.status,"STUDIO_FIRST_VERSION_ASSEMBLED_ONLY");
+  assert.equal(r.archiveSha256,f.manifest.archiveSha256);
+  assert.equal(r.moduleSha256,await buildHash(Buffer.from("fixture module")));
+  assert.equal(r.sourceMapSha256,await buildHash(Buffer.from("fixture map")));
+  assert.equal(r.assetCount,2);
+  assert.equal(r.deploymentAuthorized,false);
+  assert.equal(r.publicIngressAuthorized,false);
+  assert.equal(r.liveBindingsVerified,false);
+});
+test("first-version assembly refuses cross-artifact/config substitution and stale database evidence",async()=>{
+  const f=await assemblyFixture(),e=f.evidence;
+  for(const changed of [{...e,build:{...e.build,artifactId:56}},{...e,build:{...e.build,archiveSha256:"f".repeat(64)}},
+    {...e,migration:{...e.migration,revision:"f".repeat(40)}},{...e,configSha256:"f".repeat(64)},
+    {...e,database:{...e.database,checkedAt:new Date(f.now-16*60*1000).toISOString()}}]){
+    await assert.rejects(assembleStudioFirstVersion(changed,f.authority,f.bytes,f.raw,identity,()=>f.now));
+  }
+  await assert.rejects(assembleStudioFirstVersion(e,f.authority,f.bytes,f.raw+" ",identity,()=>f.now));
+  await assert.rejects(assembleStudioFirstVersion(e,f.authority,f.bytes,f.raw,{...identity,worker:"trigenys-studio-api"},()=>f.now));
+  let reads=0;
+  await assert.rejects(assembleStudioFirstVersion(e,f.authority,f.bytes,f.raw,identity,()=>++reads<3?f.now:f.now+16*60*1000));
+});
