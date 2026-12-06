@@ -460,7 +460,7 @@ test("version plan rejects digest drift, production target and source config mod
 });
 
 
-const {qualifyStudioWorkerMarker,qualifyStudioFirstVersionTarget}=await import(data(compile(fs.readFileSync("src/studio-staging-target.ts","utf8"))));
+const {qualifyStudioWorkerMarker,qualifyStudioFirstVersionTarget,readStudioFirstVersionTarget}=await import(data(compile(fs.readFileSync("src/studio-staging-target.ts","utf8"))));
 const reservedMarker=()=>({
   schemaVersion:1,provider:"cloudflare-workers",repository:"Trigenys/trigenys-studio",
   environment:"staging",workerName:"trigenys-studio-staging-api",workerId:"12cc1954c77c42a6abba85783de7922a",
@@ -508,4 +508,44 @@ test("first-version gate refuses version, ingress, identity and incomplete inven
     const o=targetObservation();change(o);
     assert.throws(()=>qualifyStudioFirstVersionTarget(reservedMarker(),o),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
   }
+});
+
+
+function firstTargetProvider(o=targetObservation(),options={}){
+  const calls=[],zone="b".repeat(32);
+  const fetcher=async(url,init)=>{
+    calls.push(url);
+    assert.equal(init.method,"GET");
+    assert.equal(init.redirect,"manual");
+    assert.equal(init.headers.authorization,"Bearer fixture");
+    assert.equal(new URL(url).origin,"https://api.cloudflare.com");
+    if(options.redirect&&calls.length===1)return new Response(null,{status:302,headers:{location:"https://example.invalid"}});
+    if(url.endsWith("/workers/workers/"+reservedMarker().workerId))
+      return Response.json({success:true,result:options.drift&&calls.length>1?{...o.worker,deployed_on:"changed"}:o.worker});
+    if(url.includes("/versions?"))return Response.json(o.versions);
+    if(url.includes("/previews?"))return Response.json(o.previews);
+    if(url.endsWith("/schedules"))return Response.json(o.schedules);
+    if(url.endsWith("/triggers"))return Response.json(o.triggers);
+    if(url.includes("/workers/domains?"))return Response.json(o.domains);
+    if(url.includes("/zones?"))return Response.json({success:true,result:[{id:zone}],result_info:{page:1,count:1,total_count:options.partial?2:1}});
+    if(url.endsWith("/zones/"+zone+"/workers/routes"))return Response.json({success:true,result:options.route?[{script:reservedMarker().workerName}]:[]});
+    throw Error("Unexpected request");
+  };
+  return {calls,env:{accountId:"a".repeat(32),apiToken:"fixture",fetcher}};
+}
+test("read-only target adapter inspects complete inventory and rechecks Worker",async()=>{
+  const f=firstTargetProvider();
+  const r=await readStudioFirstVersionTarget(reservedMarker(),f.env);
+  assert.equal(r.publicIngressVerifiedAbsent,true);
+  assert.equal(f.calls.length,9);
+  assert.equal(f.calls[0],f.calls.at(-1));
+});
+test("target adapter refuses incomplete route inventory, ingress drift and redirects",async()=>{
+  for(const options of [{partial:true},{route:true},{drift:true},{redirect:true}]){
+    const f=firstTargetProvider(targetObservation(),options);
+    await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),f.env),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
+  }
+  const f=firstTargetProvider();
+  await assert.rejects(readStudioFirstVersionTarget({...reservedMarker(),workerId:"a".repeat(32)},f.env),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
+  assert.equal(f.calls.length,0);
 });
