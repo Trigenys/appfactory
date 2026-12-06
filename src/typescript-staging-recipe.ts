@@ -137,3 +137,51 @@ export function qualifyStudioStagingRelease(raw:string,identity:StagingIdentity)
      !sameShape(r2_buckets,[{binding:"VISUALS",bucket_name:identity.mediaBucket}]))return fail();
   return {config:qualified,deployCommand:stagingWranglerCommand("/services/api",identity.worker)};
 }
+
+
+/** Pure projection for the initial isolated Worker version. The source config
+ * is revalidated using the existing Studio-only recipe, and must match the
+ * digest already obtained from the independently qualified resource receipt.
+ * Worker-level settings are deliberately distinct from version settings.
+ * No token, provider mutation, or deployment permission is returned.
+ */
+export async function planStudioStagingVersion(
+  raw:string,identity:StagingIdentity,revision:string,expectedConfigSha256:string
+) {
+  if(!/^[a-f0-9]{40}$/.test(revision)||! /^[a-f0-9]{64}$/.test(expectedConfigSha256))return fail();
+  const qualified=qualifyStudioStagingRelease(raw,identity);
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+    new TextEncoder().encode(qualified.config))),n=>n.toString(16).padStart(2,"0")).join("");
+  if(digest!==expectedConfigSha256)return fail();
+  const fixed=STUDIO_STAGING_FIXED_CONFIG;
+  // Do not copy arbitrary configuration keys into provider metadata.
+  const bindings=[
+    ...Object.entries(fixed.vars).map(([name,value])=>({type:"plain_text" as const,name,text:value})),
+    {type:"hyperdrive" as const,name:"HYPERDRIVE",id:identity.hyperdriveId},
+    {type:"r2_bucket" as const,name:"VISUALS",bucket_name:identity.mediaBucket},
+    {type:"assets" as const,name:"ASSETS"}
+  ];
+  return {
+    status:"STUDIO_VERSION_PLAN_ONLY" as const,
+    repository:identity.repository,worker:identity.worker,revision,configSha256:digest,
+    environment:"staging" as const,
+    version:{
+      main_module:"index.js",
+      compatibility_date:fixed.compatibility_date,
+      compatibility_flags:[...fixed.compatibility_flags],
+      annotations:{"workers/tag":"studio-staging-"+revision,"workers/message":"Studio isolated staging "+revision},
+      bindings,
+      assets:{config:{base_path:"/",html_handling:"auto-trailing-slash",
+        not_found_handling:fixed.assets.not_found_handling,
+        run_worker_first:[...fixed.assets.run_worker_first]}}
+    },
+    moduleParts:[
+      {name:"index.js",content_type:"application/javascript+module"},
+      {name:"index.js.map",content_type:"application/source-map"}
+    ],
+    workerSettings:{observability:{enabled:true},workersDev:false,previewsEnabled:false},
+    ingress:{routes:[],customDomains:[],schedules:[],buildTriggers:[]},
+    deploymentAuthorized:false as const,
+    liveBindingsVerified:false as const
+  };
+}

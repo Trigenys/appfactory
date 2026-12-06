@@ -6,7 +6,7 @@ const source=fs.readFileSync("src/typescript-staging-recipe.ts","utf8");
 const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const data=s=>"data:text/javascript;base64,"+Buffer.from(s).toString("base64");
 const r2=data(compile(fs.readFileSync("src/r2-provisioning.ts","utf8")));
-const {qualifyTypeScriptStagingConfig,stagingWranglerCommand,qualifyStudioStagingRelease}=await import(data(compile(source).replace('from "./r2-provisioning"','from "'+r2+'"')));
+const {qualifyTypeScriptStagingConfig,stagingWranglerCommand,qualifyStudioStagingRelease,planStudioStagingVersion}=await import(data(compile(source).replace('from "./r2-provisioning"','from "'+r2+'"')));
 const identity={repository:"Trigenys/trigenys-studio",worker:"trigenys-studio-staging-api",mediaBucket:"staging-trigenys-studio-media-isolated",hyperdriveId:"a".repeat(32)};
 const vars=Object.fromEntries(["PUBLISHER","CMS","RADAR","EMAIL","WHATSAPP","LLM","METRICS","MEDIA"].map(key=>["INTEGRATION_"+key+"_MODE","mock"]));
 const fixture=()=>({name:identity.worker,main:"src/index.ts",compatibility_date:"2026-11-01",workers_dev:false,preview_urls:false,vars:{...vars,ROADMAP_SYNC_ENABLED:"false",RECONCILIATION_SYNC_ENABLED:"false"},hyperdrive:[{binding:"HYPERDRIVE",id:"appfactory-managed-hyperdrive"}],r2_buckets:[{binding:"VISUALS",bucket_name:identity.mediaBucket}]});
@@ -418,4 +418,43 @@ test("asset uploader rejects redirects, uncertain completion and unsafe paths wi
   assert.equal(calls,2);
   pkg.assets.set("assets/../escape.js",Buffer.from("invalid"));
   await assert.rejects(planStudioAssets(pkg),/STUDIO_RELEASE_ASSETS_UNQUALIFIED/);
+});
+
+
+test("version plan projects only the qualified Studio staging bindings and routing",async()=>{
+  const raw=JSON.stringify(studioConfig());
+  const digest=await buildHash(Buffer.from(qualifyStudioStagingRelease(raw,identity).config));
+  const result=await planStudioStagingVersion(raw,identity,releaseRevision,digest);
+  assert.equal(result.status,"STUDIO_VERSION_PLAN_ONLY");
+  assert.equal(result.deploymentAuthorized,false);
+  assert.equal(result.liveBindingsVerified,false);
+  assert.equal(result.configSha256,digest);
+  assert.equal(result.worker,identity.worker);
+  assert.equal(result.version.main_module,"index.js");
+  assert.deepEqual(result.version.assets.config.run_worker_first,["/*","!/assets/*","!/favicon.svg"]);
+  assert.equal(result.version.assets.config.not_found_handling,"single-page-application");
+  assert.deepEqual(result.version.bindings.filter(b=>b.type!=="plain_text"),[
+    {type:"hyperdrive",name:"HYPERDRIVE",id:identity.hyperdriveId},
+    {type:"r2_bucket",name:"VISUALS",bucket_name:identity.mediaBucket},
+    {type:"assets",name:"ASSETS"}
+  ]);
+  assert.deepEqual(Object.fromEntries(result.version.bindings.filter(b=>b.type==="plain_text").map(b=>[b.name,b.text])),studioConfig().vars);
+  assert.deepEqual(result.workerSettings,{observability:{enabled:true},workersDev:false,previewsEnabled:false});
+  assert.deepEqual(result.ingress,{routes:[],customDomains:[],schedules:[],buildTriggers:[]});
+  assert.ok(!("jwt" in result.version.assets));
+  assert.ok(!("keep_assets" in result.version));
+  assert.deepEqual(result.moduleParts.map(p=>p.name),["index.js","index.js.map"]);
+});
+test("version plan rejects digest drift, production target and source config modifications",async()=>{
+  const c=studioConfig(),raw=JSON.stringify(c);
+  const digest=await buildHash(Buffer.from(qualifyStudioStagingRelease(raw,identity).config));
+  for(const [source,target,revision,expected] of [
+    [raw,identity,releaseRevision,"0".repeat(64)],
+    [raw,{...identity,worker:"trigenys-studio-api"},releaseRevision,digest],
+    [raw,{...identity,hyperdriveId:"b".repeat(32)},releaseRevision,digest],
+    [raw,identity,"main",digest],
+    [JSON.stringify({...c,workers_dev:true}),identity,releaseRevision,digest],
+    [JSON.stringify({...c,vars:{...c.vars,INTEGRATION_RADAR_MODE:"live"}}),identity,releaseRevision,digest],
+    [JSON.stringify({...c,assets:{...c.assets,run_worker_first:["/assets/*"]}}),identity,releaseRevision,digest]
+  ])await assert.rejects(planStudioStagingVersion(source,target,revision,expected),/STAGING_CONFIG_NOT_ISOLATED/);
 });
