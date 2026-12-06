@@ -458,3 +458,94 @@ test("version plan rejects digest drift, production target and source config mod
     [JSON.stringify({...c,assets:{...c.assets,run_worker_first:["/assets/*"]}}),identity,releaseRevision,digest]
   ])await assert.rejects(planStudioStagingVersion(source,target,revision,expected),/STAGING_CONFIG_NOT_ISOLATED/);
 });
+
+
+const {qualifyStudioWorkerMarker,qualifyStudioFirstVersionTarget,readStudioFirstVersionTarget}=await import(data(compile(fs.readFileSync("src/studio-staging-target.ts","utf8"))));
+const reservedMarker=()=>({
+  schemaVersion:1,provider:"cloudflare-workers",repository:"Trigenys/trigenys-studio",
+  environment:"staging",workerName:"trigenys-studio-staging-api",workerId:"12cc1954c77c42a6abba85783de7922a",
+  createdOn:"2026-12-06T12:03:24.520465Z",state:"created-no-version-deployed",workersDev:false,previewsEnabled:false
+});
+function targetObservation(){
+  const m=reservedMarker(),page={success:true,result:[],result_info:{page:1,count:0,total_count:0}};
+  return {worker:{id:m.workerId,name:m.workerName,created_on:m.createdOn,deployed_on:null,
+      subdomain:{enabled:false,previews_enabled:false},observability:{enabled:true},
+      references:{workers:[],domains:[],dispatch_namespace_outbounds:[],durable_objects:[],queues:[]}},
+    versions:structuredClone(page),previews:structuredClone(page),
+    schedules:{success:true,result:{schedules:[]}},triggers:{success:true,result:[]},
+    domains:{success:true,result:[]},zoneInventoryComplete:true,matchingRoutes:0};
+}
+test("first-version gate verifies the exact reservation and all empty ingress observations",()=>{
+  const result=qualifyStudioFirstVersionTarget(reservedMarker(),targetObservation());
+  assert.equal(result.workerId,reservedMarker().workerId);
+  assert.equal(result.publicIngressVerifiedAbsent,true);
+  assert.equal(result.deploymentAuthorized,false);
+  assert.equal(result.versions,0);
+});
+test("first-version gate refuses marker replacement, production and undocumented fields",()=>{
+  for(const patch of [{workerId:"a".repeat(32)},{workerName:"trigenys-studio-api"},
+    {createdOn:"2026-12-06T12:03:25Z"},{previewsEnabled:true},{extra:true}]){
+    assert.throws(()=>qualifyStudioWorkerMarker({...reservedMarker(),...patch}),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
+  }
+});
+test("first-version gate refuses version, ingress, identity and incomplete inventory drift",()=>{
+  for(const change of [
+    o=>o.worker.id="a".repeat(32),
+    o=>o.worker.deployed_on="2026-12-06T12:04:00Z",
+    o=>o.worker.subdomain.enabled=true,
+    o=>o.worker.subdomain.previews_enabled=true,
+    o=>o.worker.references.domains.push("domain"),
+    o=>o.worker.references.unexpected=[],
+    o=>o.versions.result_info.total_count=1,
+    o=>o.versions.result.push({id:"version"}),
+    o=>o.previews.result_info.page=2,
+    o=>o.schedules.result.schedules.push({cron:"* * * * *"}),
+    o=>o.triggers.result.push({id:"trigger"}),
+    o=>o.domains.result.push({id:"domain"}),
+    o=>o.zoneInventoryComplete=false,
+    o=>o.matchingRoutes=1,
+  ]){
+    const o=targetObservation();change(o);
+    assert.throws(()=>qualifyStudioFirstVersionTarget(reservedMarker(),o),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
+  }
+});
+
+
+function firstTargetProvider(o=targetObservation(),options={}){
+  const calls=[],zone="b".repeat(32);
+  const fetcher=async(url,init)=>{
+    calls.push(url);
+    assert.equal(init.method,"GET");
+    assert.equal(init.redirect,"manual");
+    assert.equal(init.headers.authorization,"Bearer fixture");
+    assert.equal(new URL(url).origin,"https://api.cloudflare.com");
+    if(options.redirect&&calls.length===1)return new Response(null,{status:302,headers:{location:"https://example.invalid"}});
+    if(url.endsWith("/workers/workers/"+reservedMarker().workerId))
+      return Response.json({success:true,result:options.drift&&calls.length>1?{...o.worker,deployed_on:"changed"}:o.worker});
+    if(url.includes("/versions?"))return Response.json(o.versions);
+    if(url.includes("/previews?"))return Response.json(o.previews);
+    if(url.endsWith("/schedules"))return Response.json(o.schedules);
+    if(url.endsWith("/triggers"))return Response.json(o.triggers);
+    if(url.includes("/workers/domains?"))return Response.json(o.domains);
+    if(url.includes("/zones?"))return Response.json({success:true,result:[{id:zone}],result_info:{page:1,count:1,total_count:options.partial?2:1}});
+    if(url.endsWith("/zones/"+zone+"/workers/routes"))return Response.json({success:true,result:options.route?[{script:reservedMarker().workerName}]:[]});
+    throw Error("Unexpected request");
+  };
+  return {calls,env:{accountId:"a".repeat(32),apiToken:"fixture",fetcher}};
+}
+test("read-only target adapter inspects complete inventory and rechecks Worker",async()=>{
+  const f=firstTargetProvider();
+  const r=await readStudioFirstVersionTarget(reservedMarker(),f.env);
+  assert.equal(r.publicIngressVerifiedAbsent,true);
+  assert.equal(f.calls.length,9);
+  assert.equal(f.calls[0],f.calls.at(-1));
+});
+test("target adapter refuses incomplete route inventory, ingress drift and redirects",async()=>{
+  for(const options of [{partial:true},{route:true},{drift:true},{redirect:true}]){
+    const f=firstTargetProvider(targetObservation(),options);
+    await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),f.env),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
+  }
+  const f=firstTargetProvider();
+  await assert.rejects(readStudioFirstVersionTarget({...reservedMarker(),workerId:"a".repeat(32)},f.env),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
+  assert.equal(f.calls.length,0);
+});
