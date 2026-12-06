@@ -9,7 +9,7 @@ type Evidence = Awaited<ReturnType<typeof prepareStudioStagingReleaseEvidence>>;
 const fail=():never=>{throw Error("STUDIO_FIRST_VERSION_ASSEMBLY_UNQUALIFIED");};
 const hash=async (bytes:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",Uint8Array.from(bytes).buffer)),n=>n.toString(16).padStart(2,"0")).join("");
 function fresh(e:Evidence,now:number){
-  const time=Date.parse(e.database.checkedAt);
+  const time=typeof e.database.checkedAt==="string"?Date.parse(e.database.checkedAt):NaN;
   return e.database.status==="VERIFIED_FRESH_STAGING_DB_RECEIPT"&&
     e.database.revision===e.revision&&e.database.liveDatabaseVerifiedAtReceipt===true&&
     e.database.deploymentAuthorized===false&&Number.isFinite(time)&&Number.isFinite(now)&&time<=now&&now-time<=15*60*1000;
