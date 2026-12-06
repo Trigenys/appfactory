@@ -549,3 +549,74 @@ test("target adapter refuses incomplete route inventory, ingress drift and redir
   await assert.rejects(readStudioFirstVersionTarget({...reservedMarker(),workerId:"a".repeat(32)},f.env),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
   assert.equal(f.calls.length,0);
 });
+
+
+const {coordinateStudioFirstVersion}=await import(data(compile(fs.readFileSync("src/studio-first-version-coordinator.ts","utf8"))));
+const {DatabaseSync:StudioLedgerSqlite}=await import("node:sqlite");
+const firstVersionSchema=fs.readFileSync("migrations/studio-release/0001_first_version.sql","utf8");
+const firstVersionIntent=()=>({workerId:reservedMarker().workerId,revision:"a".repeat(40),
+  archiveSha256:"b".repeat(64),configSha256:"c".repeat(64)});
+const firstVersionId="11111111-2222-4333-8444-555555555555";
+function releaseLedger({migrate=true,failFinish=false,failRecovery=false}={}){
+  const sqlite=new StudioLedgerSqlite(":memory:");
+  if(migrate)sqlite.exec(firstVersionSchema);
+  const db={prepare(sql){return {bind(...args){return {
+    async run(){
+      if(sql.startsWith("UPDATE")&&((failFinish&&args[0]==="version_uploaded")||
+          (failRecovery&&args[0]==="recovery_required")))throw Error("fixture-private-error");
+      const result=sqlite.prepare(sql).run(...args);
+      return {success:true,meta:{changes:Number(result.changes)}};
+    },
+    async first(){return sqlite.prepare(sql).get(...args)??null;}
+  }}}}};
+  return {db,sqlite,rows:()=>sqlite.prepare("SELECT * FROM appfactory_studio_first_version").all()};
+}
+test("first-version ledger serializes one mutation and replays only the identical completed intent",async()=>{
+  const f=releaseLedger(),intent=firstVersionIntent();
+  let calls=0,release;
+  const gate=new Promise(r=>{release=r});
+  const upload=async()=>{calls++;await gate;return {...intent,versionId:firstVersionId,completion:"fixture-private-token"}};
+  try{
+    const pending=coordinateStudioFirstVersion(f.db,intent,upload);
+    await new Promise(r=>setImmediate(r));
+    await assert.rejects(coordinateStudioFirstVersion(f.db,intent,upload),/STUDIO_VERSION_RECOVERY_REQUIRED/);
+    await assert.rejects(coordinateStudioFirstVersion(f.db,{...intent,revision:"d".repeat(40)},upload),/STUDIO_VERSION_INTENT_CONFLICT/);
+    release();
+    const recorded=await pending;
+    assert.equal(recorded.status,"VERSION_UPLOAD_RECORDED");
+    assert.equal(recorded.deploymentAuthorized,false);
+    assert.equal(recorded.liveBindingsVerified,false);
+    const replay=await coordinateStudioFirstVersion(f.db,intent,upload);
+    assert.equal(replay.status,"ALREADY_RECORDED_VERSION");
+    assert.equal(replay.versionId,firstVersionId);
+    assert.equal(calls,1);
+    assert.equal(f.rows()[0].state,"version_uploaded");
+    assert.ok(!JSON.stringify(f.rows()).includes("fixture-private-token"));
+    assert.ok(!JSON.stringify(recorded).includes("fixture-private-token"));
+  }finally{release();f.sqlite.close();}
+});
+test("first-version failures preserve claims and never retry ambiguous effects",async()=>{
+  for(const options of [{},{failFinish:true},{failFinish:true,failRecovery:true}]){
+    const f=releaseLedger(options),intent=firstVersionIntent();
+    let calls=0;
+    try{
+      const upload=async()=>{calls++;if(!options.failFinish)throw Error("fixture-private-token");return {...intent,versionId:firstVersionId};};
+      await assert.rejects(coordinateStudioFirstVersion(f.db,intent,upload),/STUDIO_VERSION_RECOVERY_REQUIRED/);
+      assert.equal(f.rows()[0].state,options.failRecovery?"running":"recovery_required");
+      await assert.rejects(coordinateStudioFirstVersion(f.db,intent,upload),/STUDIO_VERSION_RECOVERY_REQUIRED/);
+      assert.equal(calls,1);
+      assert.ok(!JSON.stringify(f.rows()).includes("fixture-private-token"));
+    }finally{f.sqlite.close();}
+  }
+});
+test("first-version ledger rejects missing schema, wrong target and mismatched provider receipt",async()=>{
+  const missing=releaseLedger({migrate:false}),f=releaseLedger(),intent=firstVersionIntent();
+  try{
+    for(const db of [undefined,missing.db])
+      await assert.rejects(coordinateStudioFirstVersion(db,intent,async()=>assert.fail("no upload")),/STUDIO_VERSION_COORDINATION_UNAVAILABLE/);
+    await assert.rejects(coordinateStudioFirstVersion(f.db,{...intent,workerId:"d".repeat(32)},async()=>assert.fail("no upload")),/STUDIO_VERSION_INTENT_INVALID/);
+    assert.equal(f.rows().length,0);
+    await assert.rejects(coordinateStudioFirstVersion(f.db,intent,async()=>({...intent,archiveSha256:"e".repeat(64),versionId:firstVersionId})),/STUDIO_VERSION_RECOVERY_REQUIRED/);
+    assert.equal(f.rows()[0].version_id,null);
+  }finally{missing.sqlite.close();f.sqlite.close();}
+});
