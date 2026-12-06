@@ -667,3 +667,49 @@ test("first-version assembly refuses cross-artifact/config substitution and stal
   let reads=0;
   await assert.rejects(assembleStudioFirstVersion(e,f.authority,f.bytes,f.raw,identity,()=>++reads<3?f.now:f.now+16*60*1000));
 });
+
+const {uploadStudioIsolatedVersion}=await import(data(compile(fs.readFileSync("src/studio-isolated-version-provider.ts","utf8"))));
+async function providerFixture(){
+  const f=await assemblyFixture();
+  const a=await assembleStudioFirstVersion(f.evidence,f.authority,f.bytes,f.raw,identity,()=>f.now);
+  const v=a.plan.version;
+  const observed={id:firstVersionId,number:1,urls:[],main_module:v.main_module,
+    compatibility_date:v.compatibility_date,compatibility_flags:v.compatibility_flags,
+    annotations:v.annotations,bindings:[...v.bindings].reverse(),assets:{config:v.assets.config},
+    modules:[{name:"index.js",content_type:"application/javascript+module",content_base64:Buffer.from(a.package.module).toString("base64")}]};
+  return {a,observed};
+}
+test("isolated version provider uses immutable Worker ID and explicit no-deploy and reads exact module",async()=>{
+  const {a,observed}=await providerFixture(),calls=[];
+  const receipt=await uploadStudioIsolatedVersion(a,completionJwt,{accountId:"a".repeat(32),apiToken:"fixture",fetcher:async(url,init)=>{
+    calls.push({url,method:init.method,body:init.body?JSON.parse(init.body):undefined});
+    return Response.json({success:true,result:init.method==="POST"?{id:firstVersionId}:observed});
+  }});
+  assert.equal(calls.length,2);
+  assert.match(calls[0].url,new RegExp("/workers/workers/"+reservedMarker().workerId+"/versions\\?deploy=false$"));
+  assert.equal(calls[0].body.assets.jwt,completionJwt);
+  assert.equal(calls[0].body.modules[0].content_base64,observed.modules[0].content_base64);
+  assert.equal(calls[1].method,"GET");
+  assert.equal(receipt.moduleBytesVerified,true);
+  assert.equal(receipt.deploymentAuthorized,false);
+  assert.equal(receipt.liveBindingsVerified,false);
+  assert.ok(!JSON.stringify(receipt).includes(completionJwt));
+});
+test("isolated version provider rejects ambiguous responses, wrong module, extra binding and ingress without retry",async()=>{
+  for(const patch of [{id:"bad"},{number:2},{urls:["https://example.invalid"]},
+    {modules:[{name:"index.js",content_type:"application/javascript+module",content_base64:"YQ=="}]},
+    {bindings:[]},{assets:{config:{run_worker_first:true}}}]){
+    const {a,observed}=await providerFixture();let calls=0;
+    await assert.rejects(uploadStudioIsolatedVersion(a,completionJwt,{accountId:"a".repeat(32),apiToken:"fixture",fetcher:async()=>{
+      calls++;return Response.json({success:true,result:calls===1?{id:firstVersionId}:{...observed,...patch}});
+    }}),/STUDIO_VERSION_PROVIDER_UNQUALIFIED/);
+    assert.equal(calls,2);
+  }
+  const {a}=await providerFixture();let calls=0;
+  await assert.rejects(uploadStudioIsolatedVersion(a,completionJwt,{accountId:"a".repeat(32),apiToken:"fixture",fetcher:async()=>{
+    calls++;return new Response(null,{status:302,headers:{location:"https://example.invalid"}});
+  }}),/STUDIO_VERSION_PROVIDER_UNQUALIFIED/);
+  assert.equal(calls,1);
+  a.package.module[0]^=1;
+  await assert.rejects(uploadStudioIsolatedVersion(a,completionJwt,{accountId:"a".repeat(32),apiToken:"fixture",fetcher:async()=>assert.fail("no upload")}));
+});
