@@ -253,6 +253,7 @@ const {qualifyStudioStagingReadiness,qualifyStudioStagingReleaseEvidence}=await 
   .replaceAll('from "./github"','from "'+never+'"')
   .replaceAll('from "./studio-staging-build-reader"','from "'+never+'"')
   .replaceAll('from "./studio-staging-build-evidence"','from "'+data("export const verifyStudioStagingBuildEvidence=()=>{throw Error('fixture only')}")+'"')
+  .replaceAll('from "./studio-first-version-assembly"','from "'+data("export const qualifyStudioFirstVersionAssembly=()=>{throw Error('fixture only')}")+'"')
   .replaceAll('from "./studio-staging-release-preflight"','from "'+never+'"')
   .replaceAll('from "./roadmap-reader"','from "'+never+'"')));
 function readinessFixture({build={},migration={},inputs={}}={}){
@@ -625,7 +626,7 @@ test("first-version ledger rejects missing schema, wrong target and mismatched p
 const assemblyRecipeUrl=data(compile(source).replace('from "./r2-provisioning"','from "'+r2+'"'));
 const assemblyEvidenceUrl=data(compile(evidenceSource).replace('from "./studio-staging-release-package"','from "'+packageUrl+'"'));
 const assemblyAssetsUrl=data(compile(fs.readFileSync("src/studio-staging-assets.ts","utf8")));
-const {assembleStudioFirstVersion}=await import(data(compile(fs.readFileSync("src/studio-first-version-assembly.ts","utf8"))
+const {assembleStudioFirstVersion,qualifyStudioFirstVersionAssembly}=await import(data(compile(fs.readFileSync("src/studio-first-version-assembly.ts","utf8"))
   .replace('from "./studio-staging-build-evidence"','from "'+assemblyEvidenceUrl+'"')
   .replace('from "./typescript-staging-recipe"','from "'+assemblyRecipeUrl+'"')
   .replace('from "./studio-staging-assets"','from "'+assemblyAssetsUrl+'"')));
@@ -889,4 +890,25 @@ test("private release input adapter retains exact source and independently quali
   const r=await qualifyStudioStagingReleaseInputs(releaseRevision,f.deps);
   assert.deepEqual(r.identity,identity);
   assert.deepEqual(JSON.parse(r.rawConfig),studioConfig());
+});
+
+test("real assembly receipt projects only bounded hashes and counts, never private bytes or authority",async()=>{
+  const f=await assemblyFixture();
+  const r=await qualifyStudioFirstVersionAssembly(f.evidence,f.authority,f.bytes,f.raw,identity,()=>f.now);
+  assert.equal(r.status,"STUDIO_FIRST_VERSION_ASSEMBLED_ONLY");
+  assert.equal(r.revision,releaseRevision);
+  assert.equal(r.archiveSha256,f.evidence.build.archiveSha256);
+  assert.equal(r.configSha256,f.evidence.configSha256);
+  assert.ok(/^[a-f0-9]{64}$/.test(r.moduleSha256)&&/^[a-f0-9]{64}$/.test(r.sourceMapSha256));
+  assert.equal(r.moduleBytes,Buffer.byteLength("fixture module"));
+  assert.equal(r.sourceMapBytes,Buffer.byteLength("fixture map"));
+  assert.equal(r.assetCount,2);
+  assert.equal(r.deploymentAuthorized,false);
+  assert.equal(r.publicIngressAuthorized,false);
+  assert.equal(r.writePermissionVerified,false);
+  assert.equal(r.liveBindingsVerified,false);
+  assert.deepEqual(Object.keys(r).sort(),["status","revision","repository","worker","archiveSha256","configSha256",
+    "moduleSha256","sourceMapSha256","moduleBytes","sourceMapBytes","assetCount","assetBytes",
+    "publicIngressAuthorized","deploymentAuthorized","liveBindingsVerified","writePermissionVerified"].sort());
+  await assert.rejects(qualifyStudioFirstVersionAssembly(f.evidence,f.authority,f.bytes,f.raw,identity,()=>f.now+16*60*1000));
 });
