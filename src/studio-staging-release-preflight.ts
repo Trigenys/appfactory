@@ -51,14 +51,17 @@ export async function qualifyStudioStagingReleaseInputs(revision: string, deps: 
   catch { throw new StudioStagingReleasePreflightError("STUDIO_STAGING_R2_MARKER_INVALID"); }
   const hyperdriveId = await deps.hyperdrive(revision);
   const mediaBucket = await deps.r2(marker);
-  const qualified = qualifyStudioStagingRelease(raw, {repository: REPOSITORY, worker: WORKER, hyperdriveId, mediaBucket});
+  const identity = {repository: REPOSITORY, worker: WORKER, hyperdriveId, mediaBucket};
+  const qualified = qualifyStudioStagingRelease(raw, identity);
   const configSha256 = await sha256Hex(qualified.config);
   await requireCurrent();
   return {
     status: "QUALIFIED_INPUTS_ONLY" as const, repository: REPOSITORY, environment: "staging" as const,
     worker: WORKER, revision, configBlobSha: configFile!.sha, configSha256,
     sourceConfigSha256: await sha256Hex(raw),
-    config: qualified.config, deployCommand: qualified.deployCommand
+    config: qualified.config, deployCommand: qualified.deployCommand,
+    // Internal source bytes and independently verified identity; public readiness projects only digests.
+    rawConfig: raw, identity
   };
 }
 
