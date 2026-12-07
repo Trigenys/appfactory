@@ -36,7 +36,8 @@ const sources = [
   "blueprints/repository-only/docs/README.md",
   "blueprints/repository-only/.appfactory/repository.json",
   "blueprints/repository-only/.github/project-config.json",
-  "blueprints/tauri-react/.github/workflows/project-automation.yml"
+  "blueprints/tauri-react/.github/workflows/project-automation.yml",
+  "blueprints/repository-only/AGENTS.md"
 ];
 
 function mock(t, { existing = false, existingMarker = marker, privateRepo = true,
@@ -103,8 +104,9 @@ test("creates private neutral repo using canonical workflow and identity marker"
   const entries = Object.fromEntries(calls.find(c=>c.method==="POST" && c.path.endsWith("/git/trees")).body.tree.map(e=>[e.path,e.content]));
   assert.deepEqual(Object.keys(entries).sort(),[
     ".appfactory/repository.json",".github/project-config.json",".github/workflows/project-automation.yml",
-    "README.md","docs/README.md"
+    "AGENTS.md","README.md","docs/README.md"
   ]);
+  assert.equal(entries["AGENTS.md"],read(sources[5]));
   assert.deepEqual(JSON.parse(entries[".appfactory/repository.json"]),marker);
   assert.equal(entries[".github/workflows/project-automation.yml"],read(sources[4]));
   assert.equal(JSON.parse(entries[".github/project-config.json"]).project.title,"Statecraft Development");
@@ -146,4 +148,18 @@ test("concurrent head change blocks commit and ref update", async t => {
   const calls=mock(t,{changed:true});
   await assert.rejects(provisionNeutralRepository("test",env,input),/changed during bootstrap/);
   assert.ok(!calls.some(c=>c.method==="PATCH"||c.path.endsWith("/git/commits")&&c.method==="POST"));
+});
+
+
+test("all six project blueprints carry one consistent pinned APL entry", () => {
+  const heading = "## Project and release lifecycle (TEOS APL)";
+  const reference = "https://github.com/Trigenys/trigenys-engineering-os/blob/56d6ec647c0c2cdd061483d0aad0b5a9f6d1214d/skills/project-management/references/adaptive-project-lifecycle.md";
+  const canonical = read("blueprints/repository-only/AGENTS.md").split(heading)[1];
+  assert.ok(canonical.includes(reference));
+  for (const preset of ["react-vite", "tauri-react", "android-compose", "typescript-api", "entitlements", "repository-only"]) {
+    const content = read("blueprints/" + preset + "/AGENTS.md");
+    const parts = content.split(heading);
+    assert.equal(parts.length, 2, preset);
+    assert.equal(parts[1], canonical, preset);
+  }
 });
