@@ -10,3 +10,6 @@ SchoolOS remains in EagleFox31/CamerSchool. The private SchoolOS Roadmap Reader 
 
 ## Event-triggered refresh authorization
 Studio may call the named private RoadmapBroker.authorizeRoadmapRefresh RPC with the GitHub Actions bearer header. Reuse the signed OIDC verifier, force production validation, dedicated audience appfactory-roadmap-refresh and main ref, exact registered repository and .github/workflows/roadmap-refresh.yml, push or manual dispatch only, signed SHA. Map to project ID exclusively from ROADMAP_SOURCES. No public AppFactory HTTP endpoint, no token export, no generic mutation or cross-project grant. Studio remains the cache owner and fetches the authoritative main revision via the existing scoped reader. Roll out broker first, then Studio with event flag and verification, then repository workflows; hourly refresh remains unchanged. CI and deployment evidence required.
+
+## Statecraft onboarding (proposed)
+Register exact Trigenys/statecraft main using existing organization App identity and the same per-repository contents/issues read-only token. No permission grants, arbitrary sources, token fallback or new endpoint. Source manifest in Statecraft PR #2. Merge only after source manifest on main, tests and review. Verify deployed broker and Studio cache before claiming synchronized. Existing hourly refresh and shared workflow remain unchanged.
