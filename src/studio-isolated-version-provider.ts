@@ -11,9 +11,15 @@ const obj=(v:unknown):Record<string,unknown>=>{
 const ensure=(v:unknown)=>{if(!v)fail();};
 const hash=async(bytes:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",Uint8Array.from(bytes).buffer)),n=>n.toString(16).padStart(2,"0")).join("");
 function b64(bytes:Uint8Array){
-  let binary="";
-  for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
-  return btoa(binary);
+  // Standard native byte encoder avoids constructing a binary string the size
+  // of the module. Feature detection also keeps older Node fixture runners working.
+  const native=(bytes as Uint8Array & {toBase64?:()=>string}).toBase64;
+  if(typeof native==="function")return native.call(bytes);
+  const parts:string[]=[];
+  // Multiple of three: only the last chunk can contain Base64 padding.
+  for(let i=0;i<bytes.length;i+=6144)
+    parts.push(btoa(String.fromCharCode(...bytes.subarray(i,i+6144))));
+  return parts.join("");
 }
 /** Shared encoding for the actual provider payload and read-only runtime probe. */
 export function encodeStudioVersionModules(module:Uint8Array,map:Uint8Array){
@@ -24,6 +30,8 @@ export function encodeStudioVersionModules(module:Uint8Array,map:Uint8Array){
 function decode(value:unknown){
   if(typeof value!=="string"||value.length>12*1024*1024||value.length%4!==0||
     !/^[A-Za-z0-9+/]*={0,2}$/.test(value))return fail();
+  const native=(Uint8Array as typeof Uint8Array & {fromBase64?:(s:string)=>Uint8Array}).fromBase64;
+  if(typeof native==="function")return native.call(Uint8Array,value);
   return Uint8Array.from(atob(value),c=>c.charCodeAt(0));
 }
 function same(a:unknown,b:unknown):boolean{
