@@ -7,6 +7,7 @@ import { authenticateStudioBuildQualification } from "./auth";
 import { qualifyStudioStagingBuildFromGitHub } from "./studio-staging-build-reader";
 import { StudioQualificationPhaseError, prepareStudioStagingReadiness, prepareStudioStagingReleaseEvidence } from "./studio-staging-readiness";
 import { hasEmptyRequestBody } from "./empty-request-body";
+import { probeStudioRuntime,StudioRuntimeProbeError } from "./studio-runtime-probe";
 import { provisionApprovedNeon, NeonProvisioningError } from "./neon-provisioning";
 import { listSecretNames, putSecret } from "./brownfield-worker";
 import {provisionInterserviceSecret,InterserviceSecretError} from "./interservice-secret";
@@ -1447,7 +1448,7 @@ export default {
 
     // Fixed read-only evidence receipt. Caller cannot select a repository,
     // revision, artifact or credentials. No provider mutation or deployment.
-    if (request.method === "POST" && (url.pathname === "/qualification/studio-staging/build" || url.pathname === "/qualification/studio-staging/readiness" || url.pathname === "/qualification/studio-staging/release-evidence")) {
+    if (request.method === "POST" && (url.pathname === "/qualification/studio-staging/build" || url.pathname === "/qualification/studio-staging/readiness" || url.pathname === "/qualification/studio-staging/release-evidence" || url.pathname === "/qualification/studio-staging/runtime-probe")) {
       const receipt = (body:unknown,status:number) => new Response(JSON.stringify(body),{status,headers:{
         "content-type":"application/json; charset=utf-8","cache-control":"no-store, private","pragma":"no-cache","x-content-type-options":"nosniff"
       }});
@@ -1455,7 +1456,9 @@ export default {
         const claims = await authenticateStudioBuildQualification(request,env);
         // No request payload is accepted; revision comes exclusively from signed claims.
         if (!await hasEmptyRequestBody(request)) return receipt({error:"STUDIO_BUILD_QUALIFICATION_BODY_FORBIDDEN"},400);
-        const result = url.pathname === "/qualification/studio-staging/release-evidence"
+        const result = url.pathname === "/qualification/studio-staging/runtime-probe"
+          ? await probeStudioRuntime(claims.sha!,env)
+          : url.pathname === "/qualification/studio-staging/release-evidence"
           ? await prepareStudioStagingReleaseEvidence(claims.sha!,env)
           : url.pathname === "/qualification/studio-staging/readiness"
           ? await prepareStudioStagingReadiness(claims.sha!,env)
@@ -1473,7 +1476,7 @@ export default {
           "STUDIO_STAGING_REVISION_INVALID","STUDIO_STAGING_REVISION_STALE","STUDIO_STAGING_REPOSITORY_INVALID",
           "STUDIO_STAGING_R2_MARKER_INVALID","STAGING_CONFIG_NOT_ISOLATED",
           "STUDIO_DB_RECEIPT_UNQUALIFIED","STUDIO_RELEASE_INPUTS_MISMATCH"]);
-        if(error instanceof StudioQualificationPhaseError)return receipt({error:error.message,phase:error.phase},503);
+        if(error instanceof StudioRuntimeProbeError || error instanceof StudioQualificationPhaseError)return receipt({error:error.message,phase:error.phase},503);
         return receipt({error:known.has(code)?code:"STUDIO_BUILD_QUALIFICATION_UNAVAILABLE"},503);
       }
     }
