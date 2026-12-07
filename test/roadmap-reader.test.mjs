@@ -488,3 +488,24 @@ test("combined Studio DB evidence uses one restricted identity and checks histor
   assert.equal(result.status,"VERIFIED_FRESH_STAGING_DB_RECEIPT");
   assert.deepEqual(f.counts(),{authorityRequests:1,baselineRequests:1});
 });
+
+test("Statecraft uses only its registered organization repository and scoped read token",async()=>{
+ const env={GITHUB_APP_ID:"100",GITHUB_PRIVATE_KEY:"org-key",SCHOOLOS_GITHUB_APP_ID:"200",SCHOOLOS_GITHUB_PRIVATE_KEY:"school-key"};
+ assert.deepEqual(roadmapAppCredentials("statecraft",env),roadmapAppCredentials("virtual-learn",env));
+ const calls=[];
+ const r=await readRoadmap("statecraft",async()=>"fixture-jwt",async(url,init)=>{
+   calls.push(url);
+   if(url.endsWith("/installation")){assert.ok(url.endsWith("/repos/Trigenys/statecraft/installation"));return response({id:9});}
+   if(url.endsWith("/access_tokens")){assert.deepEqual(JSON.parse(init.body),{repositories:["statecraft"],permissions:{contents:"read",issues:"read"}});return response({token:"fixture-token"});}
+   assert.ok(url.startsWith("https://api.github.com/repos/Trigenys/statecraft/"));
+   if(url.includes("/git/ref/heads/main"))return response({object:{sha}});
+   if(url.includes("/contents/.appfactory/roadmap.json")){assert.ok(url.endsWith(sha));return file({schemaVersion:1,id:"statecraft"});}
+   if(url.includes("/contents/.github/project-config.json"))return file({project:{title:"Statecraft Development"}});
+   if(url.includes("/contents/.appfactory/project-planning"))return new Response(null,{status:404});
+   if(url.includes("/issues?"))return response([{number:1,title:"[Epic] Product engineering",state:"open"}]);
+   throw Error("unexpected request");
+ });
+ assert.equal(r.status,"ok");assert.equal(r.repository,"Trigenys/statecraft");assert.equal(r.commit,sha);assert.equal(r.issues.length,1);
+ assert.equal(calls.filter(x=>x.endsWith("/access_tokens")).length,1);
+ assert.deepEqual(await readRoadmap("statecraft",async()=>"jwt",async()=>new Response(null,{status:404})),{status:"denied"});
+});

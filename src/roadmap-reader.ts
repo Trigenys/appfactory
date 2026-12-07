@@ -4,6 +4,7 @@ import { validateStudioStagingMigrationIntent } from "./auth";
 export const ROADMAP_SOURCES = {
   schoolos: { repository: "EagleFox31/CamerSchool", branch: "main" },
   "virtual-learn": { repository: "Trigenys/Virtual-Learn", branch: "main" },
+  statecraft: { repository: "Trigenys/statecraft", branch: "main" },
 } as const;
 type AppCredentials = { GITHUB_APP_ID: string; GITHUB_PRIVATE_KEY?: string; GITHUB_PRIVATE_KEY_PKCS8?: string };
 type RoadmapCredentials = AppCredentials & { SCHOOLOS_GITHUB_APP_ID?: string; SCHOOLOS_GITHUB_PRIVATE_KEY?: string };
@@ -19,7 +20,7 @@ export function roadmapAppCredentials(projectId: string, env: RoadmapCredentials
     }
     return { GITHUB_APP_ID: id, GITHUB_PRIVATE_KEY: key };
   }
-  if (projectId === "virtual-learn") return {
+  if (projectId === "virtual-learn" || projectId === "statecraft") return {
     GITHUB_APP_ID: env.GITHUB_APP_ID,
     GITHUB_PRIVATE_KEY: env.GITHUB_PRIVATE_KEY,
     GITHUB_PRIVATE_KEY_PKCS8: env.GITHUB_PRIVATE_KEY_PKCS8,
