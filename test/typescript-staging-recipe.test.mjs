@@ -798,3 +798,23 @@ test("coordinated execution fails closed before claim or after an ambiguous prov
     }finally{f.ledger.sqlite.close();}
   }
 });
+
+const probeModuleUrl=data(compile(fs.readFileSync("src/studio-isolated-version-provider.ts","utf8")));
+const probeStubUrl=data("export const createGitHubAppJwt=()=>{throw Error('fixture only')};export const withStudioDbEvidenceReader=createGitHubAppJwt;");
+const {measureStudioPackageEncoding}=await import(data(compile(fs.readFileSync("src/studio-runtime-probe.ts","utf8"))
+  .replace('from "./github"','from "'+probeStubUrl+'"')
+  .replace('from "./roadmap-reader"','from "'+probeStubUrl+'"')
+  .replace('from "./studio-staging-build-evidence"','from "'+assemblyEvidenceUrl+'"')
+  .replace('from "./studio-staging-assets"','from "'+assemblyAssetsUrl+'"')
+  .replace('from "./studio-isolated-version-provider"','from "'+probeModuleUrl+'"')
+  .replace('from "./studio-staging-target"','from "'+targetUrl+'"')));
+test("runtime probe measures exact encoder and asset bytes without provider effects",async()=>{
+  const {a}=await providerFixture();
+  const r=await measureStudioPackageEncoding(a.package);
+  assert.equal(r.moduleBytes,Buffer.byteLength("fixture module"));
+  assert.equal(r.sourceMapBytes,Buffer.byteLength("fixture map"));
+  assert.equal(r.moduleBase64Bytes,Buffer.from("fixture module").toString("base64").length+Buffer.from("fixture map").toString("base64").length);
+  assert.equal(r.assetCount,2);
+  assert.ok(r.moduleJsonBytes>r.moduleBase64Bytes);
+  await assert.rejects(measureStudioPackageEncoding({...a.package,module:new Uint8Array(0)}));
+});

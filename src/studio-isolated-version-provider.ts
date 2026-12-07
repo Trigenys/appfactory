@@ -15,6 +15,12 @@ function b64(bytes:Uint8Array){
   for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
   return btoa(binary);
 }
+/** Shared encoding for the actual provider payload and read-only runtime probe. */
+export function encodeStudioVersionModules(module:Uint8Array,map:Uint8Array){
+  ensure(module.length>0&&module.length<=8*1024*1024&&map.length>0&&map.length<=16*1024*1024);
+  return [{name:"index.js",content_type:"application/javascript+module",content_base64:b64(module)},
+    {name:"index.js.map",content_type:"application/source-map",content_base64:b64(map)}];
+}
 function decode(value:unknown){
   if(typeof value!=="string"||value.length>12*1024*1024||value.length%4!==0||
     !/^[A-Za-z0-9+/]*={0,2}$/.test(value))return fail();
@@ -74,8 +80,7 @@ export async function uploadStudioIsolatedVersion(
     const body={main_module:v.main_module,compatibility_date:v.compatibility_date,
       compatibility_flags:v.compatibility_flags,annotations:v.annotations,bindings:v.bindings,
       assets:{config:v.assets.config,jwt:completion},
-      modules:[{name:"index.js",content_type:"application/javascript+module",content_base64:b64(module)},
-        {name:"index.js.map",content_type:"application/source-map",content_base64:b64(map)}]};
+      modules:encodeStudioVersionModules(module,map)};
     const path="https://api.cloudflare.com/client/v4/accounts/"+env.accountId+"/workers/workers/"+WORKER_ID+"/versions";
     async function request(url:string,method:"POST"|"GET",payload?:unknown){
       const response=await env.fetcher(url,{method,headers:{authorization:"Bearer "+env.apiToken,
