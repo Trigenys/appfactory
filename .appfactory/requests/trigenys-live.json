@@ -3,5 +3,6 @@
   "slug": "trigenys-live",
   "projectType": "repository",
   "private": true,
-  "language": "fr"
+  "language": "fr",
+  "description": "Dépôt du projet Trigenys Live."
 }
