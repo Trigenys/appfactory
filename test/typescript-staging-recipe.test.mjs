@@ -460,7 +460,8 @@ test("version plan rejects digest drift, production target and source config mod
 });
 
 
-const {qualifyStudioWorkerMarker,qualifyStudioFirstVersionTarget,readStudioFirstVersionTarget}=await import(data(compile(fs.readFileSync("src/studio-staging-target.ts","utf8"))));
+const targetUrl=data(compile(fs.readFileSync("src/studio-staging-target.ts","utf8")));
+const {qualifyStudioWorkerMarker,qualifyStudioFirstVersionTarget,readStudioFirstVersionTarget,qualifyStudioUploadedVersionTarget,readStudioUploadedVersionTarget}=await import(targetUrl);
 const reservedMarker=()=>({
   schemaVersion:1,provider:"cloudflare-workers",repository:"Trigenys/trigenys-studio",
   environment:"staging",workerName:"trigenys-studio-staging-api",workerId:"12cc1954c77c42a6abba85783de7922a",
@@ -712,4 +713,88 @@ test("isolated version provider rejects ambiguous responses, wrong module, extra
   assert.equal(calls,1);
   a.package.module[0]^=1;
   await assert.rejects(uploadStudioIsolatedVersion(a,completionJwt,{accountId:"a".repeat(32),apiToken:"fixture",fetcher:async()=>assert.fail("no upload")}));
+});
+
+test("post-upload gate confirms exactly one matching version without ingress or deployment",async()=>{
+  const o=targetObservation();o.versions={success:true,result:[{id:firstVersionId,number:1}],result_info:{page:1,count:1,total_count:1}};
+  assert.equal(qualifyStudioUploadedVersionTarget(reservedMarker(),o,firstVersionId).versions,1);
+  const f=firstTargetProvider(o);
+  assert.equal((await readStudioUploadedVersionTarget(reservedMarker(),firstVersionId,f.env)).versionId,firstVersionId);
+  for(const change of [x=>x.worker.deployed_on="changed",x=>x.versions.result[0].id="other",
+    x=>x.versions.result_info.total_count=2,x=>x.worker.subdomain.previews_enabled=true,x=>x.matchingRoutes=1]){
+    const altered=structuredClone(o);change(altered);
+    assert.throws(()=>qualifyStudioUploadedVersionTarget(reservedMarker(),altered,firstVersionId));
+  }
+});
+const executionAssemblyUrl=data(compile(fs.readFileSync("src/studio-first-version-assembly.ts","utf8"))
+  .replace('from "./studio-staging-build-evidence"','from "'+assemblyEvidenceUrl+'"')
+  .replace('from "./typescript-staging-recipe"','from "'+assemblyRecipeUrl+'"')
+  .replace('from "./studio-staging-assets"','from "'+assemblyAssetsUrl+'"'));
+const executionLedgerUrl=data(compile(fs.readFileSync("src/studio-first-version-coordinator.ts","utf8")));
+const executionProviderUrl=data(compile(fs.readFileSync("src/studio-isolated-version-provider.ts","utf8")));
+const {executeStudioFirstVersion}=await import(data(compile(fs.readFileSync("src/studio-first-version-execution.ts","utf8"))
+  .replace('from "./studio-first-version-assembly"','from "'+executionAssemblyUrl+'"')
+  .replace('from "./studio-first-version-coordinator"','from "'+executionLedgerUrl+'"')
+  .replace('from "./studio-staging-target"','from "'+targetUrl+'"')
+  .replace('from "./studio-staging-assets"','from "'+assemblyAssetsUrl+'"')
+  .replace('from "./studio-isolated-version-provider"','from "'+executionProviderUrl+'"')));
+async function executionFixture({badReadback=false,denyAt=0}={}){
+  const f=await assemblyFixture(),ledger=releaseLedger(),obs=targetObservation();
+  const v=await planStudioStagingVersion(f.raw,identity,releaseRevision,f.evidence.configSha256);
+  const input={evidence:f.evidence,authority:f.authority,artifact:f.bytes,rawConfig:f.raw,identity,marker:reservedMarker()};
+  let uploads=0,assets=0,checks=0,recorded=false;
+  const target=firstTargetProvider(obs);
+  const fetcher=async(url,init)=>{
+    if(init.method==="POST"&&url.endsWith("/assets-upload-session")){
+      assets++;assert.equal(ledger.rows()[0].state,"running");
+      return Response.json({success:true,result:{jwt:completionJwt,buckets:[]}});
+    }
+    if(init.method==="POST"&&url.endsWith("/versions?deploy=false")){
+      uploads++;assert.equal(ledger.rows()[0].state,"running");
+      recorded=true;obs.versions={success:true,result:[{id:firstVersionId,number:1}],result_info:{page:1,count:1,total_count:1}};
+      if(badReadback)obs.worker.deployed_on="changed";
+      return Response.json({success:true,result:{id:firstVersionId}});
+    }
+    if(init.method==="GET"&&url.includes("/versions/"+firstVersionId+"?")){
+      assert.ok(recorded);
+      const p=v.version;
+      return Response.json({success:true,result:{id:firstVersionId,number:1,urls:[],main_module:p.main_module,
+        compatibility_date:p.compatibility_date,compatibility_flags:p.compatibility_flags,annotations:p.annotations,
+        bindings:p.bindings,assets:{config:p.assets.config},modules:[{name:"index.js",content_type:"application/javascript+module",
+        content_base64:Buffer.from("fixture module").toString("base64")}]}});
+    }
+    // The target fixture holds the same observation object.
+    return target.env.fetcher(url,init);
+  };
+  return {input,ledger,deps:{db:ledger.db,provider:{...target.env,fetcher},now:()=>f.now,
+    assertAuthorizedAndCurrent:async intent=>{checks++;assert.equal(intent.revision,releaseRevision);if(checks===denyAt)throw Error("denied");}},
+    counts:()=>({uploads,assets,checks})};
+}
+test("coordinated execution persists success only after provider metadata and isolation readback; replay is historical",async()=>{
+  const f=await executionFixture();
+  try{
+    const r=await executeStudioFirstVersion(f.input,f.deps);
+    assert.equal(r.status,"VERSION_UPLOAD_RECORDED");
+    assert.equal(f.ledger.rows()[0].state,"version_uploaded");
+    assert.equal(f.counts().uploads,1);
+    assert.equal(f.counts().assets,1);
+    const replay=await executeStudioFirstVersion(f.input,f.deps);
+    assert.equal(replay.status,"ALREADY_RECORDED_VERSION");
+    assert.equal(f.counts().uploads,1);
+  }finally{f.ledger.sqlite.close();}
+});
+test("coordinated execution fails closed before claim or after an ambiguous provider effect",async()=>{
+  for(const options of [{denyAt:1},{denyAt:4},{badReadback:true}]){
+    const f=await executionFixture(options);
+    try{
+      await assert.rejects(executeStudioFirstVersion(f.input,f.deps));
+      if(options.denyAt===1){assert.equal(f.ledger.rows().length,0);assert.equal(f.counts().assets,0);}
+      else{
+        assert.equal(f.ledger.rows()[0].state,"recovery_required");
+        const count=f.counts().uploads;
+        await assert.rejects(executeStudioFirstVersion(f.input,f.deps));
+        assert.equal(f.counts().uploads,count);
+      }
+    }finally{f.ledger.sqlite.close();}
+  }
 });
