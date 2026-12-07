@@ -3,12 +3,12 @@ import type { StagingIdentity } from "./typescript-staging-recipe";
 import type { prepareStudioStagingReleaseEvidence } from "./studio-staging-readiness";
 import { assembleStudioFirstVersion } from "./studio-first-version-assembly";
 import { coordinateStudioFirstVersion } from "./studio-first-version-coordinator";
-import { qualifyStudioWorkerMarker,readStudioFirstVersionTarget,readStudioUploadedVersionTarget } from "./studio-staging-target";
+import { qualifyStudioWorkerMarker,readStudioFirstVersionTarget,readStudioUploadedVersionTarget,type StudioTargetProvider } from "./studio-staging-target";
 import { uploadStudioAssets } from "./studio-staging-assets";
 import { uploadStudioIsolatedVersion } from "./studio-isolated-version-provider";
 
 type Evidence=Awaited<ReturnType<typeof prepareStudioStagingReleaseEvidence>>;
-type Provider={accountId:string;apiToken:string;fetcher:typeof fetch};
+type Provider=StudioTargetProvider;
 type Intent={workerId:string;revision:string;archiveSha256:string;configSha256:string};
 type Preconditions=(intent:Readonly<Intent>)=>Promise<void>;
 const fail=():never=>{throw Error("STUDIO_FIRST_VERSION_EXECUTION_UNQUALIFIED");};
@@ -25,7 +25,7 @@ export async function executeStudioFirstVersion(input:{
   db:D1Database|undefined;provider:Provider;assertAuthorizedAndCurrent:Preconditions;
   now?:()=>number;
 }){
-  if(!deps.db||typeof deps.assertAuthorizedAndCurrent!=="function")return fail();
+  if(!deps.db||typeof deps.assertAuthorizedAndCurrent!=="function"||!deps.provider.routesReadToken?.trim())return fail();
   const now=deps.now??Date.now;
   const evidence=structuredClone(input.evidence),authority=structuredClone(input.authority);
   const marker=structuredClone(input.marker),provider={...deps.provider};
