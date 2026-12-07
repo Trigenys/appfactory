@@ -5,14 +5,18 @@ import { withStudioDbEvidenceReader } from "./roadmap-reader";
 import { readVerifiedStudioStagingPackage } from "./studio-staging-build-evidence";
 import { planStudioAssets } from "./studio-staging-assets";
 import { encodeStudioVersionModules } from "./studio-isolated-version-provider";
-import { readStudioFirstVersionTarget,STUDIO_WORKER_MARKER_PATH } from "./studio-staging-target";
+import { readStudioFirstVersionTarget,STUDIO_WORKER_MARKER_PATH,StudioTargetReadError } from "./studio-staging-target";
 
 type Phase="ARTIFACT"|"ENCODING"|"TARGET"|"LEDGER"|"HEAD";
 export class StudioRuntimeProbeError extends Error{
-  constructor(readonly phase:Phase){super("STUDIO_RUNTIME_PROBE_"+phase+"_UNQUALIFIED");this.name="StudioRuntimeProbeError";}
+  constructor(readonly phase:Phase,readonly targetCheck?:string,readonly targetFailure?:string){super("STUDIO_RUNTIME_PROBE_"+phase+"_UNQUALIFIED");this.name="StudioRuntimeProbeError";}
 }
 async function phase<T>(name:Phase,work:()=>Promise<T>){
-  try{return await work();}catch{throw new StudioRuntimeProbeError(name);}
+  try{return await work();}catch(error){
+    if(name==="TARGET"&&error instanceof StudioTargetReadError)throw new StudioRuntimeProbeError(name,error.check,error.failure);
+    if(error instanceof StudioRuntimeProbeError)throw error;
+    throw new StudioRuntimeProbeError(name);
+  }
 }
 function check(v:unknown){if(!v)throw Error("STUDIO_RUNTIME_PROBE_INVALID");}
 
@@ -47,11 +51,13 @@ export async function probeStudioRuntime(revision:string,env:Env){
     });
     const encoding=await phase("ENCODING",()=>measureStudioPackageEncoding(build.package));
     await phase("TARGET",()=>reader.inputs(async token=>{
-      check(env.CLOUDFLARE_ACCOUNT_ID&&env.CLOUDFLARE_API_TOKEN);
+      if(!env.CLOUDFLARE_ACCOUNT_ID||!env.CLOUDFLARE_API_TOKEN)
+        throw new StudioRuntimeProbeError("TARGET","CREDENTIAL","INVARIANT");
       const r=await fetcher(path+"/contents/"+STUDIO_WORKER_MARKER_PATH+"?ref="+revision,{
         headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json","User-Agent":"Trigenys-AppFactory"},
         redirect:"manual",signal:AbortSignal.timeout(15000)});
-      check(r.status===200);
+      if(r.status!==200)throw new StudioRuntimeProbeError("TARGET","MARKER",
+        [401,403].includes(r.status)?"DENIED":r.status===404?"NOT_FOUND":r.status===429?"RATE_LIMITED":"PROVIDER_STATUS");
       const file=await r.json() as {encoding?:string;content?:string};
       check(file.encoding==="base64"&&typeof file.content==="string"&&file.content.length<=8192);
       const marker=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(file.content!.replace(/\s/g,"")),c=>c.charCodeAt(0))));

@@ -73,16 +73,30 @@ export function qualifyStudioUploadedVersionTarget(marker:unknown,observation:Ta
  * no credential forwarding on redirects and no mutation.
  */
 type Provider={accountId:string;apiToken:string;fetcher:typeof fetch;};
+export type StudioTargetCheck="MARKER"|"CREDENTIAL"|"WORKER"|"VERSIONS"|"PREVIEWS"|"SCHEDULES"|"TRIGGERS"|"DOMAINS"|"ZONES"|"ROUTES"|"INVENTORY"|"RECHECK";
+export type StudioTargetFailure="DENIED"|"NOT_FOUND"|"RATE_LIMITED"|"PROVIDER_STATUS"|"RESPONSE_INVALID"|"TRANSPORT"|"INVARIANT";
+export class StudioTargetReadError extends Error{
+  constructor(readonly check:StudioTargetCheck,readonly failure:StudioTargetFailure){
+    super("STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED");this.name="StudioTargetReadError";
+  }
+}
 async function readTargetObservation(marker:unknown,env:Provider,expectedVersionId?:string){
+  let stage:StudioTargetCheck="MARKER";
   try{
     qualifyStudioWorkerMarker(marker);
+    stage="CREDENTIAL";
     ensure(/^[a-f0-9]{32}$/.test(env.accountId)&&env.apiToken.length>0);
     const base="https://api.cloudflare.com/client/v4";
     const account="/accounts/"+env.accountId;
-    async function read(path:string){
-      const res=await env.fetcher(base+path,{method:"GET",headers:{authorization:"Bearer "+env.apiToken,
-        accept:"application/json"},redirect:"manual",signal:AbortSignal.timeout(15000)});
-      ensure(res.status===200&&res.body!==null);
+    async function read(check:StudioTargetCheck,path:string){
+      stage=check;
+      let res:Response;
+      try{res=await env.fetcher(base+path,{method:"GET",headers:{authorization:"Bearer "+env.apiToken,
+        accept:"application/json"},redirect:"manual",signal:AbortSignal.timeout(15000)});}
+      catch{throw new StudioTargetReadError(check,"TRANSPORT");}
+      if(res.status!==200)throw new StudioTargetReadError(check,
+        [401,403].includes(res.status)?"DENIED":res.status===404?"NOT_FOUND":res.status===429?"RATE_LIMITED":"PROVIDER_STATUS");
+      if(!res.body)throw new StudioTargetReadError(check,"RESPONSE_INVALID");
       const reader=res.body!.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});
       let raw="",size=0;
       try{
@@ -93,17 +107,18 @@ async function readTargetObservation(marker:unknown,env:Provider,expectedVersion
           raw+=decoder.decode(value,{stream:true});
         }
         raw+=decoder.decode();
-      }finally{await reader.cancel().catch(()=>undefined);reader.releaseLock();}
-      const envelope=obj(JSON.parse(raw));ensure(envelope.success===true);return envelope;
+        const envelope=obj(JSON.parse(raw));ensure(envelope.success===true);return envelope;
+      }catch{throw new StudioTargetReadError(check,"RESPONSE_INVALID");}
+      finally{await reader.cancel().catch(()=>undefined);reader.releaseLock();}
     }
     const workerPath=account+"/workers/workers/"+WORKER_ID;
-    const worker=(await read(workerPath)).result;
-    const versions=await read(workerPath+"/versions?page=1&per_page=100");
-    const previews=await read(workerPath+"/previews?page=1&per_page=100");
-    const schedules=await read(account+"/workers/scripts/"+WORKER+"/schedules");
-    const triggers=await read(account+"/builds/workers/"+WORKER_ID+"/triggers");
-    const domains=await read(account+"/workers/domains?service="+WORKER);
-    const zones=await read("/zones?account.id="+env.accountId+"&page=1&per_page=50");
+    const worker=(await read("WORKER",workerPath)).result;
+    const versions=await read("VERSIONS",workerPath+"/versions?page=1&per_page=100");
+    const previews=await read("PREVIEWS",workerPath+"/previews?page=1&per_page=100");
+    const schedules=await read("SCHEDULES",account+"/workers/scripts/"+WORKER+"/schedules");
+    const triggers=await read("TRIGGERS",account+"/builds/workers/"+WORKER_ID+"/triggers");
+    const domains=await read("DOMAINS",account+"/workers/domains?service="+WORKER);
+    const zones=await read("ZONES","/zones?account.id="+env.accountId+"&page=1&per_page=50");
     const zi=obj(zones.result_info);
     if(!Array.isArray(zones.result)||zones.result.length>20||
         zi.page!==1||zi.count!==zones.result.length||zi.total_count!==zones.result.length)return fail();
@@ -113,7 +128,7 @@ async function readTargetObservation(marker:unknown,env:Provider,expectedVersion
       const zone=obj(entry);
       if(typeof zone.id!=="string"||!/^[a-f0-9]{32}$/.test(zone.id)||seen.has(zone.id))return fail();
       seen.add(zone.id);
-      const result=await read("/zones/"+zone.id+"/workers/routes");
+      const result=await read("ROUTES","/zones/"+zone.id+"/workers/routes");
       if(!Array.isArray(result.result))return fail();
       if(result.result_info!==undefined){
         const info=obj(result.result_info);
@@ -126,13 +141,14 @@ async function readTargetObservation(marker:unknown,env:Provider,expectedVersion
     }
     const observation={worker,versions,previews,schedules,triggers,domains,
       zoneInventoryComplete:true,matchingRoutes};
+    stage="INVENTORY";
     qualifyIsolatedTarget(marker,observation,expectedVersionId);
     // Re-read Worker identity/exposure after the independent inventory reads.
-    const last=(await read(workerPath)).result;
+    const last=(await read("RECHECK",workerPath)).result;
     const final={...observation,worker:last};
     qualifyIsolatedTarget(marker,final,expectedVersionId);
     return final;
-  }catch{throw Error("STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED");}
+  }catch(error){if(error instanceof StudioTargetReadError)throw error;throw new StudioTargetReadError(stage,"INVARIANT");}
 }
 
 export async function readStudioFirstVersionTarget(marker:unknown,env:Provider){

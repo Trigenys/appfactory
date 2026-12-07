@@ -830,3 +830,17 @@ test("native or bounded fallback module encoding preserves exact bytes and paddi
     assert.equal(encodeStudioVersionModules(bytes,bytes)[1].content_base64,expected);
   }
 });
+
+test("target diagnostics classify denial and invalid response without leaking provider data",async()=>{
+  for(const [status,expected] of [[403,"DENIED"],[404,"NOT_FOUND"],[429,"RATE_LIMITED"],[500,"PROVIDER_STATUS"],[200,"RESPONSE_INVALID"]]){
+    const f=firstTargetProvider();
+    const env={...f.env,fetcher:async(url,init)=>url.endsWith("/triggers")?
+      new Response("private provider details",{status}):f.env.fetcher(url,init)};
+    await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),env),e=>
+      e.message==="STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED"&&e.check==="TRIGGERS"&&e.failure===expected&&
+      !JSON.stringify(e).includes("private provider details"));
+  }
+  const f=firstTargetProvider();
+  await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),{...f.env,fetcher:async()=>{throw Error("private provider details");}}),
+    e=>e.check==="WORKER"&&e.failure==="TRANSPORT"&&!JSON.stringify(e).includes("private provider details"));
+});

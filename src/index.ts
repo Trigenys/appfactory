@@ -1476,7 +1476,8 @@ export default {
           "STUDIO_STAGING_REVISION_INVALID","STUDIO_STAGING_REVISION_STALE","STUDIO_STAGING_REPOSITORY_INVALID",
           "STUDIO_STAGING_R2_MARKER_INVALID","STAGING_CONFIG_NOT_ISOLATED",
           "STUDIO_DB_RECEIPT_UNQUALIFIED","STUDIO_RELEASE_INPUTS_MISMATCH"]);
-        if(error instanceof StudioRuntimeProbeError || error instanceof StudioQualificationPhaseError)return receipt({error:error.message,phase:error.phase},503);
+        if(error instanceof StudioRuntimeProbeError)return receipt({error:error.message,phase:error.phase,targetCheck:error.targetCheck,targetFailure:error.targetFailure},503);
+        if(error instanceof StudioQualificationPhaseError)return receipt({error:error.message,phase:error.phase},503);
         return receipt({error:known.has(code)?code:"STUDIO_BUILD_QUALIFICATION_UNAVAILABLE"},503);
       }
     }
