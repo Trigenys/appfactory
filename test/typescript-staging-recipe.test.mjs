@@ -818,3 +818,15 @@ test("runtime probe measures exact encoder and asset bytes without provider effe
   assert.ok(r.moduleJsonBytes>r.moduleBase64Bytes);
   await assert.rejects(measureStudioPackageEncoding({...a.package,module:new Uint8Array(0)}));
 });
+
+test("native or bounded fallback module encoding preserves exact bytes and padding across boundaries",async()=>{
+  const {encodeStudioVersionModules}=await import(data(compile(fs.readFileSync("src/studio-isolated-version-provider.ts","utf8"))));
+  for(const size of [1,2,3,6143,6144,6145,8191,8192,8193,18435]){
+    const backing=Uint8Array.from({length:size+7},(_,i)=>(i*31+17)%256);
+    const bytes=backing.subarray(3,3+size);
+    const expected=Buffer.from(bytes).toString("base64");
+    assert.equal(encodeStudioVersionModules(bytes,bytes)[0].content_base64,expected);
+    Object.defineProperty(bytes,"toBase64",{value:undefined});
+    assert.equal(encodeStudioVersionModules(bytes,bytes)[1].content_base64,expected);
+  }
+});
