@@ -732,16 +732,23 @@ const executionAssemblyUrl=data(compile(fs.readFileSync("src/studio-first-versio
   .replace('from "./studio-staging-assets"','from "'+assemblyAssetsUrl+'"'));
 const executionLedgerUrl=data(compile(fs.readFileSync("src/studio-first-version-coordinator.ts","utf8")));
 const executionProviderUrl=data(compile(fs.readFileSync("src/studio-isolated-version-provider.ts","utf8")));
+const intentUrl=data(compile(fs.readFileSync("src/studio-first-version-intent.ts","utf8")));
+const {qualifyStudioFirstVersionApproval}=await import(intentUrl);
 const {executeStudioFirstVersion}=await import(data(compile(fs.readFileSync("src/studio-first-version-execution.ts","utf8"))
   .replace('from "./studio-first-version-assembly"','from "'+executionAssemblyUrl+'"')
   .replace('from "./studio-first-version-coordinator"','from "'+executionLedgerUrl+'"')
   .replace('from "./studio-staging-target"','from "'+targetUrl+'"')
   .replace('from "./studio-staging-assets"','from "'+assemblyAssetsUrl+'"')
-  .replace('from "./studio-isolated-version-provider"','from "'+executionProviderUrl+'"')));
+  .replace('from "./studio-isolated-version-provider"','from "'+executionProviderUrl+'"')
+  .replace('from "./studio-first-version-intent"','from "'+intentUrl+'"')));
 async function executionFixture({badReadback=false,denyAt=0}={}){
   const f=await assemblyFixture(),ledger=releaseLedger(),obs=targetObservation();
   const v=await planStudioStagingVersion(f.raw,identity,releaseRevision,f.evidence.configSha256);
-  const input={evidence:f.evidence,authority:f.authority,artifact:f.bytes,rawConfig:f.raw,identity,marker:reservedMarker()};
+  const reviewedApproval={schemaVersion:1,contract:"studio-first-version-upload:v1",repository:identity.repository,
+    environment:"staging",worker:identity.worker,workerId:reservedMarker().workerId,revision:releaseRevision,
+    archiveSha256:f.evidence.build.archiveSha256,configSha256:f.evidence.configSha256,
+    operation:"create-isolated-version",activateTraffic:false,publicIngress:false};
+  const input={evidence:f.evidence,authority:f.authority,artifact:f.bytes,rawConfig:f.raw,identity,marker:reservedMarker(),reviewedApproval};
   let uploads=0,assets=0,checks=0,recorded=false;
   const target=firstTargetProvider(obs);
   const fetcher=async(url,init)=>{
@@ -859,4 +866,27 @@ test("zone route reads use only the explicit existing resource identity, no fall
   await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),{...absent.env,routesReadToken:""}),
     e=>e.check==="CREDENTIAL"&&e.failure==="INVARIANT");
   assert.equal(absent.calls.length,0);
+});
+
+test("reviewed first-version approval binds exact bytes and rejects activation or additional authority",async()=>{
+  const f=await executionFixture();
+  try{
+    const approval=f.input.reviewedApproval;
+    const expected={workerId:approval.workerId,revision:approval.revision,archiveSha256:approval.archiveSha256,configSha256:approval.configSha256};
+    assert.equal(qualifyStudioFirstVersionApproval(approval,expected).activateTraffic,false);
+    for(const patch of [{activateTraffic:true},{publicIngress:true},{revision:"f".repeat(40)},
+      {archiveSha256:"f".repeat(64)},{configSha256:"f".repeat(64)},{environment:"production"},{extra:true}]){
+      assert.throws(()=>qualifyStudioFirstVersionApproval({...approval,...patch},expected));
+      await assert.rejects(executeStudioFirstVersion({...f.input,reviewedApproval:{...approval,...patch}},f.deps));
+    }
+    assert.equal(f.ledger.rows().length,0);
+    assert.equal(f.counts().uploads,0);
+    assert.equal(f.counts().assets,0);
+  }finally{f.ledger.sqlite.close();}
+});
+test("private release input adapter retains exact source and independently qualified identities",async()=>{
+  const f=releaseFixture();
+  const r=await qualifyStudioStagingReleaseInputs(releaseRevision,f.deps);
+  assert.deepEqual(r.identity,identity);
+  assert.deepEqual(JSON.parse(r.rawConfig),studioConfig());
 });
