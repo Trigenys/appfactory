@@ -6,6 +6,7 @@ import { coordinateStudioFirstVersion } from "./studio-first-version-coordinator
 import { qualifyStudioWorkerMarker,readStudioFirstVersionTarget,readStudioUploadedVersionTarget,type StudioTargetProvider } from "./studio-staging-target";
 import { uploadStudioAssets } from "./studio-staging-assets";
 import { uploadStudioIsolatedVersion } from "./studio-isolated-version-provider";
+import { qualifyStudioFirstVersionApproval } from "./studio-first-version-intent";
 
 type Evidence=Awaited<ReturnType<typeof prepareStudioStagingReleaseEvidence>>;
 type Provider=StudioTargetProvider;
@@ -20,7 +21,7 @@ const fail=():never=>{throw Error("STUDIO_FIRST_VERSION_EXECUTION_UNQUALIFIED");
  */
 export async function executeStudioFirstVersion(input:{
   evidence:Evidence;authority:StudioBuildAuthority;artifact:Uint8Array;
-  rawConfig:string;identity:StagingIdentity;marker:unknown;
+  rawConfig:string;identity:StagingIdentity;marker:unknown;reviewedApproval:unknown;
 },deps:{
   db:D1Database|undefined;provider:Provider;assertAuthorizedAndCurrent:Preconditions;
   now?:()=>number;
@@ -29,10 +30,12 @@ export async function executeStudioFirstVersion(input:{
   const now=deps.now??Date.now;
   const evidence=structuredClone(input.evidence),authority=structuredClone(input.authority);
   const marker=structuredClone(input.marker),provider={...deps.provider};
+  const approval=structuredClone(input.reviewedApproval);
   const fixed=qualifyStudioWorkerMarker(marker);
   const assembled=await assembleStudioFirstVersion(evidence,authority,input.artifact,input.rawConfig,{...input.identity},now);
   const intent=Object.freeze({workerId:fixed.workerId,revision:assembled.revision,
     archiveSha256:assembled.archiveSha256,configSha256:assembled.configSha256});
+  qualifyStudioFirstVersionApproval(approval,intent);
   const current=async()=>{
     await deps.assertAuthorizedAndCurrent(intent);
     const checked=typeof evidence.database.checkedAt==="string"?Date.parse(evidence.database.checkedAt):NaN;
