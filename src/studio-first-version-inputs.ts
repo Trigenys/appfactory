@@ -44,7 +44,7 @@ export async function prepareStudioFirstVersionExecutionInputs(revision:string,r
     // The executor still requires separate authority, current-head/resource
     // assertions and durable claim; this preparation does not grant any of them.
     return {evidence,authority:build.authority,artifact:build.bytes,
-      rawConfig:resources.rawConfig,identity:resources.identity,marker,approval:approved,
+      rawConfig:resources.rawConfig,identity:resources.identity,marker,reviewedApproval:approved,
       deploymentAuthorized:false as const};
   });
 }
