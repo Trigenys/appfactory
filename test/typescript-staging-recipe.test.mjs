@@ -518,7 +518,7 @@ function firstTargetProvider(o=targetObservation(),options={}){
     calls.push(url);
     assert.equal(init.method,"GET");
     assert.equal(init.redirect,"manual");
-    assert.equal(init.headers.authorization,"Bearer fixture");
+    assert.equal(init.headers.authorization,url.endsWith("/workers/routes")?"Bearer routes-fixture":"Bearer fixture");
     assert.equal(new URL(url).origin,"https://api.cloudflare.com");
     if(options.redirect&&calls.length===1)return new Response(null,{status:302,headers:{location:"https://example.invalid"}});
     if(url.endsWith("/workers/workers/"+reservedMarker().workerId))
@@ -532,7 +532,7 @@ function firstTargetProvider(o=targetObservation(),options={}){
     if(url.endsWith("/zones/"+zone+"/workers/routes"))return Response.json({success:true,result:options.route?[{script:reservedMarker().workerName}]:[]});
     throw Error("Unexpected request");
   };
-  return {calls,env:{accountId:"a".repeat(32),apiToken:"fixture",fetcher}};
+  return {calls,env:{accountId:"a".repeat(32),apiToken:"fixture",routesReadToken:"routes-fixture",fetcher}};
 }
 test("read-only target adapter inspects complete inventory and rechecks Worker",async()=>{
   const f=firstTargetProvider();
@@ -843,4 +843,20 @@ test("target diagnostics classify denial and invalid response without leaking pr
   const f=firstTargetProvider();
   await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),{...f.env,fetcher:async()=>{throw Error("private provider details");}}),
     e=>e.check==="WORKER"&&e.failure==="TRANSPORT"&&!JSON.stringify(e).includes("private provider details"));
+});
+
+test("zone route reads use only the explicit existing resource identity, no fallback on refusal",async()=>{
+  const f=firstTargetProvider(),requests=[];
+  await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),{...f.env,fetcher:async(url,init)=>{
+    requests.push({url,auth:init.headers.authorization});
+    if(url.endsWith("/workers/routes"))return new Response(null,{status:403});
+    return f.env.fetcher(url,init);
+  }}),e=>e.check==="ROUTES"&&e.failure==="DENIED");
+  assert.equal(requests.filter(x=>x.url.endsWith("/workers/routes")).length,1);
+  assert.equal(requests.at(-1).auth,"Bearer routes-fixture");
+  assert.ok(requests.slice(0,-1).every(x=>x.auth==="Bearer fixture"));
+  const absent=firstTargetProvider();
+  await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),{...absent.env,routesReadToken:""}),
+    e=>e.check==="CREDENTIAL"&&e.failure==="INVARIANT");
+  assert.equal(absent.calls.length,0);
 });
