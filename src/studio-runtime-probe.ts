@@ -51,7 +51,7 @@ export async function probeStudioRuntime(revision:string,env:Env){
     });
     const encoding=await phase("ENCODING",()=>measureStudioPackageEncoding(build.package));
     await phase("TARGET",()=>reader.inputs(async token=>{
-      if(!env.CLOUDFLARE_ACCOUNT_ID||!env.CLOUDFLARE_API_TOKEN)
+      if(!env.CLOUDFLARE_ACCOUNT_ID||!env.CLOUDFLARE_API_TOKEN||!env.CLOUDFLARE_PAGES_D1_TOKEN)
         throw new StudioRuntimeProbeError("TARGET","CREDENTIAL","INVARIANT");
       const r=await fetcher(path+"/contents/"+STUDIO_WORKER_MARKER_PATH+"?ref="+revision,{
         headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json","User-Agent":"Trigenys-AppFactory"},
@@ -61,7 +61,7 @@ export async function probeStudioRuntime(revision:string,env:Env){
       const file=await r.json() as {encoding?:string;content?:string};
       check(file.encoding==="base64"&&typeof file.content==="string"&&file.content.length<=8192);
       const marker=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(file.content!.replace(/\s/g,"")),c=>c.charCodeAt(0))));
-      await readStudioFirstVersionTarget(marker,{accountId:env.CLOUDFLARE_ACCOUNT_ID!,apiToken:env.CLOUDFLARE_API_TOKEN!,fetcher});
+      await readStudioFirstVersionTarget(marker,{accountId:env.CLOUDFLARE_ACCOUNT_ID!,apiToken:env.CLOUDFLARE_API_TOKEN!,routesReadToken:env.CLOUDFLARE_PAGES_D1_TOKEN!,fetcher});
     }));
     const claims=await phase("LEDGER",async()=>{
       check(env.COMMAND_CENTER_DB);

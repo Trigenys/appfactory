@@ -72,7 +72,7 @@ export function qualifyStudioUploadedVersionTarget(marker:unknown,observation:Ta
  * the reviewed current Studio main revision. No implicit pagination fallback,
  * no credential forwarding on redirects and no mutation.
  */
-type Provider={accountId:string;apiToken:string;fetcher:typeof fetch;};
+export type StudioTargetProvider={accountId:string;apiToken:string;routesReadToken:string;fetcher:typeof fetch;};
 export type StudioTargetCheck="MARKER"|"CREDENTIAL"|"WORKER"|"VERSIONS"|"PREVIEWS"|"SCHEDULES"|"TRIGGERS"|"DOMAINS"|"ZONES"|"ROUTES"|"INVENTORY"|"RECHECK";
 export type StudioTargetFailure="DENIED"|"NOT_FOUND"|"RATE_LIMITED"|"PROVIDER_STATUS"|"RESPONSE_INVALID"|"TRANSPORT"|"INVARIANT";
 export class StudioTargetReadError extends Error{
@@ -80,18 +80,21 @@ export class StudioTargetReadError extends Error{
     super("STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED");this.name="StudioTargetReadError";
   }
 }
-async function readTargetObservation(marker:unknown,env:Provider,expectedVersionId?:string){
+async function readTargetObservation(marker:unknown,env:StudioTargetProvider,expectedVersionId?:string){
   let stage:StudioTargetCheck="MARKER";
   try{
     qualifyStudioWorkerMarker(marker);
     stage="CREDENTIAL";
-    ensure(/^[a-f0-9]{32}$/.test(env.accountId)&&env.apiToken.length>0);
+    ensure(/^[a-f0-9]{32}$/.test(env.accountId)&&typeof env.apiToken==="string"&&env.apiToken.trim().length>0&&typeof env.routesReadToken==="string"&&env.routesReadToken.trim().length>0);
     const base="https://api.cloudflare.com/client/v4";
     const account="/accounts/"+env.accountId;
     async function read(check:StudioTargetCheck,path:string){
       stage=check;
+      // Only fixed, read-only zone route inventory uses the configured resource identity.
+      // No fallback or retry with another credential after a refusal.
+      const credential=check==="ROUTES"?env.routesReadToken:env.apiToken;
       let res:Response;
-      try{res=await env.fetcher(base+path,{method:"GET",headers:{authorization:"Bearer "+env.apiToken,
+      try{res=await env.fetcher(base+path,{method:"GET",headers:{authorization:"Bearer "+credential,
         accept:"application/json"},redirect:"manual",signal:AbortSignal.timeout(15000)});}
       catch{throw new StudioTargetReadError(check,"TRANSPORT");}
       if(res.status!==200)throw new StudioTargetReadError(check,
@@ -151,9 +154,9 @@ async function readTargetObservation(marker:unknown,env:Provider,expectedVersion
   }catch(error){if(error instanceof StudioTargetReadError)throw error;throw new StudioTargetReadError(stage,"INVARIANT");}
 }
 
-export async function readStudioFirstVersionTarget(marker:unknown,env:Provider){
+export async function readStudioFirstVersionTarget(marker:unknown,env:StudioTargetProvider){
   return qualifyStudioFirstVersionTarget(marker,await readTargetObservation(marker,env));
 }
-export async function readStudioUploadedVersionTarget(marker:unknown,versionId:string,env:Provider){
+export async function readStudioUploadedVersionTarget(marker:unknown,versionId:string,env:StudioTargetProvider){
   return qualifyStudioUploadedVersionTarget(marker,await readTargetObservation(marker,env,versionId),versionId);
 }
