@@ -2,6 +2,7 @@ import type { Env } from "./types";
 import { createGitHubAppJwt } from "./github";
 import { qualifyStudioStagingBuildFromGitHub } from "./studio-staging-build-reader";
 import { verifyStudioStagingBuildEvidence } from "./studio-staging-build-evidence";
+import { qualifyStudioFirstVersionAssembly } from "./studio-first-version-assembly";
 import { prepareStudioStagingReleaseInputs } from "./studio-staging-release-preflight";
 import { readStudioMigrationContinuity, readStudioFreshDbReceipt, withStudioReadAuthority, withStudioDbEvidenceReader } from "./roadmap-reader";
 
@@ -115,19 +116,32 @@ export async function qualifyStudioStagingReleaseEvidence(revision:string,deps:{
     sourceConfigSha256:ready.sourceConfigSha256,resourceReadbackVerified:true as const,
     liveBindingsVerified:false as const,deploymentAuthorized:false as const};
 }
+/** Existing signed read-only route now exercises the exact private assembly,
+ * without downloading a second artifact or exposing its bytes. Preserve the
+ * established evidence envelope for existing Studio qualification workflows. */
 export async function prepareStudioStagingReleaseEvidence(revision:string,env:Env){
-  return inPhase("AUTHORITY",()=>withStudioDbEvidenceReader(revision,()=>createGitHubAppJwt(env),reader=>
-    qualifyStudioStagingReleaseEvidence(revision,{
+  return inPhase("AUTHORITY",()=>withStudioDbEvidenceReader(revision,()=>createGitHubAppJwt(env),async reader=>{
+    let artifact:Awaited<ReturnType<typeof reader.build>>|undefined;
+    let resources:Inputs|undefined;
+    const evidence=await qualifyStudioStagingReleaseEvidence(revision,{
       readiness:sha=>qualifyStudioStagingReadiness(sha,{
         build:async()=>{
-          const evidence=await reader.build();
-          const receipt=await verifyStudioStagingBuildEvidence(evidence.authority,evidence.bytes);
-          return {...receipt,sourceConfigSha256:evidence.authority.sourceConfigSha256};
+          artifact=await reader.build();
+          const receipt=await verifyStudioStagingBuildEvidence(artifact.authority,artifact.bytes);
+          return {...receipt,sourceConfigSha256:artifact.authority.sourceConfigSha256};
         },
         migration:()=>reader.continuity(),
-        inputs:ref=>reader.inputs(token=>prepareStudioStagingReleaseInputs(token,env,ref))
+        inputs:ref=>reader.inputs(async token=>{
+          resources=await prepareStudioStagingReleaseInputs(token,env,ref);
+          return resources;
+        })
       }),
       database:()=>reader.fresh()
-    })
-  ));
+    });
+    if(!artifact||!resources)throw Error("STUDIO_RELEASE_INPUTS_MISMATCH");
+    const a=artifact as Awaited<ReturnType<typeof reader.build>>,r=resources as Inputs;
+    const firstVersionAssembly=await inPhase("BUILD",()=>qualifyStudioFirstVersionAssembly(
+      evidence,a.authority,a.bytes,r.rawConfig,r.identity));
+    return {...evidence,firstVersionAssembly};
+  }));
 }
