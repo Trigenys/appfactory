@@ -1,11 +1,11 @@
 import type { StudioBuildAuthority } from "./studio-staging-build-evidence";
 import type { StagingIdentity } from "./typescript-staging-recipe";
-import type { prepareStudioStagingReleaseEvidence } from "./studio-staging-readiness";
+import type { qualifyStudioStagingReleaseEvidence } from "./studio-staging-readiness";
 import { readVerifiedStudioStagingPackage } from "./studio-staging-build-evidence";
 import { planStudioStagingVersion } from "./typescript-staging-recipe";
 import { planStudioAssets } from "./studio-staging-assets";
 
-type Evidence = Awaited<ReturnType<typeof prepareStudioStagingReleaseEvidence>>;
+type Evidence = Awaited<ReturnType<typeof qualifyStudioStagingReleaseEvidence>>;
 const fail=():never=>{throw Error("STUDIO_FIRST_VERSION_ASSEMBLY_UNQUALIFIED");};
 const hash=async (bytes:Uint8Array)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",Uint8Array.from(bytes).buffer)),n=>n.toString(16).padStart(2,"0")).join("");
 function fresh(e:Evidence,now:number){
@@ -49,4 +49,21 @@ export async function assembleStudioFirstVersion(
     configSha256:plan.configSha256,moduleSha256,sourceMapSha256,assetCount:Object.keys(assets.manifest).length,
     assetBytes:assets.total,plan,package:pkg,publicIngressAuthorized:false as const,
     deploymentAuthorized:false as const,liveBindingsVerified:false as const};
+}
+
+
+/** Explicit receipt projection: never serialize the private plan, bindings,
+ * raw config, modules, maps, assets, credentials or provider requests. */
+export async function qualifyStudioFirstVersionAssembly(
+  evidence:Evidence, authority:StudioBuildAuthority, artifact:Uint8Array,
+  rawConfig:string, identity:StagingIdentity, now:()=>number=Date.now
+){
+  const a=await assembleStudioFirstVersion(evidence,authority,artifact,rawConfig,identity,now);
+  return {status:a.status,revision:a.revision,repository:a.repository,worker:a.worker,
+    archiveSha256:a.archiveSha256,configSha256:a.configSha256,
+    moduleSha256:a.moduleSha256,sourceMapSha256:a.sourceMapSha256,
+    moduleBytes:a.package.module.length,sourceMapBytes:a.package.sourceMap.length,
+    assetCount:a.assetCount,assetBytes:a.assetBytes,
+    publicIngressAuthorized:false as const,deploymentAuthorized:false as const,
+    liveBindingsVerified:false as const,writePermissionVerified:false as const};
 }
