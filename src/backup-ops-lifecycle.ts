@@ -6,7 +6,7 @@ import type { GitHubOidcClaims } from "./auth";
  * command strings, or API route. Only a future qualified broker can execute. */
 export const BACKUP_OPS_CONTRACTS = {
   "virtual-learn-authority:pilot-v1": {
-    state: "planned", repository: "Trigenys/Virtual-Learn",
+    state: "planned", execution: "scheduled", repository: "Trigenys/Virtual-Learn",
     workflow: ".github/workflows/appfactory-backup-ops.yml",
     ref: "refs/heads/main", event: "workflow_dispatch",
     tenant: "virtual-learn", storageRepository: "authority",
@@ -17,6 +17,13 @@ export const BACKUP_OPS_CONTRACTS = {
     maxRequestsPerMinute: 120, maxRequestsPerDay: 5000,
     maxGrantSeconds: 30 * 86400, minGrantSeconds: 2 * 86400,
     maxEvidenceAgeSeconds: 300
+  },
+  "insight-postgres17:pilot-v1": {
+    state: "planned", execution: "one-shot",
+    repository: "EagleFox31/Trigenys-Insight",
+    tenant: "insight", storageRepository: "postgres17",
+    maxEvidenceAgeSeconds: 300
+    // No approved workflow, host unit, grant quota or scheduled policy yet.
   }
 } as const;
 export type BackupContractId = keyof typeof BACKUP_OPS_CONTRACTS;
@@ -67,8 +74,17 @@ export function evaluateBackupReadiness(id: BackupContractId, evidence: BackupEv
   if (!evidence || !uint(now) || !uint(evidence.observedAt) ||
       evidence.observedAt > now || now - evidence.observedAt > c.maxEvidenceAgeSeconds)
     return blocked("STALE_OR_INVALID_EVIDENCE");
-  if (evidence.tenant !== c.tenant || evidence.storageRepository !== c.storageRepository ||
-      evidence.service !== c.service || evidence.timer !== c.timer)
+  if (evidence.tenant !== c.tenant || evidence.storageRepository !== c.storageRepository)
+    return blocked("SCOPE_MISMATCH");
+  // The Insight consumer is one-shot. Timer evidence from any product cannot
+  // qualify it, and unapproved quotas/restore policy must not be inferred.
+  if (c.execution === "one-shot") {
+    if (!evidence.grant || evidence.grant.status !== "active" ||
+        !uint(evidence.grant.expiresAt) || evidence.grant.expiresAt <= now)
+      return blocked("GRANT_REVIEW_REQUIRED", "REVIEW_GRANT");
+    return blocked("ONE_SHOT_POLICY_NOT_QUALIFIED");
+  }
+  if (evidence.service !== c.service || evidence.timer !== c.timer)
     return blocked("SCOPE_MISMATCH");
   const g = evidence.grant;
   if (!g || g.status !== "active" || !uint(g.expiresAt) ||
@@ -104,6 +120,9 @@ export function authorizeBackupOperation(
       Object.keys(body).join(",") !== "contract")
     throw new BackupOpsError("BACKUP_CONTRACT_FORBIDDEN");
   const c = contractFor((body as {contract?:unknown}).contract);
+  // No caller identity is approved for the Insight one-shot contract.
+  if (c.execution === "one-shot")
+    throw new BackupOpsError("BACKUP_CONTRACT_NOT_ENABLED");
   if (!matchesContractCaller(c,claims,expectedRef))
     throw new BackupOpsError("BACKUP_CALLER_FORBIDDEN");
   throw new BackupOpsError("BACKUP_CONTRACT_NOT_ENABLED");
