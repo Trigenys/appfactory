@@ -1,6 +1,6 @@
 import type { StudioBuildAuthority } from "./studio-staging-build-evidence";
 import type { StagingIdentity } from "./typescript-staging-recipe";
-import type { prepareStudioStagingReleaseEvidence } from "./studio-staging-readiness";
+import type { qualifyStudioStagingReleaseEvidence } from "./studio-staging-readiness";
 import { assembleStudioFirstVersion } from "./studio-first-version-assembly";
 import { coordinateStudioFirstVersion } from "./studio-first-version-coordinator";
 import { qualifyStudioWorkerMarker,readStudioFirstVersionTarget,readStudioUploadedVersionTarget,type StudioTargetProvider } from "./studio-staging-target";
@@ -8,7 +8,7 @@ import { uploadStudioAssets } from "./studio-staging-assets";
 import { uploadStudioIsolatedVersion } from "./studio-isolated-version-provider";
 import { qualifyStudioFirstVersionApproval } from "./studio-first-version-intent";
 
-type Evidence=Awaited<ReturnType<typeof prepareStudioStagingReleaseEvidence>>;
+type Evidence=Awaited<ReturnType<typeof qualifyStudioStagingReleaseEvidence>>;
 type Provider=StudioTargetProvider;
 type Intent={workerId:string;revision:string;archiveSha256:string;configSha256:string};
 type Preconditions=(intent:Readonly<Intent>)=>Promise<void>;
