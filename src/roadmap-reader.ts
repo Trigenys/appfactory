@@ -560,9 +560,9 @@ async function studioReadAuthority(mintAppJwt:()=>Promise<string>,fetcher:typeof
   return {token,repository:{id:repository.id,full_name:STUDIO_BUILD_REPO,default_branch:"main" as const}};
 }
 
-const STUDIO_MIGRATION_BASELINE="35f0750acbd68a5d570dd779988ddd5effcfd012";
-const STUDIO_MIGRATION_RUN=47709669205;
-const STUDIO_MIGRATION_JOB=146272189988;
+const STUDIO_MIGRATION_BASELINE="b001473a6b42910ea14aedf861c6e18a57862343";
+const STUDIO_MIGRATION_RUN=47946657636;
+const STUDIO_MIGRATION_JOB=147073856311;
 const STUDIO_MIGRATION_WORKFLOW=".github/workflows/appfactory-infrastructure-staging.yml";
 const STUDIO_MIGRATION_PATHS=[
   "package.json","package-lock.json","services/api/package.json","services/api/drizzle.config.ts",
@@ -663,8 +663,8 @@ const STUDIO_DB_RECEIPT_WORKFLOW_BLOB="5f895a5be6f722032f433608fe16a54d73495ab0"
 const STUDIO_DB_RECEIPT_MAX_AGE_MS=15*60*1000;
 // Independently checked on the actual reviewed migration baseline. The exact
 // source-tree continuity gate below prevents reusing this digest after changes.
-const STUDIO_DB_BASELINE_JOURNAL_SHA256="9d00ed3f776be5ef6fe6052bc31d1615120cd8dd520d75633de4f0735b6286a6";
-const STUDIO_DB_BASELINE_MIGRATIONS=18;
+const STUDIO_DB_BASELINE_JOURNAL_SHA256="38941c9472be4304df653b310e4cbe87cec7aa83f60ee2e8a3bc3d26ea10f4ef";
+const STUDIO_DB_BASELINE_MIGRATIONS=19;
 const STUDIO_DB_RECEIPT_KEYS=["schemaVersion","kind","repository","database","revision","runId","runAttempt","migrations","tables","journalSha256","checkedAt","readOnly","isolation","clientTlsPolicy","runtimeGrants","auditAcl","deploymentAuthorized"];
 export async function verifyStudioDbReceiptEvidence(authority:StudioDbReceiptAuthority,bytes:Uint8Array,now=Date.now()){
   const run=object(authority.run),job=object(authority.job),artifact=object(authority.artifact);
