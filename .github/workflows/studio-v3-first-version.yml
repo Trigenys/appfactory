@@ -1,0 +1,53 @@
+name: Studio V3 isolated first version
+# Exact operator-approved artefact only. No inputs, traffic, or production.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/studio-v3-first-version-approval.ts'
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: studio-v3-first-version
+  cancel-in-progress: false
+jobs:
+  upload:
+    if: github.repository == 'Trigenys/appfactory' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Confirm deployed fixed approval, then make one isolated upload attempt
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const url='https://appfactory-api.lawrynnjennifer.workers.dev/release/studio-staging/v3-first-version';
+            const expected={revision:'6f740f124fe965953d29f15029b2356b04b812d9',archiveSha256:'e084ae44ad3d54edd29f343a1cee0316a2096483c1d08ae81d68a6eba5664391',configSha256:'60f83e1aa6c444a7ca68d18bc3cdb40af5a279fbe6ff427a94b04e3e54d4135c'};
+            const matches=p=>Object.entries(expected).every(([k,v])=>p?.[k]===v)&&p?.deploymentAuthorized===false;
+            const headers=async()=>{
+              const token=await core.getIDToken('appfactory-studio-v3-first-version');
+              core.setSecret(token);
+              return {Authorization:'Bearer '+token};
+            };
+            let ready=false;
+            for(let attempt=0;attempt<36;attempt++){
+              const r=await fetch(url,{headers:await headers(),redirect:'error',signal:AbortSignal.timeout(15000)});
+              if(r.ok){
+                const p=await r.json();
+                if(p.status!=='STUDIO_V3_APPROVAL_AVAILABLE'||!matches(p))throw Error('Fixed approval mismatch.');
+                ready=true;break;
+              }
+              if(r.status!==404)throw Error('Approval readiness unavailable: HTTP '+r.status);
+              if(attempt<35)await new Promise(resolve=>setTimeout(resolve,10000));
+            }
+            if(!ready)throw Error('Reviewed broker release is not active.');
+            // Exactly one POST. No retry after any error or uncertain response.
+            const r=await fetch(url,{method:'POST',headers:await headers(),redirect:'error',signal:AbortSignal.timeout(240000)});
+            const p=await r.json();
+            if(!r.ok||p?.status!=='VERSION_UPLOAD_RECORDED'||!matches(p)||
+              p.workerId!=='12cc1954c77c42a6abba85783de7922a'||! /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(p.versionId)||
+              p.liveBindingsVerified!==false)
+              throw Error('Isolated upload unqualified: '+(p?.error==='STUDIO_VERSION_RECOVERY_REQUIRED'?'RECOVERY_REQUIRED':'STOP')+'; inspect ledger and Worker before any further action.');
+            core.info(JSON.stringify({status:p.status,revision:p.revision,versionId:p.versionId,archiveSha256:p.archiveSha256,configSha256:p.configSha256,deploymentAuthorized:false}));
+            await core.summary.addRaw('One isolated version recorded: '+p.versionId+'. No traffic, ingress or live binding qualification.').write();
