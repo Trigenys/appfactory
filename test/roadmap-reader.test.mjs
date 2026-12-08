@@ -318,12 +318,12 @@ test("Studio evidence reader fails closed on missing grants, drift, foreign arti
 
 
 function migrationContinuityFixture({changed=false,truncated=false,badJob=false,missing=false,drift=false,intentFormat=false,intentBad=false,intentBlobMismatch=false}={}){
-  const revision="a".repeat(40),baseline="35f0750acbd68a5d570dd779988ddd5effcfd012";
+  const revision="a".repeat(40),baseline="b001473a6b42910ea14aedf861c6e18a57862343";
   const repository={id:123,full_name:"Trigenys/trigenys-studio",default_branch:"main"};
   const root="/repos/"+repository.full_name;
   const workflow=".github/workflows/appfactory-infrastructure-staging.yml";
   const paths=["package.json","package-lock.json","services/api/package.json","services/api/drizzle.config.ts","services/api/drizzle","services/api/src/db","services/api/scripts/migrate-staging.ts","services/api/scripts/staging-db-readiness.ts","services/api/scripts/verify-staging-db.ts",workflow,".appfactory/staging-migration-request.json"];
-  const run={id:47709669205,run_attempt:1,head_sha:baseline,path:workflow,event:"push",head_branch:"main",status:"completed",conclusion:"success",repository,head_repository:repository};
+  const run={id:47946657636,run_attempt:1,head_sha:baseline,path:workflow,event:"push",head_branch:"main",status:"completed",conclusion:"success",repository,head_repository:repository};
   let heads=0;
   const fetcher=async(input,init)=>{
     const url=new URL(String(input)),p=url.pathname;
@@ -336,8 +336,8 @@ function migrationContinuityFixture({changed=false,truncated=false,badJob=false,
     assert.equal(init.method,"GET");
     if(p===root)return response(repository);
     if(p===root+"/git/ref/heads/main")return response({object:{sha:drift&&heads++>0?"d".repeat(40):revision}});
-    if(p===root+"/actions/runs/47709669205/attempts/1")return response(run);
-    if(p===root+"/actions/jobs/146272189988")return response({id:146272189988,run_id:run.id,head_sha:baseline,name:"Apply reviewed staging-only schema migrations",status:"completed",conclusion:badJob?"failure":"success",steps:[{name:"Lease, validate, migrate, verify journal and runtime grant metadata",status:"completed",conclusion:"success"}]});
+    if(p===root+"/actions/runs/47946657636/attempts/1")return response(run);
+    if(p===root+"/actions/jobs/147073856311")return response({id:147073856311,run_id:run.id,head_sha:baseline,name:"Apply reviewed staging-only schema migrations",status:"completed",conclusion:badJob?"failure":"success",steps:[{name:"Lease, validate, migrate, verify journal and runtime grant metadata",status:"completed",conclusion:"success"}]});
     if(p===root+"/contents/.appfactory/staging-migration-request.json"){
       const candidate=url.searchParams.get("ref")===revision;
       const intent={schemaVersion:1,contract:"studio-staging-migration:v1",repository:repository.full_name,environment:"staging",database:"trigenys_studio_staging",recipe:"drizzle-migrate"};
@@ -415,8 +415,8 @@ test("Studio DB receipt fails closed on stale or mismatched evidence and unexpec
 
 async function freshDbReaderFixture({pending=false,foreign=false,rerun=false,stale=false,wrongWorkflow=false,duplicate=false,oldSchema=false}={}){
   const base=migrationContinuityFixture(),revision=base.revision;
-  const journalSha256="9d00ed3f776be5ef6fe6052bc31d1615120cd8dd520d75633de4f0735b6286a6";
-  const f=await studioDbReceiptFixture({receipt:{journalSha256,migrations:oldSchema?15:18,tables:oldSchema?30:34,...(stale?{checkedAt:"2026-12-04T11:40:00Z"}:{})},job:stale?{started_at:"2026-12-04T11:39:00Z",completed_at:"2026-12-04T11:41:00Z"}:{}});
+  const journalSha256="38941c9472be4304df653b310e4cbe87cec7aa83f60ee2e8a3bc3d26ea10f4ef";
+  const f=await studioDbReceiptFixture({receipt:{journalSha256,migrations:oldSchema?18:19,tables:oldSchema?34:36,...(stale?{checkedAt:"2026-12-04T11:40:00Z"}:{})},job:stale?{started_at:"2026-12-04T11:39:00Z",completed_at:"2026-12-04T11:41:00Z"}:{}});
   const run=f.authority.run,job=f.authority.job,artifact=f.authority.artifact;
   if(foreign)artifact.workflow_run.head_repository_id=999;
   let detailReads=0,downloads=0,authorityRequests=0,baselineRequests=0;
@@ -428,7 +428,7 @@ async function freshDbReaderFixture({pending=false,foreign=false,rerun=false,sta
     }
     const root="/repos/Trigenys/trigenys-studio";
     if(p==="/app/installations/7/access_tokens")authorityRequests++;
-    if(p===root+"/actions/runs/47709669205/attempts/1")baselineRequests++;
+    if(p===root+"/actions/runs/47946657636/attempts/1")baselineRequests++;
     if(p===root+"/contents/.github/workflows/appfactory-infrastructure-staging.yml"){
       assert.equal(u.searchParams.get("ref"),revision);
       return response({type:"file",encoding:"base64",content:Buffer.from("reviewed workflow").toString("base64"),sha:wrongWorkflow?"b".repeat(40):f.authority.workflowBlobSha});
@@ -451,8 +451,8 @@ test("Studio fresh DB reader checks source continuity, exact run attempt and ind
   const f=await freshDbReaderFixture();
   const result=await readStudioFreshDbReceipt(f.revision,async()=>"jwt",f.fetcher,f.now);
   assert.equal(result.status,"VERIFIED_FRESH_STAGING_DB_RECEIPT");
-  assert.equal(result.migrations,18);
-  assert.equal(result.tables,34);
+  assert.equal(result.migrations,19);
+  assert.equal(result.tables,36);
   assert.equal(result.deploymentAuthorized,false);
   assert.equal(f.downloads(),1);
 });
