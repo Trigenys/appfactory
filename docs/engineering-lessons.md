@@ -109,3 +109,9 @@ Second canary run 46693800290 observed 2 history entries for 1 expected request,
 
 ## ZAP third canary — separate internal records from HTTP evidence
 Run 46698011435 confirmed historyTypes 0:1, 1:1, pending=0, enabled=62. The strict validator rejected a record before counting it, but prior logging did not identify the predicate. Temporary history records are not HTTP coverage evidence and need not contain a complete HTTP response. Validate only the actual proxied rows for exact approved path and successful HTTP response; keep unique IDs, reject unexpected types, require exact independent fixture request count and drained queue. Add reason codes for each rejection, without logging raw request/response content. The specific malformed field in the third run remains unconfirmed; require real canary success.
+
+## 2026-10-26 — README migration triggered unrelated platform builds (#159)
+
+A README migration in PR #158 included a change to the CI impact policy, a global invalidation surface; the desktop job therefore ran as designed. Consumer PRs Commerce Factory #78 and Payment Orchestrator #43 also ran unrelated builds during documentation migration (see issue #159). This is a capacity problem, not evidence that required checks should be removed.
+
+Prevention: reuse the existing README contract without editing routing policy for each adoption; separate genuine runtime/CI changes and retain independent README QA. Verify actual provider job conclusions for a documentation-only canary before claiming reduced execution. Consumer policies, required checks and actual billing remain separate qualification gates.
