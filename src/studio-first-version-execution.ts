@@ -23,14 +23,15 @@ export async function executeStudioFirstVersion(input:{
   evidence:Evidence;authority:StudioBuildAuthority;artifact:Uint8Array;
   rawConfig:string;identity:StagingIdentity;marker:unknown;reviewedApproval:unknown;
 },deps:{
-  db:D1Database|undefined;provider:Provider;assertAuthorizedAndCurrent:Preconditions;
+  db:D1Database|undefined;provider:Provider;writeApiToken:string;assertAuthorizedAndCurrent:Preconditions;
   now?:()=>number;
 }){
-  if(!deps.db||typeof deps.assertAuthorizedAndCurrent!=="function"||!deps.provider.routesReadToken?.trim())return fail();
+  if(!deps.db||typeof deps.assertAuthorizedAndCurrent!=="function"||!deps.provider.routesReadToken?.trim()||!deps.writeApiToken?.trim())return fail();
   const now=deps.now??Date.now;
   const evidence=structuredClone(input.evidence),authority=structuredClone(input.authority);
   const marker=structuredClone(input.marker),provider={...deps.provider};
   const approval=structuredClone(input.reviewedApproval);
+  const writeProvider={...provider,apiToken:deps.writeApiToken};
   const fixed=qualifyStudioWorkerMarker(marker);
   const assembled=await assembleStudioFirstVersion(evidence,authority,input.artifact,input.rawConfig,{...input.identity},now);
   const intent=Object.freeze({workerId:fixed.workerId,revision:assembled.revision,
@@ -49,11 +50,13 @@ export async function executeStudioFirstVersion(input:{
     await current();
     await readStudioFirstVersionTarget(marker,provider);
     await current();
-    const assets=await uploadStudioAssets(assembled.package,provider);
+    const assets=await uploadStudioAssets(assembled.package,writeProvider);
     if(assets.assetCount!==assembled.assetCount||assets.bytes!==assembled.assetBytes)return fail();
     // Fresh authority/current revision after the asset transfer, before version creation.
     await current();
-    const receipt=await uploadStudioIsolatedVersion(assembled,assets.completion,provider);
+    await readStudioFirstVersionTarget(marker,provider);
+    await current();
+    const receipt=await uploadStudioIsolatedVersion(assembled,assets.completion,writeProvider);
     await readStudioUploadedVersionTarget(marker,receipt.versionId,provider);
     // Do not record success if the reviewed source changed while uploading.
     await current();

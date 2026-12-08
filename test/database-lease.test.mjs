@@ -12,7 +12,7 @@ const {issueDatabaseLease}=await import("data:text/javascript;base64,"+Buffer.fr
 const registry=fs.readFileSync("src/interservice-contracts.ts","utf8");
 const registryUrl="data:text/javascript;base64,"+Buffer.from(ts.transpileModule(registry,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString("base64");
 const authJs=ts.transpileModule(auth.replace('from "./interservice-contracts"','from "'+registryUrl+'"'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {authorizeDatabaseLeaseClaims,authorizeRoadmapRefreshClaims,authenticateRoadmapRefresh,authorizeStudioStagingMigrationClaims,validateStudioStagingMigrationIntent,authorizeStudioBuildQualificationClaims,authenticateStudioBuildQualification}=await import("data:text/javascript;base64,"+Buffer.from(authJs).toString("base64"));
+const {authorizeDatabaseLeaseClaims,authorizeRoadmapRefreshClaims,authenticateRoadmapRefresh,authorizeStudioStagingMigrationClaims,validateStudioStagingMigrationIntent,authorizeStudioBuildQualificationClaims,authenticateStudioBuildQualification,authorizeStudioFirstVersionClaims,authenticateStudioFirstVersion}=await import("data:text/javascript;base64,"+Buffer.from(authJs).toString("base64"));
 
 const seoClaims={repository:"Trigenys/trigenys-seo-monitor"};
 const seoUrl="postgresql://seo_monitor_owner:test-not-a-real-password@ep-demo.c-6.eu-central-1.aws.neon.tech:5432/seo_monitor?sslmode=require";
@@ -298,4 +298,13 @@ test("payload-free qualification accepts empty streams, rejects actual payloads 
   const stream=new ReadableStream({start(c){c.enqueue(new Uint8Array([1]));},cancel(){cancelled=true}});
   assert.equal(await hasEmptyRequestBody(request(stream)),false);
   assert.equal(cancelled,true);
+});
+
+test("first-version release requires distinct fixed AppFactory workflow, signed main and first run attempt",async()=>{
+  const claims={repository:"Trigenys/appfactory",ref:"refs/heads/main",workflow_ref:"Trigenys/appfactory/.github/workflows/studio-v3-first-version.yml@refs/heads/main",event_name:"push",sha:"a".repeat(40),run_id:"123",run_attempt:"1"};
+  authorizeStudioFirstVersionClaims(claims,"refs/heads/main");
+  authorizeStudioFirstVersionClaims({...claims,event_name:"workflow_dispatch"},"refs/heads/main");
+  for(const patch of [{repository:"Trigenys/trigenys-studio"},{workflow_ref:"Trigenys/appfactory/.github/workflows/provision-project.yml@refs/heads/main"},{event_name:"pull_request"},{run_attempt:"2"},{sha:"main"},{run_id:""}])
+    assert.throws(()=>authorizeStudioFirstVersionClaims({...claims,...patch},"refs/heads/main"),{code:"STUDIO_FIRST_VERSION_CALLER_FORBIDDEN"});
+  await assert.rejects(authenticateStudioFirstVersion(new Request("https://example.invalid"),{ENVIRONMENT:"development"}),{code:"AUTH_REQUIRED"});
 });

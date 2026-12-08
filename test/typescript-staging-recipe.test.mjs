@@ -754,11 +754,11 @@ async function executionFixture({badReadback=false,denyAt=0}={}){
   const target=firstTargetProvider(obs);
   const fetcher=async(url,init)=>{
     if(init.method==="POST"&&url.endsWith("/assets-upload-session")){
-      assets++;assert.equal(ledger.rows()[0].state,"running");
+      assets++;assert.equal(init.headers.authorization,"Bearer write-fixture");assert.equal(ledger.rows()[0].state,"running");
       return Response.json({success:true,result:{jwt:completionJwt,buckets:[]}});
     }
     if(init.method==="POST"&&url.endsWith("/versions?deploy=false")){
-      uploads++;assert.equal(ledger.rows()[0].state,"running");
+      uploads++;assert.equal(init.headers.authorization,"Bearer write-fixture");assert.equal(ledger.rows()[0].state,"running");
       recorded=true;obs.versions={success:true,result:[{id:firstVersionId,number:1}],result_info:{page:1,count:1,total_count:1}};
       if(badReadback)obs.worker.deployed_on="changed";
       return Response.json({success:true,result:{id:firstVersionId}});
@@ -774,7 +774,7 @@ async function executionFixture({badReadback=false,denyAt=0}={}){
     // The target fixture holds the same observation object.
     return target.env.fetcher(url,init);
   };
-  return {input,ledger,deps:{db:ledger.db,provider:{...target.env,fetcher},now:()=>f.now,
+  return {input,ledger,deps:{db:ledger.db,provider:{...target.env,fetcher},writeApiToken:"write-fixture",now:()=>f.now,
     assertAuthorizedAndCurrent:async intent=>{checks++;assert.equal(intent.revision,releaseRevision);if(checks===denyAt)throw Error("denied");}},
     counts:()=>({uploads,assets,checks})};
 }

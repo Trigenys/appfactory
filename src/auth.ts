@@ -576,3 +576,22 @@ export async function authenticateStudioBuildQualification(request:Request,env:E
   authorizeStudioBuildQualificationClaims(claims,expectedRef);
   return claims;
 }
+
+
+/** Separate one-shot release audience. Read-only Studio qualification identities
+ * and ordinary provisioning identities cannot enter this operation. */
+export function authorizeStudioFirstVersionClaims(claims:GitHubOidcClaims,expectedRef:string):void{
+  const repository="Trigenys/appfactory";
+  if(expectedRef!=="refs/heads/main"||claims.ref!==expectedRef||claims.repository!==repository||
+    claims.workflow_ref!==repository+"/.github/workflows/studio-v3-first-version.yml@"+expectedRef||
+    !["push","workflow_dispatch"].includes(claims.event_name??"")||claims.run_attempt!=="1"||
+    typeof claims.sha!=="string"||! /^[a-f0-9]{40}$/.test(claims.sha)||
+    typeof claims.run_id!=="string"||! /^[1-9][0-9]{0,19}$/.test(claims.run_id))
+    throw new AuthenticationError(403,"STUDIO_FIRST_VERSION_CALLER_FORBIDDEN","Only the fixed AppFactory first-version workflow is allowed.");
+}
+export async function authenticateStudioFirstVersion(request:Request,env:Env):Promise<GitHubOidcClaims>{
+  const {claims,expectedRef}=await verifyOidcToken(request,{...env,ENVIRONMENT:"production",
+    GITHUB_OIDC_AUDIENCE:"appfactory-studio-v3-first-version",GITHUB_OIDC_REF:"refs/heads/main"});
+  authorizeStudioFirstVersionClaims(claims,expectedRef);
+  return claims;
+}

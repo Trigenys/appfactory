@@ -3,7 +3,9 @@ import { authenticateD1Documents, authenticateStudioStagingR2, validateStudioSta
 import { handleD1DocumentRequest, D1BrokerError } from "./d1-document-broker";
 import { authenticateStudioStagingMigration, validateStudioStagingMigrationIntent, STUDIO_STAGING_MIGRATION_INTENT_PATH } from "./auth";
 import { issueDatabaseLease, DatabaseLeaseError } from "./database-lease";
-import { authenticateStudioBuildQualification } from "./auth";
+import { authenticateStudioBuildQualification,authenticateStudioFirstVersion } from "./auth";
+import { executeApprovedStudioV3FirstVersion } from "./studio-v3-first-version-release";
+import { STUDIO_V3_APPROVAL } from "./studio-v3-first-version-approval";
 import { qualifyStudioStagingBuildFromGitHub } from "./studio-staging-build-reader";
 import { StudioQualificationPhaseError, prepareStudioStagingReadiness, prepareStudioStagingReleaseEvidence } from "./studio-staging-readiness";
 import { hasEmptyRequestBody } from "./empty-request-body";
@@ -1443,6 +1445,27 @@ export default {
         }
         // Never log bearer tokens, D1 record values, or provider responses.
         return json({error:"D1_DOCUMENT_OPERATION_FAILED"}, 502);
+      }
+    }
+
+    // Dedicated fixed approval. GET only checks code availability; POST is a
+    // single isolated version attempt under the existing durable claim.
+    if(url.pathname==="/release/studio-staging/v3-first-version"&&["GET","POST"].includes(request.method)){
+      const receipt=(body:unknown,status:number)=>new Response(JSON.stringify(body),{status,headers:{
+        "content-type":"application/json; charset=utf-8","cache-control":"no-store, private","x-content-type-options":"nosniff"
+      }});
+      try{
+        await authenticateStudioFirstVersion(request,env);
+        if(!await hasEmptyRequestBody(request))return receipt({error:"STUDIO_FIRST_VERSION_BODY_FORBIDDEN"},400);
+        if(request.method==="GET")return receipt({status:"STUDIO_V3_APPROVAL_AVAILABLE",
+          revision:STUDIO_V3_APPROVAL.revision,archiveSha256:STUDIO_V3_APPROVAL.archiveSha256,
+          configSha256:STUDIO_V3_APPROVAL.configSha256,deploymentAuthorized:false},200);
+        return receipt(await executeApprovedStudioV3FirstVersion(env),200);
+      }catch(error){
+        if(error instanceof AuthenticationError)return receipt({error:error.code},error.status);
+        const code=error instanceof Error?error.message:"";
+        return receipt({error:code==="STUDIO_VERSION_RECOVERY_REQUIRED"?"STUDIO_VERSION_RECOVERY_REQUIRED":
+          "STUDIO_FIRST_VERSION_UNQUALIFIED"},503);
       }
     }
 
