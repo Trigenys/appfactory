@@ -83,4 +83,4 @@ function analyze(input,{visibility={},asOf=null,redact=true}={}){
     groups:Object.fromEntries(Object.entries(groups).map(([k,m])=>[k,[...m.values()].map(convert)])),
     caveats:["Visibility is a dated snapshot, not historical proof.","Gross, discount and net are distinct; delta=gross-discount-net, not silently corrected.","Quantities are grouped by SKU and unit, never added across units.","Redacted aliases are report-local, not stable across exports. Dates, cost and usage remain sensitive."]};
 }
-export {csvRows,analyze};
+export {csvRows,analyze,decimal,render,validDate};

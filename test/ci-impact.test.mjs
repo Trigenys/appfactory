@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { classifyChanges } from "../scripts/ci-impact.mjs";
+// FinOps contracts run within the existing core CI gate, no extra runner.
+import "./finops-usage.test.mjs";
+import "./finops-compare.test.mjs";
 
 const config = JSON.parse(fs.readFileSync(".appfactory/ci-impact.json", "utf8"));
 
