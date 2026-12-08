@@ -35,6 +35,9 @@ export function validateStorageObservation(id:BackupContractId,input:unknown,now
 export async function observeStorageBinding(id:BackupContractId,binding:StorageBinding|undefined,now?:number):Promise<StorageObservation>{
  if(!Object.hasOwn(BACKUP_OPS_CONTRACTS,id)||!binding)throw new BackupOpsError("STORAGE_BINDING_NOT_QUALIFIED");
  const c=BACKUP_OPS_CONTRACTS[id];
+ // The one-shot scope is registered for validation only; the live binding
+ // identity and scope remain unqualified. Never issue a request for it.
+ if(c.execution==="one-shot")throw new BackupOpsError("STORAGE_BINDING_NOT_QUALIFIED");
  let response:Response;
  try{
   response=await binding.fetch("https://storage.internal/v1/internal/backup-grants/"+c.tenant+"/"+c.storageRepository,{
