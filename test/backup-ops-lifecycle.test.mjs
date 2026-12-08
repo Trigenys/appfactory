@@ -55,3 +55,22 @@ test("exact caller and planned contract still confer no authorization",()=>{
   for(const body of [null,[],{}, {contract:"__proto__"},{contract:"constructor"},{contract:id,worker:"other"},{contract:id,command:"anything"},{contract:id,secret:"fixture"}])
     assert.throws(()=>authorize(claims,ref,body),{code:"BACKUP_CONTRACT_FORBIDDEN"});
 });
+
+test("Insight one-shot scope is registered without qualifying scheduled evidence",()=>{
+  const insight="insight-postgres17:pilot-v1";
+  assert.deepEqual(evaluate(insight,fixture(),now).blockers,["SCOPE_MISMATCH"]);
+  const e={...fixture(),tenant:"insight",storageRepository:"postgres17"};
+  assert.deepEqual(evaluate(insight,e,now).blockers,["ONE_SHOT_POLICY_NOT_QUALIFIED"]);
+  assert.deepEqual(evaluate(insight,{...e,observedAt:now-301},now).blockers,["STALE_OR_INVALID_EVIDENCE"]);
+  for(const grant of [{status:"unknown"},{status:"expired"},{status:"active",expiresAt:now}]){
+    assert.deepEqual(evaluate(insight,{...e,grant},now).blockers,["GRANT_REVIEW_REQUIRED"]);
+  }
+  assert.deepEqual(evaluate(id,e,now).blockers,["SCOPE_MISMATCH"]);
+});
+test("planned Insight one-shot cannot authorize any caller",()=>{
+  const insight="insight-postgres17:pilot-v1";
+  for(const repository of ["EagleFox31/Trigenys-Insight","Trigenys/Virtual-Learn","Trigenys/trigenys-studio"]){
+    const claims={repository,ref,workflow_ref:repository+"/.github/workflows/appfactory-backup-ops.yml@"+ref,event_name:"workflow_dispatch"};
+    assert.throws(()=>authorize(claims,ref,{contract:insight}),{code:"BACKUP_CONTRACT_NOT_ENABLED"});
+  }
+});
