@@ -912,3 +912,26 @@ test("real assembly receipt projects only bounded hashes and counts, never priva
     "publicIngressAuthorized","deploymentAuthorized","liveBindingsVerified","writePermissionVerified"].sort());
   await assert.rejects(qualifyStudioFirstVersionAssembly(f.evidence,f.authority,f.bytes,f.raw,identity,()=>f.now+16*60*1000));
 });
+
+test("operator gate remains disabled without explicit scoped activation and preserves exact approval",async()=>{
+  const operatorSource=fs.readFileSync("src/studio-first-version-operator.ts","utf8");
+  const stubs=data("export const createGitHubAppJwt=()=>{throw Error('fixture only')};export const withStudioReadAuthority=createGitHubAppJwt;export const prepareStudioStagingReleaseInputs=createGitHubAppJwt;export const prepareStudioFirstVersionExecutionInputs=createGitHubAppJwt;export const executeStudioFirstVersion=createGitHubAppJwt;export const repositoryByFullName=createGitHubAppJwt;export const getRepositoryHeadSha=createGitHubAppJwt;");
+  const approvalUrl=data(compile(fs.readFileSync("src/studio-approved-first-version.ts","utf8")));
+  const {STUDIO_APPROVED_FIRST_VERSION:a}=await import(approvalUrl);
+  const {requireStudioUploadEnabled}=await import(data(compile(operatorSource)
+    .replace(/from "\.\/(?:github|roadmap-reader|studio-staging-release-preflight|studio-first-version-inputs|studio-first-version-execution|hyperdrive|idempotency)"/g,'from "'+stubs+'"')
+    .replace('from "./studio-first-version-intent"','from "'+intentUrl+'"')
+    .replace('from "./studio-approved-first-version"','from "'+approvalUrl+'"')));
+  const e={CLOUDFLARE_ACCOUNT_ID:"a".repeat(32),CLOUDFLARE_API_TOKEN:"fixture",
+    CLOUDFLARE_PAGES_D1_TOKEN:"fixture-resource",COMMAND_CENTER_DB:{}};
+  for(const value of [undefined,"false","TRUE","1"])
+    assert.throws(()=>requireStudioUploadEnabled({...e,STUDIO_FIRST_VERSION_UPLOAD_ENABLED:value}));
+  assert.doesNotThrow(()=>requireStudioUploadEnabled({...e,STUDIO_FIRST_VERSION_UPLOAD_ENABLED:"true"}));
+  assert.throws(()=>requireStudioUploadEnabled({...e,STUDIO_FIRST_VERSION_UPLOAD_ENABLED:"true",CLOUDFLARE_API_TOKEN:""}));
+  assert.equal(a.revision,"6f740f124fe965953d29f15029b2356b04b812d9");
+  assert.equal(a.archiveSha256,"e084ae44ad3d54edd29f343a1cee0316a2096483c1d08ae81d68a6eba5664391");
+  assert.equal(a.configSha256,"60f83e1aa6c444a7ca68d18bc3cdb40af5a279fbe6ff427a94b04e3e54d4135c");
+  assert.equal(a.activateTraffic,false);
+  assert.equal(a.publicIngress,false);
+  assert.ok(Object.isFrozen(a));
+});

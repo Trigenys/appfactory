@@ -576,3 +576,22 @@ export async function authenticateStudioBuildQualification(request:Request,env:E
   authorizeStudioBuildQualificationClaims(claims,expectedRef);
   return claims;
 }
+
+
+/** One separate manual caller; read-only qualification tokens and retry attempts
+ * cannot authorize the fixed approved isolated-version operation. */
+export function authorizeStudioFirstVersionUploadClaims(claims:GitHubOidcClaims,expectedRef:string):void{
+  const repo="Trigenys/appfactory";
+  if(expectedRef!=="refs/heads/main"||claims.ref!==expectedRef||claims.repository!==repo||
+     claims.workflow_ref!==repo+"/.github/workflows/studio-first-version-upload.yml@"+expectedRef||
+     claims.event_name!=="workflow_dispatch"||claims.run_attempt!=="1"||
+     typeof claims.run_id!=="string"||! /^[1-9][0-9]{0,19}$/.test(claims.run_id)||
+     typeof claims.sha!=="string"||! /^[a-f0-9]{40}$/.test(claims.sha))
+    throw new AuthenticationError(403,"STUDIO_FIRST_VERSION_CALLER_FORBIDDEN","Only the exact first-attempt manual AppFactory workflow is allowed.");
+}
+export async function authenticateStudioFirstVersionUpload(request:Request,env:Env):Promise<GitHubOidcClaims>{
+  const {claims,expectedRef}=await verifyOidcToken(request,{...env,ENVIRONMENT:"production",
+    GITHUB_OIDC_AUDIENCE:"appfactory-studio-first-version-upload",GITHUB_OIDC_REF:"refs/heads/main"});
+  authorizeStudioFirstVersionUploadClaims(claims,expectedRef);
+  return claims;
+}

@@ -3,7 +3,8 @@ import { authenticateD1Documents, authenticateStudioStagingR2, validateStudioSta
 import { handleD1DocumentRequest, D1BrokerError } from "./d1-document-broker";
 import { authenticateStudioStagingMigration, validateStudioStagingMigrationIntent, STUDIO_STAGING_MIGRATION_INTENT_PATH } from "./auth";
 import { issueDatabaseLease, DatabaseLeaseError } from "./database-lease";
-import { authenticateStudioBuildQualification } from "./auth";
+import { authenticateStudioBuildQualification,authenticateStudioFirstVersionUpload } from "./auth";
+import { executeApprovedStudioFirstVersion } from "./studio-first-version-operator";
 import { qualifyStudioStagingBuildFromGitHub } from "./studio-staging-build-reader";
 import { StudioQualificationPhaseError, prepareStudioStagingReadiness, prepareStudioStagingReleaseEvidence } from "./studio-staging-readiness";
 import { hasEmptyRequestBody } from "./empty-request-body";
@@ -1443,6 +1444,26 @@ export default {
         }
         // Never log bearer tokens, D1 record values, or provider responses.
         return json({error:"D1_DOCUMENT_OPERATION_FAILED"}, 502);
+      }
+    }
+
+    // Separate one-shot operator route; never enabled by read-only qualification.
+    if(request.method==="POST"&&url.pathname==="/release/studio-staging/first-version"){
+      const receipt=(body:unknown,status:number)=>new Response(JSON.stringify(body),{status,headers:{
+        "content-type":"application/json; charset=utf-8","cache-control":"no-store, private","x-content-type-options":"nosniff"
+      }});
+      try{
+        const claims=await authenticateStudioFirstVersionUpload(request,env);
+        if(!await hasEmptyRequestBody(request))return receipt({error:"STUDIO_FIRST_VERSION_BODY_FORBIDDEN"},400);
+        return receipt(await executeApprovedStudioFirstVersion(claims,env),200);
+      }catch(error){
+        if(error instanceof AuthenticationError)return receipt({error:error.code},error.status);
+        const code=error instanceof Error?error.message:"";
+        const allowed=new Set(["STUDIO_FIRST_VERSION_UPLOAD_DISABLED","STUDIO_FIRST_VERSION_APPROVAL_EXPIRED",
+          "STUDIO_FIRST_VERSION_APPROVAL_UNQUALIFIED","STUDIO_STAGING_REVISION_STALE",
+          "STUDIO_VERSION_RECOVERY_REQUIRED","STUDIO_VERSION_INTENT_CONFLICT",
+          "STUDIO_VERSION_COORDINATION_UNAVAILABLE","STUDIO_DB_RECEIPT_UNQUALIFIED"]);
+        return receipt({error:allowed.has(code)?code:"STUDIO_FIRST_VERSION_UPLOAD_UNQUALIFIED"},503);
       }
     }
 
