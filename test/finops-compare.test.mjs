@@ -43,3 +43,49 @@ test('new SKU remains visible and is not treated as identical mix',()=>{
   assert.equal(r.sku_set_matched,false);
   assert.equal(r.by_sku.find(x=>x.sku==='windows').gross_reduction_percent,null);
 });
+
+test('80 percent target is exact, not rounded, and gross is separate',()=>{
+  const f=fixture();
+  f.afterCsv=header+row('2026-12-02','linux',6,'0.04',0,'0.04');
+  let r=compareBillingWindows(f);
+  assert.equal(r.target_evidence.minutes,'MET');
+  assert.equal(r.target_evidence.gross,'NOT_MET');
+  assert.equal(r.target_evidence.production_verified,false);
+  f.afterCsv=header+row('2026-12-02','linux','6.000001','0.036000006',0,'0.036000006');
+  r=compareBillingWindows(f);
+  assert.equal(r.totals.minutes_reduction_percent,'80.0000');
+  assert.equal(r.target_evidence.minutes,'NOT_MET');
+  assert.equal(r.target_evidence.gross,'NOT_MET');
+});
+test('target verdict uses normalized event volumes',()=>{
+  const f=fixture();
+  f.manifest.after.events.edited={total:20,completed:20};
+  f.afterCsv=header+row('2026-12-02','linux',12,'0.072',0,'0.072');
+  const r=compareBillingWindows(f);
+  assert.equal(r.target_evidence.minutes,'MET');
+  assert.equal(r.target_evidence.gross,'MET');
+});
+test('zero verified completions cannot establish a saving target',()=>{
+  const f=fixture();
+  f.manifest.before.events.edited.completed=0;
+  f.manifest.after.events.edited.completed=0;
+  const r=compareBillingWindows(f);
+  assert.equal(r.target_evidence.minutes,'INCONCLUSIVE');
+  assert.ok(r.target_evidence.limitations.includes('NO_VERIFIED_COMPLETIONS_IN_CATEGORY'));
+});
+test('changed SKU sets or proportions make target evidence inconclusive',()=>{
+  const f=fixture();
+  f.afterCsv=header+row('2026-12-02','windows',6,'0.036',0,'0.036');
+  let r=compareBillingWindows(f);
+  assert.equal(r.target_evidence.minutes,'INCONCLUSIVE');
+  assert.ok(r.target_evidence.limitations.includes('SKU_SET_DIFFERS'));
+  f.beforeCsv=header+row('2026-12-01','linux',15,'0.09',0,'0.09')+row('2026-12-01','windows',15,'0.09',0,'0.09');
+  f.afterCsv=header+row('2026-12-02','linux',1,'0.006',0,'0.006')+row('2026-12-02','windows',5,'0.03',0,'0.03');
+  r=compareBillingWindows(f);
+  assert.equal(r.target_evidence.minutes,'INCONCLUSIVE');
+  assert.equal(r.target_evidence.sku_quantity_mix_matched,false);
+  f.afterCsv=header+row('2026-12-02','linux',3,'0.018',0,'0.018')+row('2026-12-02','windows',3,'0.018',0,'0.018');
+  r=compareBillingWindows(f);
+  assert.equal(r.target_evidence.minutes,'MET');
+  assert.equal(r.target_evidence.sku_quantity_mix_matched,true);
+});
