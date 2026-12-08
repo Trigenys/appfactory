@@ -167,3 +167,11 @@ node scripts/product-readme-contract.mjs --mode audit --manifest .appfactory/rea
 - Standalone presentation tests run in the path-scoped, dependency-free README CI; unrelated product builds are not triggered.
 
 **RAIDER:** Reusable, Agnostic, Idempotent, Durable, Engineering-grade, Retroactive. The presentation is not proof that the product is built, audited or certified. This feature controls Markdown presentation; it does not claim pixel-level consistency across all GitHub clients.
+
+## README migration playbook — CI qualification (#159)
+
+For a documentation-only AppFactory migration, reuse the existing contract and immutable reviewed caller. Do not edit the impact-policy JSON, runtime code or package dependencies merely to adopt a README. Keep the independent Product README Contract CI workflow and its required checks intact. Separate runtime or CI-policy changes into their own reviewed PR; these retain all applicable validation.
+
+For the AppFactory canary, a change to this playbook and engineering lessons is a real documentation-only diff. Expected provider evidence: successful `impact` classification, successful `Readme QA`, and the four platform blueprint jobs plus `typecheck` skipped under the existing policy. Inspect both workflow runs and the actual job conclusions before accepting the canary. Do not infer savings in billed minutes or transfer this result to another repository's CI configuration. Consumer migration requires its own existing policy, equivalent coverage and provider proof.
+
+For mixed changes, never infer documentation-only scope from a title, label or commit message. Inspect actual changed files and preserve conservative routing. The workflow/configuration governing general CI remains a global invalidation surface.
