@@ -6,7 +6,7 @@ const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ESN
 const data=s=>"data:text/javascript;base64,"+Buffer.from(s).toString("base64");
 const registry=data(compile(fs.readFileSync("src/interservice-contracts.ts","utf8")));
 const js=compile(fs.readFileSync("src/backup-ops-lifecycle.ts","utf8")).replace(/from "\.\/interservice-contracts"/g,'from "'+registry+'"');
-const {evaluateBackupReadiness:evaluate,authorizeBackupOperation:authorize}=await import(data(js));
+const {evaluateBackupReadiness:evaluate,authorizeBackupOperation:authorize,assessInsightOneShotBudget:assess}=await import(data(js));
 const id="virtual-learn-authority:pilot-v1",now=1800000000,ref="refs/heads/main";
 const fixture=()=>({observedAt:now,tenant:"virtual-learn",storageRepository:"authority",
   service:"virtual-learn-trust-backup.service",timer:"virtual-learn-trust-backup.timer",
@@ -73,4 +73,34 @@ test("planned Insight one-shot cannot authorize any caller",()=>{
     const claims={repository,ref,workflow_ref:repository+"/.github/workflows/appfactory-backup-ops.yml@"+ref,event_name:"workflow_dispatch"};
     assert.throws(()=>authorize(claims,ref,{contract:insight}),{code:"BACKUP_CONTRACT_NOT_ENABLED"});
   }
+});
+
+const budget=()=>({observedAt:now,tenant:"insight",storageRepository:"postgres17",
+ workspaceFreeBytes:2*1024**3,archiveBudgetBytes:32*1024**2,
+ addedStorageBytes:40*1024**2,addedStorageObjects:20,largestStorageObjectBytes:4*1024**2,
+ requestsPerMinute:60,requestsPerDay:300,executionWindowSeconds:1200,grant:fixture().grant});
+test("Insight candidate capacity fits but never authorizes or qualifies readiness",()=>{
+ const e=budget();
+ assert.deepEqual(assess(e,now),{status:"FITS",reason:"CAPACITY_ONLY_LIVE_GATES_REQUIRED",authorized:false});
+ assert.equal(evaluate("insight-postgres17:pilot-v1",{...fixture(),...e},now).status,"BLOCKED");
+});
+test("Insight capacity rejects foreign and stale evidence and consumer limit violations",()=>{
+ for(const patch of [{tenant:"virtual-learn"},{storageRepository:"authority"}])
+   assert.equal(assess({...budget(),...patch},now).reason,"SCOPE_MISMATCH");
+ for(const observedAt of [now-301,now+1,NaN])
+   assert.equal(assess({...budget(),observedAt},now).reason,"STALE_OR_INVALID_EVIDENCE");
+ for(const patch of [{archiveBudgetBytes:0},{archiveBudgetBytes:256*1024**2+1},{workspaceFreeBytes:2*1024**3-1}])
+   assert.equal(assess({...budget(),...patch},now).reason,"CONSUMER_BUDGET_MISMATCH");
+});
+test("Insight capacity rejects invalid and exhausted grants or insufficient expiry",()=>{
+ for(const patch of [{status:"unknown"},{mode:"maintenance"},{expiresAt:now+1200}])
+   assert.equal(assess({...budget(),grant:{...budget().grant,...patch}},now).reason,"GRANT_REVIEW_REQUIRED");
+ for(const patch of [{usedBytes:undefined},{maxObjects:0},{maxObjectBytes:NaN}])
+   assert.equal(assess({...budget(),grant:{...budget().grant,...patch}},now).reason,"STORAGE_BUDGET_UNKNOWN_OR_INVALID");
+ for(const patch of [{usedBytes:32*1024**2},{usedObjects:250},{maxObjectBytes:1024},{maxRequestsPerMinute:59},{maxRequestsPerDay:299}])
+   assert.equal(assess({...budget(),grant:{...budget().grant,...patch}},now).reason,"STORAGE_BUDGET_EXCEEDS_GRANT");
+});
+test("Insight capacity rejects unknown and contradictory incremental bounds",()=>{
+ for(const patch of [{addedStorageBytes:undefined},{addedStorageObjects:0},{largestStorageObjectBytes:41*1024**2},{requestsPerDay:59},{requestsPerMinute:1.5}])
+   assert.equal(assess({...budget(),...patch},now).reason,"STORAGE_BUDGET_UNKNOWN_OR_INVALID");
 });
