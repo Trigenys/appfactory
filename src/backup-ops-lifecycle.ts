@@ -22,7 +22,10 @@ export const BACKUP_OPS_CONTRACTS = {
     state: "planned", execution: "one-shot",
     repository: "EagleFox31/Trigenys-Insight",
     tenant: "insight", storageRepository: "postgres17",
-    maxEvidenceAgeSeconds: 300
+    maxEvidenceAgeSeconds: 300,
+    // Consumer limits pinned to Insight #179 at 0222b60.
+    maxArchiveBytes: 256 * 1024 * 1024,
+    minWorkspaceFreeBytes: 2 * 1024 * 1024 * 1024
     // No approved workflow, host unit, grant quota or scheduled policy yet.
   }
 } as const;
@@ -126,4 +129,47 @@ export function authorizeBackupOperation(
   if (!matchesContractCaller(c,claims,expectedRef))
     throw new BackupOpsError("BACKUP_CALLER_FORBIDDEN");
   throw new BackupOpsError("BACKUP_CONTRACT_NOT_ENABLED");
+}
+
+/** Offline budget screening only. All incremental budgets must be supplied by
+ * a separately reviewed measurement; archive bytes do not predict Restic usage.
+ * FITS means arithmetic fits the observed caps, not live permission/readiness. */
+export type InsightOneShotBudget = {
+  observedAt: number; tenant: string; storageRepository: string;
+  workspaceFreeBytes: number; archiveBudgetBytes: number;
+  addedStorageBytes: number; addedStorageObjects: number;
+  largestStorageObjectBytes: number; requestsPerMinute: number; requestsPerDay: number;
+  executionWindowSeconds: number;
+  grant: GrantObservation;
+};
+export function assessInsightOneShotBudget(e: InsightOneShotBudget, now: number):
+  {status: "BLOCKED" | "FITS"; reason: string; authorized: false} {
+  const block = (reason: string) => ({status: "BLOCKED" as const, reason, authorized: false as const});
+  const c = BACKUP_OPS_CONTRACTS["insight-postgres17:pilot-v1"];
+  if (!e || !uint(now) || !uint(e.observedAt) || e.observedAt > now ||
+      now - e.observedAt > c.maxEvidenceAgeSeconds) return block("STALE_OR_INVALID_EVIDENCE");
+  if (e.tenant !== c.tenant || e.storageRepository !== c.storageRepository) return block("SCOPE_MISMATCH");
+  if (!positiveBound(e.archiveBudgetBytes,c.maxArchiveBytes) ||
+      !uint(e.workspaceFreeBytes) || e.workspaceFreeBytes < c.minWorkspaceFreeBytes)
+    return block("CONSUMER_BUDGET_MISMATCH");
+  const g = e.grant;
+  if (!g || g.status !== "active" || g.mode !== "append-only" ||
+      !uint(g.expiresAt) || !positiveBound(e.executionWindowSeconds,Number.MAX_SAFE_INTEGER) ||
+      g.expiresAt <= now || g.expiresAt - now <= e.executionWindowSeconds)
+    return block("GRANT_REVIEW_REQUIRED");
+  const valid = (n: unknown): n is number => positiveBound(n,Number.MAX_SAFE_INTEGER);
+  if (!valid(g.maxBytes) || !valid(g.maxObjects) || !valid(g.maxObjectBytes) ||
+      !valid(g.maxRequestsPerMinute) || !valid(g.maxRequestsPerDay) ||
+      !uint(g.usedBytes) || !uint(g.usedObjects) ||
+      !valid(e.addedStorageBytes) || !valid(e.addedStorageObjects) ||
+      !valid(e.largestStorageObjectBytes) || !valid(e.requestsPerMinute) ||
+      !valid(e.requestsPerDay) || e.largestStorageObjectBytes > e.addedStorageBytes ||
+      e.requestsPerMinute > e.requestsPerDay)
+    return block("STORAGE_BUDGET_UNKNOWN_OR_INVALID");
+  if (e.addedStorageBytes > g.maxBytes - g.usedBytes ||
+      e.addedStorageObjects > g.maxObjects - g.usedObjects ||
+      e.largestStorageObjectBytes > g.maxObjectBytes ||
+      e.requestsPerMinute > g.maxRequestsPerMinute || e.requestsPerDay > g.maxRequestsPerDay)
+    return block("STORAGE_BUDGET_EXCEEDS_GRANT");
+  return {status:"FITS",reason:"CAPACITY_ONLY_LIVE_GATES_REQUIRED",authorized:false};
 }
