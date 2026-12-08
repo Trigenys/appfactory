@@ -1,0 +1,46 @@
+name: Studio isolated first version (manual)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: studio-isolated-first-version
+  cancel-in-progress: false
+jobs:
+  upload:
+    if: github.repository == 'Trigenys/appfactory' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Invoke one approved isolated version operation
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const token=await core.getIDToken('appfactory-studio-first-version-upload');
+            core.setSecret(token);
+            let response,receipt;
+            try {
+              response=await fetch('https://appfactory-api.lawrynnjennifer.workers.dev/release/studio-staging/first-version',{
+                method:'POST',headers:{Authorization:'Bearer '+token},
+                redirect:'error',signal:AbortSignal.timeout(240000)});
+              receipt=await response.json();
+            } catch {
+              throw Error('Upload outcome uncertain. Inspect existing D1 claim and Worker before any further operation. Do not retry.');
+            }
+            const known=new Set(['STUDIO_FIRST_VERSION_UPLOAD_DISABLED','STUDIO_FIRST_VERSION_APPROVAL_EXPIRED',
+              'STUDIO_FIRST_VERSION_APPROVAL_UNQUALIFIED','STUDIO_STAGING_REVISION_STALE',
+              'STUDIO_VERSION_RECOVERY_REQUIRED','STUDIO_VERSION_INTENT_CONFLICT',
+              'STUDIO_VERSION_COORDINATION_UNAVAILABLE','STUDIO_DB_RECEIPT_UNQUALIFIED',
+              'STUDIO_FIRST_VERSION_UPLOAD_UNQUALIFIED','STUDIO_FIRST_VERSION_CALLER_FORBIDDEN']);
+            if(!response.ok||receipt?.status!=='VERSION_UPLOAD_RECORDED'||
+              receipt.workerId!=='12cc1954c77c42a6abba85783de7922a'||
+              receipt.revision!=='6f740f124fe965953d29f15029b2356b04b812d9'||
+              receipt.archiveSha256!=='e084ae44ad3d54edd29f343a1cee0316a2096483c1d08ae81d68a6eba5664391'||
+              receipt.configSha256!=='60f83e1aa6c444a7ca68d18bc3cdb40af5a279fbe6ff427a94b04e3e54d4135c'||
+              !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(receipt.versionId??'')||
+              receipt.deploymentAuthorized!==false||receipt.liveBindingsVerified!==false)
+              throw Error('Isolated upload blocked or requires recovery: '+(known.has(receipt?.error)?receipt.error:'UNQUALIFIED_RECEIPT')+'. Do not retry blindly.');
+            core.info(JSON.stringify({status:receipt.status,revision:receipt.revision,versionId:receipt.versionId,
+              deploymentAuthorized:false,liveBindingsVerified:false}));
+            await core.summary.addRaw('One isolated version recorded; no traffic activation or live binding qualification. Version: '+receipt.versionId+'.\n').write();
