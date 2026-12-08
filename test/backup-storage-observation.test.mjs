@@ -35,3 +35,14 @@ test("no binding, redirects, provider errors and overlarge bodies fail closed",a
  }
  await assert.rejects(observe(id,{fetch:async()=>{throw Error("private upstream");}},now),{code:"STORAGE_OBSERVATION_UNAVAILABLE"});
 });
+
+test("Insight redacted fixture scope is distinct; unqualified binding never called",async()=>{
+ const insight="insight-postgres17:pilot-v1";
+ assert.throws(()=>validate(insight,fixture(),now),{code:"STORAGE_OBSERVATION_INVALID"});
+ const f={...fixture(),tenant:"insight",repository:"postgres17"};
+ assert.equal(validate(insight,f,now).grant.status,"active");
+ assert.throws(()=>validate(id,f,now),{code:"STORAGE_OBSERVATION_INVALID"});
+ let calls=0;
+ await assert.rejects(observe(insight,{fetch:async()=>{calls++;return response(f);}},now),{code:"STORAGE_BINDING_NOT_QUALIFIED"});
+ assert.equal(calls,0);
+});
