@@ -123,3 +123,34 @@ test("every Project Automation workflow change runs the core contract gate", () 
     assert.deepEqual(result.fallback, [], `${file} must be routed explicitly, not by fallback`);
   }
 });
+
+test("real README migration surfaces retain independent documentation ownership", () => {
+  const cases = [
+    ["README.md", ".appfactory/readme-contract.json", "docs/product-readme-contract.md"],
+    ["docs/product-readme-contract.md", "docs/engineering-lessons.md"],
+    ["README.md", ".appfactory/readme-contract.json", "scripts/product-readme-contract.mjs", "test/product-readme-workflow.test.mjs"]
+  ];
+  for (const files of cases) {
+    const result = classifyChanges(files, config);
+    assert.deepEqual(result.ignored, files);
+    assert.deepEqual(result.fallback, []);
+    assert.ok(Object.values(result.gates).every(enabled => enabled === false));
+  }
+});
+
+test("README migration never exempts a global policy or dependency change", () => {
+  for (const surface of config.forceAll.files) {
+    const result = classifyChanges(["README.md", ".appfactory/readme-contract.json", surface], config);
+    assert.equal(result.forcedAll, true, surface);
+    assert.ok(Object.values(result.gates).every(Boolean), surface);
+  }
+});
+
+test("mixed documentation and runtime changes preserve the runtime's gates", () => {
+  for (const runtime of ["src/index.ts", "blueprints/android-compose/build.gradle.kts",
+    "blueprints/tauri-react/src-tauri/Cargo.toml", "blueprints/react-vite/src/App.tsx",
+    "blueprints/typescript-api/src/server.ts", "future/new-surface.config"]) {
+    assert.deepEqual(classifyChanges(["README.md", ".appfactory/readme-contract.json", runtime], config).gates,
+      classifyChanges([runtime], config).gates, runtime);
+  }
+});
