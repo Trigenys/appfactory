@@ -11,7 +11,8 @@ import { qualifyStudioFirstVersionApproval } from "./studio-first-version-intent
 type Evidence=Awaited<ReturnType<typeof qualifyStudioStagingReleaseEvidence>>;
 type Provider=StudioTargetProvider;
 type Intent={workerId:string;revision:string;archiveSha256:string;configSha256:string};
-type Preconditions=(intent:Readonly<Intent>)=>Promise<void>;
+type Phase="before-claim"|"after-claim"|"before-assets"|"before-version"|"after-version";
+type Preconditions=(intent:Readonly<Intent>,phase:Phase)=>Promise<void>;
 const fail=():never=>{throw Error("STUDIO_FIRST_VERSION_EXECUTION_UNQUALIFIED");};
 
 /** Internal composition only. No HTTP entrypoint. A future trusted caller must
@@ -36,27 +37,28 @@ export async function executeStudioFirstVersion(input:{
   const intent=Object.freeze({workerId:fixed.workerId,revision:assembled.revision,
     archiveSha256:assembled.archiveSha256,configSha256:assembled.configSha256});
   qualifyStudioFirstVersionApproval(approval,intent);
-  const current=async()=>{
-    await deps.assertAuthorizedAndCurrent(intent);
+  const current=async(phase:Phase)=>{
+    await deps.assertAuthorizedAndCurrent(intent,phase);
     const checked=typeof evidence.database.checkedAt==="string"?Date.parse(evidence.database.checkedAt):NaN;
     const observed=now();
     if(!Number.isFinite(checked)||!Number.isFinite(observed)||checked>observed||observed-checked>15*60*1000)return fail();
   };
-  await current();
+  await current("before-claim");
   // Do not acquire a claim for a preflight that already failed. This checks
   // authority/freshness only; provider isolation is re-read under the claim.
   return coordinateStudioFirstVersion(deps.db,intent,async()=>{
-    await current();
+    await current("after-claim");
     await readStudioFirstVersionTarget(marker,provider);
-    await current();
+    await current("before-assets");
     const assets=await uploadStudioAssets(assembled.package,provider);
     if(assets.assetCount!==assembled.assetCount||assets.bytes!==assembled.assetBytes)return fail();
     // Fresh authority/current revision after the asset transfer, before version creation.
-    await current();
+    await readStudioFirstVersionTarget(marker,provider);
+    await current("before-version");
     const receipt=await uploadStudioIsolatedVersion(assembled,assets.completion,provider);
     await readStudioUploadedVersionTarget(marker,receipt.versionId,provider);
     // Do not record success if the reviewed source changed while uploading.
-    await current();
+    await current("after-version");
     return receipt;
   });
 }
