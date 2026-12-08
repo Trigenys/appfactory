@@ -16,7 +16,7 @@ const {INTERSERVICE_CONTRACTS, enabledSharedKeyContract}=await import(registryUr
 const {validateInterserviceInput,provisionInterserviceSecret}=await import(
   "data:text/javascript;base64,"+Buffer.from(transpile(withRegistry(source))).toString("base64")
 );
-const {authorizeInterserviceSecretClaims}=await import(
+const {authorizeInterserviceSecretClaims,authorizeStudioFirstVersionUploadClaims}=await import(
   "data:text/javascript;base64,"+Buffer.from(transpile(withRegistry(authSource))).toString("base64")
 );
 const repo="EagleFox31/atelier2026",ref="refs/heads/main";
@@ -179,4 +179,17 @@ test("planned Radar Access contract cannot grant the shared-key broker any new a
   assert.deepEqual(d.writes,[]);
   assert.deepEqual(d.requests,[]);
   assert.throws(()=>authorizeInterserviceSecretClaims({...claims,repository:"Trigenys/trigenys-studio",workflow_ref:"Trigenys/trigenys-studio/.github/workflows/appfactory-interservice-secrets.yml@"+ref},ref));
+});
+
+test("Studio first-version manual authority is distinct from read-only OIDC and forbids reruns",()=>{
+  const valid={repository:"Trigenys/appfactory",ref:"refs/heads/main",event_name:"workflow_dispatch",
+    workflow_ref:"Trigenys/appfactory/.github/workflows/studio-first-version-upload.yml@refs/heads/main",
+    sha:"a".repeat(40),run_id:"123456",run_attempt:"1"};
+  assert.doesNotThrow(()=>authorizeStudioFirstVersionUploadClaims(valid,valid.ref));
+  for(const patch of [{repository:"Trigenys/trigenys-studio"},{event_name:"push"},
+    {run_attempt:"2"},{run_id:"0"},{sha:"main"},
+    {workflow_ref:"Trigenys/appfactory/.github/workflows/studio-build-qualification.yml@refs/heads/main"},
+    {ref:"refs/heads/dev"}])
+    assert.throws(()=>authorizeStudioFirstVersionUploadClaims({...valid,...patch},valid.ref));
+  assert.match(authSource,/GITHUB_OIDC_AUDIENCE:"appfactory-studio-first-version-upload"/);
 });
