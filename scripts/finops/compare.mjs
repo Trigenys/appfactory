@@ -71,8 +71,21 @@ export function compareBillingWindows({beforeCsv,afterCsv,manifest}={}){
   if(bsum.quantity<=0n||bsum.gross<=0n)throw Error('positive baseline required');
   const totals=compareRow(bsum,asum,b.events,a.events);
   const matchedSku=JSON.stringify([...bm.keys()].sort())===JSON.stringify([...am.keys()].sort());
+  // A rounded display percentage is not a budget-gate decision.
+  const comparableReasons=[];
+  if(!matchedSku)comparableReasons.push('SKU_SET_DIFFERS');
+  const matchedSkuMix=matchedSku&&asum.quantity>0n&&keys.every(key=>
+    bm.get(key).quantity*asum.quantity===am.get(key).quantity*bsum.quantity);
+  if(matchedSku&&!matchedSkuMix)comparableReasons.push('SKU_QUANTITY_MIX_UNCONFIRMED');
+  if(b.keys.some(key=>manifest.before.events[key].completed===0||manifest.after.events[key].completed===0))
+    comparableReasons.push('NO_VERIFIED_COMPLETIONS_IN_CATEGORY');
+  const exactTarget=(before,after)=>after*BigInt(b.events)*5n<=before*BigInt(a.events);
+  const targetStatus=(before,after)=>comparableReasons.length?'INCONCLUSIVE':exactTarget(before,after)?'MET':'NOT_MET';
+  const targetEvidence={threshold_percent:80,basis:'operator-attested-normalized-cohort',sku_quantity_mix_matched:matchedSkuMix,
+    minutes:targetStatus(bsum.quantity,asum.quantity),gross:targetStatus(bsum.gross,asum.gross),
+    limitations:comparableReasons,production_verified:false};
   return {version:1,scope:'declared-compute-cohort',currency:'USD',before_events:b.events,after_events:a.events,days_per_window:b.days,
     event_mix_matched:true,completion_rate_not_regressed:true,sku_set_matched:matchedSku,
-    totals,by_sku:keys.map(key=>{const [sku,unit]=JSON.parse(key);return {sku,unit,...compareRow(bm.get(key),am.get(key),b.events,a.events)};}),
+    target_evidence:targetEvidence,totals,by_sku:keys.map(key=>{const [sku,unit]=JSON.parse(key);return {sku,unit,...compareRow(bm.get(key),am.get(key),b.events,a.events)};}),
     caveats:['Scope, completeness, equivalence and event counts are operator attestations, not independently verified by the CSV.','Compute minutes only; include observation/repair/fallback workflows in the declared scope.','Gross and net amounts are distinct; net can vary with credits and discounts.','Runner SKU changes or price changes can affect gross cost; inspect SKU-level results.','No organization, repository, workflow names or raw billing rows in output; keep aggregates private.']};
 }
