@@ -600,6 +600,9 @@ function validateRequest(
     );
   }
 
+  if (input.rootDirectory !== undefined && (typeof input.rootDirectory !== "string" || !input.rootDirectory)) {
+    throw new BrownfieldWorkerProvisioningError("ROOT_DIRECTORY_FORBIDDEN", "Root directory must be an explicit reviewed path.");
+  }
   const rootDirectory = input.rootDirectory || "/backend";
   const workspaceRecipe =
     runtime === "typescript-wrangler" &&
@@ -982,7 +985,7 @@ async function ensureD1RepositoryConnection(env: Env, worker: WorkerScript, repo
   const link = production[0].repo_connection;
   if (production.length !== 1 || !link?.repo_connection_uuid ||
       link.provider_type !== "github" || link.repo_id !== String(repository.id) ||
-      link.provider_account_id !== String(repository.owner.id)) {
+      link.provider_account_id !== String(repository.owner?.id)) {
     throw new D1RecipeError("D1_BUILD_CONNECTION_MISMATCH", "Existing production build connection does not identify this repository.");
   }
   return { repo_connection_uuid: link.repo_connection_uuid };
@@ -1631,6 +1634,13 @@ async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, 
   const completedBuild = request.migration || databaseRequired || request.r2 || request.d1
     ? await waitForWorkerBuild(env, script.tag, build.build_uuid, Boolean(request.d1))
     : build;
+
+  if (request.d1 && (!buildMatchesCurrentTrigger(completedBuild, trigger, repository.default_branch || "main", configCommitSha) ||
+      completedBuild.build_trigger_metadata?.deploy_command !== triggerDeployCommand ||
+      completedBuild.build_trigger_metadata?.build_command !== request.buildCommand ||
+      completedBuild.build_trigger_metadata?.root_directory !== request.rootDirectory)) {
+    throw new D1RecipeError("D1_BUILD_EVIDENCE_MISMATCH", "Successful build does not attest the exact reviewed D1 recipe.");
+  }
 
   const hyperdrive = databaseRequired
     ? await verifyManagedHyperdriveBinding(

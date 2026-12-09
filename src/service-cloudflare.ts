@@ -352,6 +352,9 @@ export async function ensureD1Database(
   options: { exactIdentity?: boolean } = {}
 ): Promise<{ database: D1Database; created: boolean }> {
   const databases = await listD1Databases(env, options.exactIdentity ? name : undefined);
+  if (options.exactIdentity && databases.length >= 100) {
+    throw new ServiceCloudflareProvisioningError("D1_DATABASE_LOOKUP_AMBIGUOUS", "D1 name lookup exceeded the bounded reconciliation page.");
+  }
   const matches = databases.filter((database) => database.name === name);
   const existing = matches[0];
   if (options.exactIdentity && (matches.length > 1 || (finalMarker && existing?.uuid !== finalMarker.databaseId))) {

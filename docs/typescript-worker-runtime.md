@@ -38,7 +38,7 @@ Omitting `runtime` remains backward compatible and selects `python-pywrangler`.
 AppFactory owns the deployment recipe:
 
 ```text
-root:   /backend
+root:   /backend or /
 build:  npm install --ignore-scripts --no-audit --no-fund && npm run check
 deploy: ./node_modules/.bin/wrangler deploy --config wrangler.production.jsonc --keep-vars
 build environment: NODE_VERSION=24
@@ -46,11 +46,11 @@ build environment: NODE_VERSION=24
 
 The backend therefore owns:
 
-- `backend/package.json`;
+- `package.json` in the selected root (`backend/` or repository root);
 - a committed `backend/package-lock.json` is recommended after the first install, but is not required to bootstrap an existing repository;
 - a `check` script that performs the repository's validation gate;
 - a local `wrangler` development dependency;
-- `backend/wrangler.production.jsonc`;
+- `wrangler.production.jsonc` in the selected root;
 - the Worker source and product tests.
 
 ### npm-workspace variant
@@ -64,7 +64,7 @@ deploy: npm exec --no -- wrangler deploy --config wrangler.production.jsonc --ke
 build environment: NODE_VERSION=24
 ```
 
-`npm install` run from a workspace member installs the whole workspace at the repository root, so Wrangler is hoisted there; `npm exec --no` resolves that local binary and never downloads one. The R2 bootstrap uses the same invocation. Any other root directory stays forbidden, and `/services/api` is not accepted for the Python runtime.
+`npm install` run from a workspace member installs the whole workspace at the repository root, so Wrangler is hoisted there; `npm exec --no` resolves that local binary and never downloads one. The R2 bootstrap uses the same invocation. Only `/backend`, `/` and `/services/api` are accepted for TypeScript. Python remains restricted to `/backend`. Root builds watch the whole repository (excluding documentation); the D1 recipe also watches workspace-level dependencies and migrations.
 
 AppFactory does not execute an arbitrary build or deploy command supplied by a repository. A request that mixes the TypeScript runtime with another command is rejected.
 
@@ -103,7 +103,55 @@ Changing an already-owned Worker from Python to TypeScript (or the reverse) is a
 
 The existing `python-alembic` migration gate is intentionally rejected for `typescript-wrangler`.
 
-A TypeScript product may still use AppFactory-managed database provisioning or runtime secrets, but a reusable Node/Postgres migration gate must be introduced as a separate reviewed capability rather than pretending the Python Alembic recipe applies.
+A TypeScript product may use the reviewed D1 recipe below. A reusable Node/Postgres migration gate remains a separate capability rather than pretending the Python Alembic recipe applies.
+
+### Managed D1 migrations (production candidate)
+
+Opt in through the same OIDC-protected endpoint. No database name, id, shell command or migration path is accepted from the request:
+
+```json
+{
+  "repository": "Trigenys/trigenys-commerce",
+  "environment": "production",
+  "runtime": "typescript-wrangler",
+  "workerName": "trigenys-commerce-api",
+  "rootDirectory": "/",
+  "d1": {"recipe": "migrations"}
+}
+```
+
+The example repository must provide `wrangler.production.jsonc` at its selected root. The existing Worker identity convention is preserved: its config `name` must be `trigenys-commerce-api`, not `trigenys-commerce`. Copy the existing development config and keep the placeholder; do not commit a provider-generated UUID manually. The local TypeScript dependency used by `npm run check` must also be available to parse JSONC. The reviewed config declares exactly one top-level D1 binding:
+
+```jsonc
+{
+  "name": "trigenys-commerce-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "trigenys-commerce-db",
+    "database_id": "REPLACE_AFTER_WRANGLER_D1_CREATE",
+    "migrations_dir": "migrations"
+  }]
+}
+```
+
+AppFactory derives the database name as `<repository-slug>-db` from the authenticated canonical lowercase Trigenys repository. Lossy normalization and truncation are rejected. The existing service D1 helper lists by name, creates if absent and reuses an exact existing name for this explicit brownfield opt-in. The service-blueprint ownership markers prevent competing provisioning paths; the Worker marker records the resolved UUID and refuses missing/replaced databases on replay. A bounded ambiguous name search fails closed. D1 is not deleted on a failed build; a retry can recover a previously created database.
+
+**Option A — provider API plus temporary build config:** reuse the existing resource-token routing (`CLOUDFLARE_PAGES_D1_TOKEN`, otherwise `CLOUDFLARE_API_TOKEN`). The fixed AppFactory deploy command parses the committed JSONC, validates Worker name, account (if declared), DB name, binding, migration directory and placeholder/current UUID, writes a temporary sibling config containing the resolved UUID, then runs the pinned local Wrangler:
+
+```text
+wrangler d1 migrations apply <deterministic-name> --remote --config <temporary-config>
+wrangler deploy --config <temporary-config> --keep-vars
+```
+
+Commands are chained with `&&`, and the temporary config is removed on exit. The migrations must succeed before deploy. No second migration engine, no automatic Wrangler resource provisioning assumption, no source config rewrite. Official references: [Wrangler D1 commands](https://developers.cloudflare.com/workers/wrangler/commands/d1/), [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/), [D1 database list](https://developers.cloudflare.com/api/d1/methods/list/). This avoids relying on features newer than a consumer's pinned Wrangler version.
+
+**Permissions:** resource token D1 Edit; existing control-plane Workers and Workers Builds permissions; centrally registered Workers Builds token named `AppFactory D1 Builds` with D1 Edit and Workers Scripts Edit (and existing deployment-required grants). For an explicit combined R2+D1 request the separate `AppFactory D1 R2 Builds` token must also have Workers R2 Storage Edit. AppFactory resolves the registered token, never logs or returns its value, and reports required permissions if missing; the actual grant must be confirmed at authorized rollout. No token is stored in the consumer repository. No token creation or hosted provider call is part of this source qualification.
+
+The command and UUID are included in trigger/build metadata rather than a mutable generic deployment environment variable; successful build evidence must match the exact repository revision and reviewed trigger. A converged request reuses the recorded D1 identity, matching connection, trigger, non-secret build variables and successful build without provider writes. Generated secrets retain existing create-if-absent behavior; unconditional runtime secret updates and Pages wiring are not combined with this zero-write recipe. Hyperdrive+D1 and staging require separate reviewed recipes. Omitting an already-recorded D1 gate is refused rather than silently removing migrations.
+
+Result: `d1: { enabled: true, recipe: "migrations", databaseName: "<repo>-db", buildCompleted: true }`; absent gate yields false/null/null/false. D1 build success is a release gate, not application health or hosted binding qualification. Rollback retains the database and migration journal, and requires a separately reviewed release/configuration change; never delete data or reassign a recorded UUID automatically.
 
 ## Managed Hyperdrive binding
 
