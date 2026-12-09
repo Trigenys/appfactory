@@ -1098,6 +1098,16 @@ async function provisionExistingWorker(
         "WORKER_NAME_FORBIDDEN",
         "ROOT_DIRECTORY_FORBIDDEN",
         "BUILD_COMMAND_FORBIDDEN",
+        "D1_RUNTIME_FORBIDDEN",
+        "D1_RECIPE_FORBIDDEN",
+        "D1_GATE_INVALID",
+        "D1_DATABASE_NAME_INVALID",
+        "D1_GATE_REMOVAL_FORBIDDEN",
+        "D1_DATABASE_IDENTITY_MISMATCH",
+        "D1_RECIPE_COMBINATION_FORBIDDEN",
+        "D1_HYPERDRIVE_COMBINATION_FORBIDDEN",
+        "D1_BLUEPRINT_OWNERSHIP_CONFLICT",
+        "D1_BUILD_CONNECTION_MISMATCH",
         "MIGRATION_RECIPE_FORBIDDEN",
         "MIGRATION_PROFILE_FORBIDDEN",
         "MIGRATION_DATABASE_ENV_FORBIDDEN",
@@ -1113,6 +1123,9 @@ async function provisionExistingWorker(
           ...(error.evidence ? { evidence: error.evidence } : {})
         },
         (error.code === "CLOUDFLARE_TOKEN_PERMISSION_REQUIRED" ||
+          error.code === "D1_BUILD_TOKEN_REQUIRED" ||
+          error.code === "D1_BUILD_TOKEN_LOOKUP_FAILED" ||
+          error.code === "D1_PROVISIONING_FAILED" ||
           error.code === "CLOUDFLARE_WORKERS_BUILD_FAILED" ||
           error.code === "CLOUDFLARE_WORKERS_BUILD_TIMEOUT")
           ? 502
