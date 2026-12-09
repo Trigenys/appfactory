@@ -104,3 +104,18 @@ test("Insight capacity rejects unknown and contradictory incremental bounds",()=
  for(const patch of [{addedStorageBytes:undefined},{addedStorageObjects:0},{largestStorageObjectBytes:41*1024**2},{requestsPerDay:59},{requestsPerMinute:1.5}])
    assert.equal(assess({...budget(),...patch},now).reason,"STORAGE_BUDGET_UNKNOWN_OR_INVALID");
 });
+
+
+// Replay the retained-state measurements from Storage #49 CI 48259878931.
+// This exercises arithmetic only, not transient peak bounds or live readiness.
+test("Insight measured single-archive replay is non-authorizing and unknown peaks block",()=>{
+ const e={...budget(),archiveBudgetBytes:38539784,addedStorageBytes:38545015,addedStorageObjects:6,
+ largestStorageObjectBytes:17791433,requestsPerMinute:126,requestsPerDay:126,
+ grant:{...budget().grant,maxBytes:64*1024**2,maxObjects:1000,maxObjectBytes:32*1024**2,
+ maxRequestsPerMinute:240,maxRequestsPerDay:5000,usedBytes:607,usedObjects:2}};
+ assert.deepEqual(assess(e,now),{status:"FITS",reason:"CAPACITY_ONLY_LIVE_GATES_REQUIRED",authorized:false});
+ assert.equal(evaluate("insight-postgres17:pilot-v1",{...fixture(),...e},now).status,"BLOCKED");
+ assert.equal(assess({...e,addedStorageBytes:undefined},now).reason,"STORAGE_BUDGET_UNKNOWN_OR_INVALID");
+ assert.equal(assess({...e,addedStorageObjects:undefined},now).reason,"STORAGE_BUDGET_UNKNOWN_OR_INVALID");
+ assert.equal(assess({...e,grant:{...e.grant,maxRequestsPerMinute:120}},now).reason,"STORAGE_BUDGET_EXCEEDS_GRANT");
+});
