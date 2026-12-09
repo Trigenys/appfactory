@@ -9,6 +9,8 @@ on:
       - 'scripts/vps/backup_operator.py'
       - 'scripts/vps/test-backup-operator-hosted.sh'
       - 'test/fixtures/backup-ops-consumer.ts'
+      - 'test/backup-ops-lifecycle.test.mjs'
+      - 'test/backup-storage-observation.test.mjs'
       - 'test/test_backup_operator.py'
       - '.github/workflows/backup-ops-qualification.yml'
   workflow_dispatch:
