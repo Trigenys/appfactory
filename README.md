@@ -68,6 +68,8 @@ AppFactory's own [workflow](.github/workflows/project-automation.yml) and [opt-i
 
 ## Infrastructure capability registry — reuse before implementing
 
+**Credential preflight:** consult the [Cloudflare credential and permission inventory](docs/cloudflare-credentials.md) before requesting a new token or grant. It records existing routing, declared policies, evidence dates and qualification boundaries.
+
 **Agent and maintainer entry point (verified 2026-12-04).** Before adding an infrastructure workflow, credential broker, provider adapter or deployment recipe, inspect this registry and the linked implementation. Prefer an existing qualified contract (RAIDER); if the product is outside its approved scope, propose a reviewed extension rather than duplicating the mechanism or treating a pilot as a general authorization.
 
 Status legend: **Qualified** = operational evidence for the stated scope; **Implemented** = code merged, possibly deployed, but the stated end-to-end operation is not yet qualified; **Disabled** = deliberately unavailable for execution. These labels are not interchangeable.

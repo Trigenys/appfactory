@@ -92,6 +92,8 @@ Commerce Factory uses this recipe for product/store images. Its application obje
 `stores/{storeId}/products/{productId}/{imageId}.webp`
 
 
+See the [Cloudflare credential and permission inventory](cloudflare-credentials.md) for observed grants and credential routing before requesting additional permissions.
+
 ### Combined managed D1 and R2
 
 The optional D1 migrations recipe can be combined with the existing private-media R2 recipe in production TypeScript builds. See [TypeScript Worker runtime](typescript-worker-runtime.md). AppFactory prefers the centrally registered `AppFactory D1 R2 Builds` token, or reuses the existing `appfactory-api build token` if the dedicated registration is absent (D1 Edit, Workers R2 Storage Edit and Worker deploy grants are required; registration alone does not prove grants), ensures the R2 bucket with the existing command, then applies D1 migrations before deploying from the temporary UUID-bound config. R2-only behavior and Python recipes remain unchanged. No combined hosted deployment has been qualified by this source change.

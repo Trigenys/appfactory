@@ -125,3 +125,8 @@ The initial PR #296 typecheck failed with TS2345 at the new build-token resolver
 ## 2026-12-09 — Reuse registered build tokens before requiring a new credential
 
 After #296, a read-only account inspection found no dedicated D1 build token, while the existing central deployment token was registered and used for Workers with D1 bindings. Requiring a new name alone blocked the D1 recipe. Prefer the dedicated registration, then the exact existing centrally managed deployment registration already recognized by R2. Reject duplicates and unrelated credentials. Existing D1-bound deployments do not prove D1 migration permission; keep the migration gate and classified failure intact. Do not request token-management privileges or create a credential to bypass a name mismatch.
+
+
+## 2026-12-09 — Credential inventory before provisioning changes
+
+The D1 rollout initially required a dedicated registration that did not exist, despite an existing shared Workers Builds token with the required D1, R2 and Worker write grants. The policy was only established after the owner supplied token summaries and a JSON policy export. The read-only group catalog resolved the account permissions without exposing secret values. Prevention: consult and maintain [the credential inventory](cloudflare-credentials.md) before designing or extending provider recipes. Record declared grants separately from live qualification, and update it on credential changes. Do not request new credentials solely because the expected registration name is absent.
