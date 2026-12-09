@@ -23,7 +23,7 @@ const account="a".repeat(32), id="11111111-2222-4333-8444-555555555555";
 const env={CLOUDFLARE_ACCOUNT_ID:account,CLOUDFLARE_PAGES_D1_TOKEN:"synthetic-resource-only",CLOUDFLARE_API_TOKEN:"synthetic-build-only",CLOUDFLARE_BUILD_TOKEN_UUID:"normal-build"};
 const request={repository:repo.full_name,runtime:"typescript-wrangler",environment:"production",rootDirectory:"/",d1:{recipe:"migrations"}};
 const expected={enabled:true,recipe:"migrations",databaseName:"example-db",buildCompleted:true};
-function fake({existing=false,missingToken=false,failList=false,failBuild=false,changedIdentity=false,staleBuild=false,unclaimedWorker=false,incompleteEvidence=false}={}){
+function fake({existing=false,missingToken=false,failList=false,failBuild=false,changedIdentity=false,staleBuild=false,unclaimedWorker=false,incompleteEvidence=false,sharedToken=false,duplicateShared=false,duplicateDedicated=false}={}){
  const writes=[],reads=[];
  let marker=null,sha="initial",worker=unclaimedWorker,trigger=null,variables={},builds=[];
  let databases=existing?[{name:"example-db",uuid:id}]:[];
@@ -65,7 +65,10 @@ function fake({existing=false,missingToken=false,failList=false,failBuild=false,
   if(p==="/workers/scripts/example-api/secrets")return cloud([]);
   if(p==="/builds/tokens")return cloud([
    ...(missingToken?[]:[{build_token_name:"AppFactory D1 Builds",build_token_uuid:"d1-build"},{build_token_name:"AppFactory D1 R2 Builds",build_token_uuid:"combined-build"}]),
-   {build_token_name:"AppFactory R2 Builds",build_token_uuid:"r2-build"}
+   {build_token_name:"AppFactory R2 Builds",build_token_uuid:"r2-build"},
+   ...(sharedToken?[{build_token_name:"appfactory-api build token",build_token_uuid:"shared-build"}]:[]),
+   ...(duplicateShared?[{build_token_name:"appfactory-api build token",build_token_uuid:"another-shared"}]:[]),
+   ...(duplicateDedicated?[{build_token_name:"AppFactory D1 Builds",build_token_uuid:"another-dedicated"}]:[])
   ]);
   if(p==="/builds/workers/tag/triggers")return cloud(trigger?[trigger]:[]);
   if(p==="/builds/repos/connections"&&method==="PUT")return cloud({repo_connection_uuid:"connection"});
@@ -264,5 +267,41 @@ test("incomplete current build evidence fails closed without starting another bu
  await withFake({incompleteEvidence:true},async f=>{
   await assert.rejects(provision(),e=>code(e,"D1_BUILD_EVIDENCE_MISMATCH"));
   assert.ok(!f.writes.some(x=>x.endsWith("/builds/triggers/trigger/builds")));
+ });
+});
+
+test("D1 reuses the established AppFactory deployment token without creating credentials",async()=>{
+ for(const r2 of [undefined,{recipe:"private-media"}]){
+  await withFake({missingToken:true,sharedToken:true},async f=>{
+   const result=await provision({r2});
+   assert.deepEqual(result.d1,expected);
+   assert.equal(f.state().trigger.build_token_uuid,"shared-build");
+   assert.match(f.state().trigger.deploy_command,/d1 migrations apply example-db --remote/);
+   assert.ok(!f.writes.some(x=>x.includes("/builds/tokens")));
+   const count=f.writes.length;
+   assert.equal((await provision({r2})).builds.reused,true);
+   assert.equal(f.writes.length,count);
+  });
+ }
+});
+test("dedicated D1 build token takes precedence over shared registered token",async()=>{
+ await withFake({sharedToken:true},async f=>{
+  await provision();
+  assert.equal(f.state().trigger.build_token_uuid,"d1-build");
+ });
+});
+test("ambiguous token registration fails closed without falling back or writing",async()=>{
+ for(const options of [{missingToken:true,sharedToken:true,duplicateShared:true},{sharedToken:true,duplicateDedicated:true}]){
+  await withFake(options,async f=>{
+   await assert.rejects(provision(),e=>code(e,"D1_BUILD_TOKEN_REQUIRED"));
+   assert.deepEqual(f.writes,[]);
+  });
+ }
+});
+test("a reused central token still cannot bypass failed D1 migration gate",async()=>{
+ await withFake({missingToken:true,sharedToken:true,failBuild:true},async f=>{
+  await assert.rejects(provision(),e=>code(e,"CLOUDFLARE_WORKERS_BUILD_FAILED")&&e.requiredPermissions.includes("D1 Edit"));
+  assert.equal(f.state().trigger.build_token_uuid,"shared-build");
+  assert.ok(!f.reads.some(x=>x.endsWith("/logs")));
  });
 });

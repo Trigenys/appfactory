@@ -973,11 +973,19 @@ async function resolveD1BuildTokenUuid(env: Env, r2: boolean): Promise<string> {
   } catch {
     throw new D1RecipeError("D1_BUILD_TOKEN_LOOKUP_FAILED", "Cannot read registered Workers Builds tokens.", ["Workers Builds Configuration Edit"]);
   }
-  const matches = tokens.filter(token => token.build_token_name === name && Boolean(token.build_token_uuid));
-  if (matches.length !== 1) {
-    throw new D1RecipeError("D1_BUILD_TOKEN_REQUIRED", `Register exactly one centrally managed Workers Builds token named ${name} with the required permissions.`, permissions);
+  // Prefer a dedicated least-privilege token. Reuse the exact central
+  // deployment token already recognized by the R2 recipe when none exists.
+  // Registration is not proof of D1 Edit: Wrangler's migration gate remains
+  // mandatory and any permission failure blocks deployment.
+  for (const candidate of [name, "appfactory-api build token"]) {
+    const matches = tokens.filter(token => token.build_token_name === candidate);
+    if (!matches.length) continue;
+    if (matches.length !== 1 || !matches[0].build_token_uuid) {
+      throw new D1RecipeError("D1_BUILD_TOKEN_REQUIRED", "Managed D1 build-token registration is ambiguous or invalid; review the centrally managed token.", permissions);
+    }
+    return matches[0].build_token_uuid;
   }
-  return matches[0].build_token_uuid;
+  throw new D1RecipeError("D1_BUILD_TOKEN_REQUIRED", `No approved Workers Builds token is registered. Use ${name} or the existing appfactory-api build token with the required permissions.`, permissions);
 }
 
 async function ensureD1RepositoryConnection(env: Env, worker: WorkerScript, repository: GitHubRepository): Promise<RepositoryConnection> {

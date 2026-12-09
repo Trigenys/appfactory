@@ -120,3 +120,8 @@ Prevention: reuse the existing README contract without editing routing policy fo
 ## 2026-12-09 — Brownfield D1 build-token lookup type narrowing
 
 The initial PR #296 typecheck failed with TS2345 at the new build-token resolver ([CI 48336641616](https://github.com/Trigenys/appfactory/actions/runs/48336641616)): an optional account id was passed to `encodeURIComponent` without a local configuration assertion. Reuse the existing `assertCloudflareConfig` at each provider adapter boundary so required configuration is established both in TypeScript and at runtime; do not bypass the type system or weaken the typecheck. The provider was not contacted. Correction and offline tests require exact-head requalification.
+
+
+## 2026-12-09 — Reuse registered build tokens before requiring a new credential
+
+After #296, a read-only account inspection found no dedicated D1 build token, while the existing central deployment token was registered and used for Workers with D1 bindings. Requiring a new name alone blocked the D1 recipe. Prefer the dedicated registration, then the exact existing centrally managed deployment registration already recognized by R2. Reject duplicates and unrelated credentials. Existing D1-bound deployments do not prove D1 migration permission; keep the migration gate and classified failure intact. Do not request token-management privileges or create a credential to bypass a name mismatch.
