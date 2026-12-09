@@ -1423,8 +1423,19 @@ export async function provisionBrownfieldWorker(
       const buildError = error.code === "CLOUDFLARE_WORKERS_BUILD_FAILED" || error.code === "CLOUDFLARE_WORKERS_BUILD_TIMEOUT";
       throw new BrownfieldWorkerProvisioningError(error.code, buildError ? "Managed D1 build did not complete successfully. Check the scoped build and D1 Edit permission; provider log details withheld." : safe.has(error.code) ? error.message : "Managed D1 Worker provisioning failed. Check the classified error and required permissions.", buildError ? ["D1 Edit", "Workers Scripts Edit"] : error.requiredPermissions);
     }
+    // The response stays generic; the Worker log carries a body-free tag so the cause is diagnosable.
+    console.error("Managed D1 provisioning: unclassified failure", unclassifiedFailureTag(error));
     throw new BrownfieldWorkerProvisioningError("D1_PROVISIONING_FAILED", "Managed D1 Worker provisioning failed. Check the scoped resource and build configuration.", ["D1 Edit", "Workers Scripts Edit"]);
   }
+}
+
+// Provider bodies follow the first ": " in thrown messages, so only the head is kept.
+export function unclassifiedFailureTag(error: unknown): string {
+  if (error instanceof CloudflareApiError) {
+    return `CloudflareApiError ${error.status} ${error.path.replace(/\/accounts\/[^/]+/, "/accounts/:id")}`.slice(0, 200);
+  }
+  if (error instanceof Error) return `${error.name}: ${error.message.split(": ")[0]}`.slice(0, 200);
+  return typeof error;
 }
 
 async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, callerRepository: string, input: BrownfieldWorkerRequest): Promise<BrownfieldWorkerResult> {
