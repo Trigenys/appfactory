@@ -23,9 +23,9 @@ const account="a".repeat(32), id="11111111-2222-4333-8444-555555555555";
 const env={CLOUDFLARE_ACCOUNT_ID:account,CLOUDFLARE_PAGES_D1_TOKEN:"synthetic-resource-only",CLOUDFLARE_API_TOKEN:"synthetic-build-only",CLOUDFLARE_BUILD_TOKEN_UUID:"normal-build"};
 const request={repository:repo.full_name,runtime:"typescript-wrangler",environment:"production",rootDirectory:"/",d1:{recipe:"migrations"}};
 const expected={enabled:true,recipe:"migrations",databaseName:"example-db",buildCompleted:true};
-function fake({existing=false,missingToken=false,failList=false,failBuild=false,changedIdentity=false,staleBuild=false}={}){
+function fake({existing=false,missingToken=false,failList=false,failBuild=false,changedIdentity=false,staleBuild=false,unclaimedWorker=false,incompleteEvidence=false}={}){
  const writes=[],reads=[];
- let marker=null,sha="initial",worker=false,trigger=null,variables={},builds=[];
+ let marker=null,sha="initial",worker=unclaimedWorker,trigger=null,variables={},builds=[];
  let databases=existing?[{name:"example-db",uuid:id}]:[];
  const cloud=result=>Response.json({success:true,result});
  const notFound=()=>new Response("not found",{status:404});
@@ -72,6 +72,7 @@ function fake({existing=false,missingToken=false,failList=false,failBuild=false,
   if(p==="/builds/triggers"&&method==="POST"){
    trigger={...body,trigger_uuid:"trigger",repo_connection:{repo_connection_uuid:"connection",provider_type:"github",provider_account_id:"42",repo_id:"123"}};
    if(staleBuild)builds=[{build_uuid:"stale",build_outcome:"success",build_trigger_metadata:{commit_hash:sha,branch:"trunk",build_token_uuid:"normal-build",deploy_command:"old"}}];
+   if(incompleteEvidence)builds=[{build_uuid:"incomplete",build_outcome:"success",build_trigger_metadata:{commit_hash:sha,branch:"trunk",build_token_uuid:"d1-build"}}];
    return cloud(trigger);
   }
   if(p==="/builds/triggers/trigger"&&method==="PATCH"){trigger={...trigger,...body};return cloud(trigger);}
@@ -206,6 +207,8 @@ function shellFixture(source,fail=false){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"af-d1-shell-"));
  try{
   fs.mkdirSync(path.join(dir,"node_modules/.bin"),{recursive:true});
+  fs.mkdirSync(path.join(dir,"migrations"));
+  fs.writeFileSync(path.join(dir,"migrations/0001_init.sql"),"CREATE TABLE sample(id INTEGER);");
   fs.writeFileSync(path.join(dir,"wrangler.production.jsonc"),source);
   fs.writeFileSync(path.join(dir,"node_modules/.bin/wrangler"),[
     "#!/usr/bin/env node",
@@ -249,4 +252,17 @@ test("gate helper is strict and CI includes the offline suite",()=>{
  const pkg=JSON.parse(fs.readFileSync("package.json","utf8"));
  assert.equal(pkg.scripts["test:d1-worker-build"],"node --test test/d1-worker-build.test.mjs");
  assert.match(fs.readFileSync(".github/workflows/ci.yml","utf8"),/npm run test:d1-worker-build/);
+});
+
+test("D1 refuses an unclaimed existing Worker before database creation",async()=>{
+ await withFake({unclaimedWorker:true},async f=>{
+  await assert.rejects(provision(),e=>code(e,"BROWNFIELD_WORKER_UNCLAIMED"));
+  assert.deepEqual(f.writes,[]);
+ });
+});
+test("incomplete current build evidence fails closed without starting another build",async()=>{
+ await withFake({incompleteEvidence:true},async f=>{
+  await assert.rejects(provision(),e=>code(e,"D1_BUILD_EVIDENCE_MISMATCH"));
+  assert.ok(!f.writes.some(x=>x.endsWith("/builds/triggers/trigger/builds")));
+ });
 });

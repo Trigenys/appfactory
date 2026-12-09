@@ -39,6 +39,7 @@ const PREPARE_CONFIG = [
   'if(parsed.error||!c||typeof c!=="object"||Array.isArray(c)||c.name!==worker||(c.account_id!==undefined&&c.account_id!==account)||!Array.isArray(c.d1_databases)||c.d1_databases.length!==1)reject();',
   'const d=c.d1_databases[0];',
   'if(!d||d.binding!=="DB"||d.database_name!==name||d.migrations_dir!=="migrations"||(d.database_id!=="REPLACE_AFTER_WRANGLER_D1_CREATE"&&d.database_id!==id)||d.preview_database_id!==undefined)reject();',
+  'if(!fs.existsSync("migrations")||!fs.statSync("migrations").isDirectory()||!fs.readdirSync("migrations",{withFileTypes:true}).some(x=>x.isFile()&&x.name.endsWith(".sql")))reject();',
   'd.database_id=id;',
   'fs.writeFileSync(target,JSON.stringify(c));'
 ].join("");

@@ -1144,7 +1144,9 @@ async function provisionExistingWorker(
       {
         error: "INFRASTRUCTURE_PROVISIONING_FAILED",
         message:
-          env.ENVIRONMENT === "production"
+          payload.d1 !== undefined
+            ? "Managed D1 provisioning failed; provider details withheld."
+            : env.ENVIRONMENT === "production"
             ? "Infrastructure provisioning failed. Check AppFactory logs for details."
             : error instanceof Error
               ? error.message

@@ -72,6 +72,7 @@ interface BuildTrigger {
   trigger_uuid: string;
   build_token_uuid?: string;
   branch_includes?: string[];
+  branch_excludes?: string[];
   build_command?: string;
   deploy_command?: string;
   root_directory?: string;
@@ -962,6 +963,7 @@ async function resolveR2BuildTokenUuid(env: Env): Promise<string> {
 }
 
 async function resolveD1BuildTokenUuid(env: Env, r2: boolean): Promise<string> {
+  assertCloudflareConfig(env);
   const name = r2 ? "AppFactory D1 R2 Builds" : "AppFactory D1 Builds";
   const permissions = ["D1 Edit", "Workers Scripts Edit", ...(r2 ? ["Workers R2 Storage Edit"] : [])];
   let tokens: BuildToken[];
@@ -981,9 +983,10 @@ async function resolveD1BuildTokenUuid(env: Env, r2: boolean): Promise<string> {
 async function ensureD1RepositoryConnection(env: Env, worker: WorkerScript, repository: GitHubRepository): Promise<RepositoryConnection> {
   const triggers = await listTriggers(env, worker.tag);
   const production = triggers.filter(t => (t.branch_includes || []).includes(repository.default_branch || "main"));
-  if (!production.length) return ensureRepositoryConnection(env, repository);
-  const link = production[0].repo_connection;
-  if (production.length !== 1 || !link?.repo_connection_uuid ||
+  if (!triggers.length) return ensureRepositoryConnection(env, repository);
+  const link = production[0]?.repo_connection;
+  if (triggers.length !== 1 || production.length !== 1 || production[0].branch_includes?.length !== 1 ||
+      (production[0].branch_excludes || []).length || !link?.repo_connection_uuid ||
       link.provider_type !== "github" || link.repo_id !== String(repository.id) ||
       link.provider_account_id !== String(repository.owner?.id)) {
     throw new D1RecipeError("D1_BUILD_CONNECTION_MISMATCH", "Existing production build connection does not identify this repository.");
@@ -1225,20 +1228,28 @@ async function ensureBuild(
   strict = false
 ): Promise<{ build: WorkerBuild; reused: boolean }> {
   const builds = await listWorkerBuilds(env, worker.tag);
+  const exact = (build: WorkerBuild) => buildMatchesCurrentTrigger(build, trigger, branch, commitSha) &&
+    build.build_trigger_metadata?.deploy_command === trigger.deploy_command &&
+    build.build_trigger_metadata?.build_command === trigger.build_command &&
+    build.build_trigger_metadata?.root_directory === trigger.root_directory;
   const existing = builds.find((build) =>
     build.build_trigger_metadata?.commit_hash === commitSha &&
     build.build_trigger_metadata?.branch === branch &&
     !["fail", "cancelled", "terminated"].includes(build.build_outcome || "") &&
-    (!strict || (buildMatchesCurrentTrigger(build, trigger, branch, commitSha) &&
-      build.build_trigger_metadata?.deploy_command === trigger.deploy_command &&
-      build.build_trigger_metadata?.build_command === trigger.build_command &&
-      build.build_trigger_metadata?.root_directory === trigger.root_directory))
+    (!strict || exact(build))
   );
   if (existing) return { build: existing, reused: true };
+  if (strict && builds.some(build => {
+    const meta = build.build_trigger_metadata;
+    return meta?.commit_hash === commitSha && meta.branch === branch &&
+      !["fail", "cancelled", "terminated"].includes(build.build_outcome || "") &&
+      (!meta.build_token_uuid || meta.build_token_uuid === trigger.build_token_uuid) &&
+      (!meta.deploy_command || !meta.build_command || !meta.root_directory || !meta.build_token_uuid);
+  })) throw new D1RecipeError("D1_BUILD_EVIDENCE_MISMATCH", "Current revision has a build with incomplete recipe evidence; refusing duplicate build.");
 
   const failedCurrentBuild = builds.find((build) =>
     build.build_outcome === "fail" &&
-    buildMatchesCurrentTrigger(build, trigger, branch, commitSha)
+    (strict ? exact(build) : buildMatchesCurrentTrigger(build, trigger, branch, commitSha))
   );
   if (failedCurrentBuild) {
     const excerpt = strict ? "Check the scoped build and D1 Edit permission; provider log details are withheld." : await buildFailureExcerpt(env, failedCurrentBuild.build_uuid);
@@ -1401,7 +1412,8 @@ export async function provisionBrownfieldWorker(
     }
     if (error instanceof BrownfieldWorkerProvisioningError) {
       const safe = new Set(["REPOSITORY_MISMATCH","INFRASTRUCTURE_ENVIRONMENT_FORBIDDEN","WORKER_RUNTIME_FORBIDDEN","TYPESCRIPT_STAGING_RECIPE_NOT_QUALIFIED","WORKER_NAME_FORBIDDEN","ROOT_DIRECTORY_FORBIDDEN","BUILD_COMMAND_FORBIDDEN","MIGRATION_RUNTIME_FORBIDDEN","R2_RUNTIME_FORBIDDEN","R2_RECIPE_FORBIDDEN","INFRASTRUCTURE_MARKER_MISMATCH","BROWNFIELD_WORKER_UNCLAIMED","CLOUDFLARE_WORKERS_BUILD_FAILED","CLOUDFLARE_WORKERS_BUILD_TIMEOUT"]);
-      throw new BrownfieldWorkerProvisioningError(error.code, safe.has(error.code) ? error.message : "Managed D1 Worker provisioning failed. Check the classified error and required permissions.", error.requiredPermissions);
+      const buildError = error.code === "CLOUDFLARE_WORKERS_BUILD_FAILED" || error.code === "CLOUDFLARE_WORKERS_BUILD_TIMEOUT";
+      throw new BrownfieldWorkerProvisioningError(error.code, buildError ? "Managed D1 build did not complete successfully. Check the scoped build and D1 Edit permission; provider log details withheld." : safe.has(error.code) ? error.message : "Managed D1 Worker provisioning failed. Check the classified error and required permissions.", buildError ? ["D1 Edit", "Workers Scripts Edit"] : error.requiredPermissions);
     }
     throw new BrownfieldWorkerProvisioningError("D1_PROVISIONING_FAILED", "Managed D1 Worker provisioning failed. Check the scoped resource and build configuration.", ["D1 Edit", "Workers Scripts Edit"]);
   }
@@ -1477,6 +1489,9 @@ async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, 
     const hyperdrive = await managedHyperdriveEvidence(githubToken, env, repository, request.workerName, request.environment);
     if (hyperdrive.declared) throw new D1RecipeError("D1_HYPERDRIVE_COMBINATION_FORBIDDEN", "Combined D1 and Hyperdrive deployment requires a separately reviewed recipe.");
     d1BuildTokenUuid = await resolveD1BuildTokenUuid(env, Boolean(request.r2));
+    if (!marker && (await listWorkerScripts(env)).some(script => script.id === request.workerName)) {
+      throw new BrownfieldWorkerProvisioningError("BROWNFIELD_WORKER_UNCLAIMED", "Existing Worker has no AppFactory marker; refusing D1 provisioning.");
+    }
     const { database } = await ensureD1Database(env, d1Name, { startedAt: new Date(0).toISOString() },
       marker?.d1DatabaseId ? { databaseId: marker.d1DatabaseId } : null, { exactIdentity: true });
     if (database.name !== d1Name || !D1_UUID.test(database.uuid)) {
@@ -1561,6 +1576,7 @@ async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, 
     request.environment
   );
   const databaseRequired = preBuildHyperdrive.declared;
+  if (request.d1 && databaseRequired) throw new D1RecipeError("D1_HYPERDRIVE_COMBINATION_FORBIDDEN", "Combined D1 and Hyperdrive deployment requires a separately reviewed recipe.");
   const releaseDeployCommand = migrationDeployCommand(
     r2DeployCommand(
       d1Command || hyperdriveDeployCommand(request.deployCommand, preBuildHyperdrive),

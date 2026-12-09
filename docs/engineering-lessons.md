@@ -115,3 +115,8 @@ Run 46698011435 confirmed historyTypes 0:1, 1:1, pending=0, enabled=62. The stri
 A README migration in PR #158 included a change to the CI impact policy, a global invalidation surface; the desktop job therefore ran as designed. Consumer PRs Commerce Factory #78 and Payment Orchestrator #43 also ran unrelated builds during documentation migration (see issue #159). This is a capacity problem, not evidence that required checks should be removed.
 
 Prevention: reuse the existing README contract without editing routing policy for each adoption; separate genuine runtime/CI changes and retain independent README QA. Verify actual provider job conclusions for a documentation-only canary before claiming reduced execution. Consumer policies, required checks and actual billing remain separate qualification gates.
+
+
+## 2026-12-09 — Brownfield D1 build-token lookup type narrowing
+
+The initial PR #296 typecheck failed with TS2345 at the new build-token resolver ([CI 48336641616](https://github.com/Trigenys/appfactory/actions/runs/48336641616)): an optional account id was passed to `encodeURIComponent` without a local configuration assertion. Reuse the existing `assertCloudflareConfig` at each provider adapter boundary so required configuration is established both in TypeScript and at runtime; do not bypass the type system or weaken the typecheck. The provider was not contacted. Correction and offline tests require exact-head requalification.
