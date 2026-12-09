@@ -90,3 +90,8 @@ Permission errors return only the permission requirement; Cloudflare token value
 Commerce Factory uses this recipe for product/store images. Its application object keys are namespaced by tenant, for example:
 
 `stores/{storeId}/products/{productId}/{imageId}.webp`
+
+
+### Combined managed D1 and R2
+
+The optional D1 migrations recipe can be combined with the existing private-media R2 recipe in production TypeScript builds. See [TypeScript Worker runtime](typescript-worker-runtime.md). AppFactory selects the centrally registered `AppFactory D1 R2 Builds` token (D1 Edit, Workers R2 Storage Edit and Worker deploy grants), ensures the R2 bucket with the existing command, then applies D1 migrations before deploying from the temporary UUID-bound config. R2-only behavior and Python recipes remain unchanged. No combined hosted deployment has been qualified by this source change.

@@ -332,26 +332,34 @@ async function ensureProvisioningClaim(
   return claim;
 }
 
-async function listD1Databases(env: Env): Promise<D1Database[]> {
+async function listD1Databases(env: Env, name?: string): Promise<D1Database[]> {
   assertCloudflareConfig(env);
   try {
     return await cloudflareRequest<D1Database[]>(
       env,
-      `/accounts/${encodeURIComponent(env.CLOUDFLARE_ACCOUNT_ID)}/d1/database?per_page=100`
+      `/accounts/${encodeURIComponent(env.CLOUDFLARE_ACCOUNT_ID)}/d1/database?per_page=100${name ? "&name=" + encodeURIComponent(name) : ""}`
     );
   } catch (error) {
     permissionError(error, "list D1 databases", ["D1 Edit"]);
   }
 }
 
-async function ensureD1Database(
+export async function ensureD1Database(
   env: Env,
   name: string,
-  claim: ProvisioningClaim,
-  finalMarker: ServiceInfrastructureMarker | null
+  claim: Pick<ProvisioningClaim, "startedAt">,
+  finalMarker: Pick<ServiceInfrastructureMarker, "databaseId"> | null,
+  options: { exactIdentity?: boolean } = {}
 ): Promise<{ database: D1Database; created: boolean }> {
-  const databases = await listD1Databases(env);
-  const existing = databases.find((database) => database.name === name);
+  const databases = await listD1Databases(env, options.exactIdentity ? name : undefined);
+  if (options.exactIdentity && databases.length >= 100) {
+    throw new ServiceCloudflareProvisioningError("D1_DATABASE_LOOKUP_AMBIGUOUS", "D1 name lookup exceeded the bounded reconciliation page.");
+  }
+  const matches = databases.filter((database) => database.name === name);
+  const existing = matches[0];
+  if (options.exactIdentity && (matches.length > 1 || (finalMarker && existing?.uuid !== finalMarker.databaseId))) {
+    throw new ServiceCloudflareProvisioningError("D1_DATABASE_IDENTITY_MISMATCH", "Recorded D1 identity is missing or changed; reconciliation requires review.");
+  }
   if (existing) {
     if (finalMarker?.databaseId === existing.uuid) return { database: existing, created: false };
     if (!finalMarker && existing.created_at && claim.startedAt !== new Date(0).toISOString()) {
@@ -375,6 +383,10 @@ async function ensureD1Database(
     );
     return { database, created: true };
   } catch (error) {
+    if (options.exactIdentity && error instanceof CloudflareApiError && error.status === 409) {
+      const concurrent = (await listD1Databases(env, name)).filter((item) => item.name === name);
+      if (concurrent.length === 1) return { database: concurrent[0], created: false };
+    }
     permissionError(error, "create D1 databases", ["D1 Edit"]);
   }
 }

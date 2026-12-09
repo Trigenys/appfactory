@@ -1088,7 +1088,7 @@ async function provisionExistingWorker(
   } catch (error) {
     console.error(
       "Brownfield Worker provisioning failed",
-      error instanceof Error ? error.message : "unknown error"
+      payload.d1 !== undefined ? "Managed D1 provisioning failure (provider details withheld)" : error instanceof Error ? error.message : "unknown error"
     );
 
     if (error instanceof BrownfieldWorkerProvisioningError) {
@@ -1098,6 +1098,17 @@ async function provisionExistingWorker(
         "WORKER_NAME_FORBIDDEN",
         "ROOT_DIRECTORY_FORBIDDEN",
         "BUILD_COMMAND_FORBIDDEN",
+        "D1_RUNTIME_FORBIDDEN",
+        "D1_RECIPE_FORBIDDEN",
+        "D1_GATE_INVALID",
+        "D1_DATABASE_NAME_INVALID",
+        "D1_GATE_REMOVAL_FORBIDDEN",
+        "D1_DATABASE_IDENTITY_MISMATCH",
+        "D1_DATABASE_LOOKUP_AMBIGUOUS",
+        "D1_RECIPE_COMBINATION_FORBIDDEN",
+        "D1_HYPERDRIVE_COMBINATION_FORBIDDEN",
+        "D1_BLUEPRINT_OWNERSHIP_CONFLICT",
+        "D1_BUILD_CONNECTION_MISMATCH",
         "MIGRATION_RECIPE_FORBIDDEN",
         "MIGRATION_PROFILE_FORBIDDEN",
         "MIGRATION_DATABASE_ENV_FORBIDDEN",
@@ -1113,6 +1124,10 @@ async function provisionExistingWorker(
           ...(error.evidence ? { evidence: error.evidence } : {})
         },
         (error.code === "CLOUDFLARE_TOKEN_PERMISSION_REQUIRED" ||
+          error.code === "D1_BUILD_TOKEN_REQUIRED" ||
+          error.code === "D1_BUILD_TOKEN_LOOKUP_FAILED" ||
+          error.code === "D1_BUILD_EVIDENCE_MISMATCH" ||
+          error.code === "D1_PROVISIONING_FAILED" ||
           error.code === "CLOUDFLARE_WORKERS_BUILD_FAILED" ||
           error.code === "CLOUDFLARE_WORKERS_BUILD_TIMEOUT")
           ? 502
@@ -1129,7 +1144,9 @@ async function provisionExistingWorker(
       {
         error: "INFRASTRUCTURE_PROVISIONING_FAILED",
         message:
-          env.ENVIRONMENT === "production"
+          payload.d1 !== undefined
+            ? "Managed D1 provisioning failed; provider details withheld."
+            : env.ENVIRONMENT === "production"
             ? "Infrastructure provisioning failed. Check AppFactory logs for details."
             : error instanceof Error
               ? error.message

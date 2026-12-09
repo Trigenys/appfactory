@@ -154,3 +154,12 @@ test("mixed documentation and runtime changes preserve the runtime's gates", () 
       classifyChanges([runtime], config).gates, runtime);
   }
 });
+
+
+test("D1 Worker recipe and offline fixtures route to the core gate", () => {
+  for (const file of ["src/d1-worker.ts", "src/brownfield-worker.ts", "src/service-cloudflare.ts", "test/d1-worker-build.test.mjs"]) {
+    const result = classifyChanges([file], config);
+    assert.equal(result.gates.core, true, file);
+    assert.deepEqual(result.fallback, [], file);
+  }
+});
