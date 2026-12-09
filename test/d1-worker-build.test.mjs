@@ -305,3 +305,14 @@ test("a reused central token still cannot bypass failed D1 migration gate",async
   assert.ok(!f.reads.some(x=>x.endsWith("/logs")));
  });
 });
+test("unclassified D1 failure is logged as a body-free tag while the response stays generic",async()=>{
+ const {unclassifiedFailureTag}=await import(pathToFileURL(path.join(compiled,"brownfield-worker.mjs")).href);
+ assert.equal(unclassifiedFailureTag(new Error("GitHub API 500 on /repos/o/r/contents/x: secret-body")),"Error: GitHub API 500 on /repos/o/r/contents/x");
+ assert.equal(unclassifiedFailureTag(new TypeError("x is undefined")),"TypeError: x is undefined");
+ assert.equal(unclassifiedFailureTag("boom"),"string");
+ const logged=[],saved=console.error;console.error=(...a)=>logged.push(a.join(" "));
+ try{await withFake({},async f=>{f.mock=undefined;globalThis.fetch=async()=>{throw new TypeError("network down: leaked-token");};
+  await assert.rejects(provision(),e=>code(e,"D1_PROVISIONING_FAILED"));});}finally{console.error=saved;}
+ assert.ok(logged.some(l=>l.includes("TypeError: network down")));
+ assert.ok(!logged.some(l=>l.includes("leaked-token")));
+});
