@@ -140,3 +140,15 @@ Commerce's first infrastructure run created the deterministic D1 and bootstrap W
 ## 2026-12-10 — Bounded D1 trigger command
 
 Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after successful ownership reconciliation. The original inline command exceeds 256 characters; the Workers build configuration API documents a 256-character deploy-command bound (https://developers.cloudflare.com/api/builds/workers/methods/edit/). The legacy trigger endpoint's error body was withheld, so length is a supported hypothesis rather than a confirmed provider reason. Reuse the non-secret build command variable, pin the exact recipe digest in a short trigger, reject missing/mismatched values before executing, retain exact revision/trigger evidence and migration-before-deploy semantics. Live confirmation remains required.
+
+## 2026-12-10 — Worker-to-Worker fetch on workers.dev answered 404 (Cloudflare 1042, repeat)
+
+**What happened:** after Commerce #9 went live, its calls to Entitlement, Notify and Charts on `*.workers.dev` returned 404. Account creation failed, then trials were never created. Charts had already hit the same error with Storage.
+
+**Root cause:** a Worker that calls `fetch()` on another Worker of the same account through its `workers.dev` URL gets error 1042 (404) unless it has the `global_fetch_strictly_public` compatibility flag or a service binding. The entitlements blueprint, the base of generated services, set no compatibility flag. Each service rediscovered the error in production.
+
+**Fix:** Commerce and Charts now set `global_fetch_strictly_public`. The entitlements blueprint sets it too, so new services get it at generation.
+
+**Prevention rule:** every Worker blueprint `wrangler.jsonc` must set `global_fetch_strictly_public` (or the service must use a service binding). Guard: `test/project-automation-blueprints.test.mjs` (`npm run test:project-blueprints`, CI) fails if a blueprint Worker config lacks the flag. Existing services generated before this change must be checked by hand: Entitlement (`Trigenys/entitlement-service`) has no flag yet.
+
+**Generalized lesson:** a platform behaviour that every service will meet belongs in the blueprint and its guard, not in each service's incident log.

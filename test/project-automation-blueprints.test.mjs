@@ -64,3 +64,16 @@ test('generic TypeScript API release is manual-only until the product opts in', 
   assert.match(workflow, /workflow_dispatch:/);
   assert.doesNotMatch(workflow, /\n\s*push:/);
 });
+
+test('Worker blueprints keep public fetch so Worker-to-Worker calls on workers.dev do not hit Cloudflare 1042', () => {
+  const configs = fs
+    .readdirSync(new URL('blueprints/', root), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => `blueprints/${entry.name}/wrangler.jsonc`)
+    .filter((path) => fs.existsSync(new URL(path, root)));
+  assert.ok(configs.length > 0);
+  for (const path of configs) {
+    const text = fs.readFileSync(new URL(path, root), 'utf8');
+    assert.match(text, /"compatibility_flags"\s*:\s*\[[^\]]*"global_fetch_strictly_public"/, path);
+  }
+});
