@@ -14,7 +14,7 @@ import {
 import { r2BucketName } from "./r2-provisioning";
 import { injectHyperdriveBinding } from "./wrangler-deploy-command";
 import { ensureD1Database, ServiceCloudflareProvisioningError } from "./service-cloudflare";
-import { d1DatabaseName, d1DeployCommand, validateD1Gate, D1_UUID, D1RecipeError } from "./d1-worker";
+import { d1DatabaseName, d1DeployCommand, d1TriggerCommand, validateD1Gate, D1_UUID, D1RecipeError } from "./d1-worker";
 
 const CLOUDFLARE_API = "https://api.cloudflare.com/client/v4";
 const GITHUB_API = "https://api.github.com";
@@ -1622,10 +1622,10 @@ async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, 
     request.migration || null
   );
 
-  // D1 uses an inline fixed command: build metadata can prove which UUID and
-  // migration gate were used, rather than reusing a stale generic env command.
-  const deployCommandRequiresBuildEnv = !request.d1 && releaseDeployCommand !== request.deployCommand;
-  const triggerDeployCommand = request.d1 ? releaseDeployCommand : deployCommandRequiresBuildEnv
+  // Keep the command within provider limits, while binding the exact recipe
+  // (including database identity) to the trigger metadata by SHA-256.
+  const deployCommandRequiresBuildEnv = Boolean(request.d1) || releaseDeployCommand !== request.deployCommand;
+  const triggerDeployCommand = request.d1 ? await d1TriggerCommand(releaseDeployCommand) : deployCommandRequiresBuildEnv
     ? 'bash -lc "$APPFACTORY_DEPLOY_COMMAND"'
     : request.deployCommand;
 

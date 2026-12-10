@@ -135,3 +135,8 @@ The D1 rollout initially required a dedicated registration that did not exist, d
 ## 2026-12-10 — D1 provisioning error localization
 
 Commerce's first infrastructure run created the deterministic D1 and bootstrap Worker before a generic HTTP 502. Owner-approved recovery in Commerce #4 restored the canonical identity and marker without deletion. The replay still returned a generic 502 before any build trigger. AppFactory #299 logged a diagnostic tag, but production observability was not configured and no matching event was retrievable. Report a fixed phase and validated numeric Cloudflare status directly to the authenticated caller for unclassified D1 failures. Do not return provider bodies, raw error paths or speculate that a missing grant caused an unrelated failure. Existing ownership and migration checks remain intact. Live root cause remains to be determined from the next replay.
+
+
+## 2026-12-10 — Bounded D1 trigger command
+
+Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after successful ownership reconciliation. The original inline command exceeds 256 characters; the Workers build configuration API documents a 256-character deploy-command bound (https://developers.cloudflare.com/api/builds/workers/methods/edit/). The legacy trigger endpoint's error body was withheld, so length is a supported hypothesis rather than a confirmed provider reason. Reuse the non-secret build command variable, pin the exact recipe digest in a short trigger, reject missing/mismatched values before executing, retain exact revision/trigger evidence and migration-before-deploy semantics. Live confirmation remains required.

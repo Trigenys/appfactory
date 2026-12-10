@@ -66,3 +66,12 @@ export function d1DeployCommand(base: string, wrangler: string, identity: {
     base.replace(D1_CONFIG, temp)
   ].join(" && ") + " )";
 }
+
+// The Workers Builds settings API documents a 256-character command limit.
+// Bind the short trigger command to the exact non-secret deployment recipe.
+// A missing, stale or altered build variable must never reach Wrangler.
+export async function d1TriggerCommand(recipe: string): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(recipe));
+  const digest = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+  return `test "$(printf %s "$APPFACTORY_DEPLOY_COMMAND" | sha256sum | cut -d ' ' -f1)" = '${digest}' && bash -lc "$APPFACTORY_DEPLOY_COMMAND"`;
+}
