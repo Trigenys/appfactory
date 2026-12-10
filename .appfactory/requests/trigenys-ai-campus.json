@@ -1,0 +1,7 @@
+{
+  "name": "Trigenys AI Campus",
+  "slug": "trigenys-ai-campus",
+  "projectType": "repository",
+  "private": true,
+  "description": "Multi-engine AI collaboration and project orchestration platform with a shared MCP gateway and interactive campus."
+}
