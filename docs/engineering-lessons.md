@@ -130,3 +130,8 @@ After #296, a read-only account inspection found no dedicated D1 build token, wh
 ## 2026-12-09 — Credential inventory before provisioning changes
 
 The D1 rollout initially required a dedicated registration that did not exist, despite an existing shared Workers Builds token with the required D1, R2 and Worker write grants. The policy was only established after the owner supplied token summaries and a JSON policy export. The read-only group catalog resolved the account permissions without exposing secret values. Prevention: consult and maintain [the credential inventory](cloudflare-credentials.md) before designing or extending provider recipes. Record declared grants separately from live qualification, and update it on credential changes. Do not request new credentials solely because the expected registration name is absent.
+
+
+## 2026-12-10 — D1 provisioning error localization
+
+Commerce's first infrastructure run created the deterministic D1 and bootstrap Worker before a generic HTTP 502. Owner-approved recovery in Commerce #4 restored the canonical identity and marker without deletion. The replay still returned a generic 502 before any build trigger. AppFactory #299 logged a diagnostic tag, but production observability was not configured and no matching event was retrievable. Report a fixed phase and validated numeric Cloudflare status directly to the authenticated caller for unclassified D1 failures. Do not return provider bodies, raw error paths or speculate that a missing grant caused an unrelated failure. Existing ownership and migration checks remain intact. Live root cause remains to be determined from the next replay.

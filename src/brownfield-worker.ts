@@ -1407,8 +1407,9 @@ export async function provisionBrownfieldWorker(
   callerRepository: string,
   input: BrownfieldWorkerRequest
 ): Promise<BrownfieldWorkerResult> {
+  let phase = "repository";
   try {
-    return await provisionBrownfieldWorkerInternal(githubToken, env, callerRepository, input);
+    return await provisionBrownfieldWorkerInternal(githubToken, env, callerRepository, input, next => { phase = next; });
   } catch (error) {
     if (input.d1 === undefined && !(error instanceof D1RecipeError)) throw error;
     if (error instanceof D1RecipeError) {
@@ -1423,9 +1424,11 @@ export async function provisionBrownfieldWorker(
       const buildError = error.code === "CLOUDFLARE_WORKERS_BUILD_FAILED" || error.code === "CLOUDFLARE_WORKERS_BUILD_TIMEOUT";
       throw new BrownfieldWorkerProvisioningError(error.code, buildError ? "Managed D1 build did not complete successfully. Check the scoped build and D1 Edit permission; provider log details withheld." : safe.has(error.code) ? error.message : "Managed D1 Worker provisioning failed. Check the classified error and required permissions.", buildError ? ["D1 Edit", "Workers Scripts Edit"] : error.requiredPermissions);
     }
-    // The response stays generic; the Worker log carries a body-free tag so the cause is diagnosable.
-    console.error("Managed D1 provisioning: unclassified failure", unclassifiedFailureTag(error));
-    throw new BrownfieldWorkerProvisioningError("D1_PROVISIONING_FAILED", "Managed D1 Worker provisioning failed. Check the scoped resource and build configuration.", ["D1 Edit", "Workers Scripts Edit"]);
+    // Report only a fixed operation phase and a validated numeric provider status.
+    // Never expose arbitrary provider messages, paths, request bodies or credentials.
+    const status = error instanceof CloudflareApiError && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599 ? error.status : null;
+    console.error("Managed D1 provisioning: unclassified failure", phase, status, unclassifiedFailureTag(error));
+    throw new BrownfieldWorkerProvisioningError("D1_PROVISIONING_FAILED", `Managed D1 Worker provisioning failed at ${phase}${status === null ? "" : ` (provider HTTP ${status})`}.`, []);
   }
 }
 
@@ -1438,11 +1441,12 @@ export function unclassifiedFailureTag(error: unknown): string {
   return typeof error;
 }
 
-async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, callerRepository: string, input: BrownfieldWorkerRequest): Promise<BrownfieldWorkerResult> {
+async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, callerRepository: string, input: BrownfieldWorkerRequest, phase: (value: string) => void): Promise<BrownfieldWorkerResult> {
   assertCloudflareConfig(env);
   const repository = await repositoryByFullName(githubToken, callerRepository);
   const request = validateRequest(repository, input);
 
+  phase("ownership-marker");
   const markerFile = await readMarker(
     githubToken,
     repository,
@@ -1501,22 +1505,28 @@ async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, 
     if (marker?.d1Recipe && (!marker.d1DatabaseId || !D1_UUID.test(marker.d1DatabaseId))) {
       throw new D1RecipeError("D1_DATABASE_IDENTITY_MISMATCH", "Existing D1 marker lacks a valid database identity.");
     }
+    phase("blueprint-ownership");
     if (await readGitHubFile(githubToken, repository, ".appfactory/cloudflare.json") ||
         await readGitHubFile(githubToken, repository, ".appfactory/cloudflare-provisioning.json")) {
       throw new D1RecipeError("D1_BLUEPRINT_OWNERSHIP_CONFLICT", "The existing service blueprint owns database provisioning for this repository.");
     }
+    phase("hyperdrive-preflight");
     const hyperdrive = await managedHyperdriveEvidence(githubToken, env, repository, request.workerName, request.environment);
     if (hyperdrive.declared) throw new D1RecipeError("D1_HYPERDRIVE_COMBINATION_FORBIDDEN", "Combined D1 and Hyperdrive deployment requires a separately reviewed recipe.");
+    phase("build-token");
     d1BuildTokenUuid = await resolveD1BuildTokenUuid(env, Boolean(request.r2));
+    phase("worker-ownership");
     if (!marker && (await listWorkerScripts(env)).some(script => script.id === request.workerName)) {
       throw new BrownfieldWorkerProvisioningError("BROWNFIELD_WORKER_UNCLAIMED", "Existing Worker has no AppFactory marker; refusing D1 provisioning.");
     }
+    phase("d1-resource");
     const { database } = await ensureD1Database(env, d1Name, { startedAt: new Date(0).toISOString() },
       marker?.d1DatabaseId ? { databaseId: marker.d1DatabaseId } : null, { exactIdentity: true });
     if (database.name !== d1Name || !D1_UUID.test(database.uuid)) {
       throw new D1RecipeError("D1_DATABASE_IDENTITY_MISMATCH", "Cloudflare returned an unexpected database identity.");
     }
     expectedMarker.d1DatabaseId = database.uuid;
+    phase("d1-command");
     d1Command = d1DeployCommand(request.deployCommand, wranglerInvocation(request.rootDirectory), {
       databaseName: d1Name, databaseId: database.uuid, workerName: request.workerName, accountId: env.CLOUDFLARE_ACCOUNT_ID!
     });
@@ -1536,12 +1546,16 @@ async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, 
     )
   );
 
+  phase("worker-resource");
   const { script, created } = await ensureWorker(env, request.workerName, marker);
+  phase("worker-subdomain");
   const subdomain = await workerSubdomain(env);
   const workerUrl = `https://${request.workerName}.${subdomain}.workers.dev`;
+  phase("pages");
   const pages = await configurePagesApiBase(env, request.pagesProject, workerUrl);
   const webUrl = pages.url;
 
+  phase("runtime-secrets");
   const existingSecretNames = await listSecretNames(env, request.workerName);
   const upserted: string[] = [];
   const generated: string[] = [];
@@ -1570,6 +1584,7 @@ async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, 
     existingSecretNames.add(spec.name);
   }
 
+  phase("ownership-marker-write");
   const configCommitSha = !marker
     ? await writeMarker(
         githubToken,
@@ -1587,6 +1602,7 @@ async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, 
         )
       : await headSha(githubToken, repository);
 
+  phase("hyperdrive-readback");
   const preBuildHyperdrive = await managedHyperdriveEvidence(
     githubToken,
     env,
@@ -1613,10 +1629,12 @@ async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, 
     ? 'bash -lc "$APPFACTORY_DEPLOY_COMMAND"'
     : request.deployCommand;
 
+  phase("repository-connection");
   const connection = request.d1 ? await ensureD1RepositoryConnection(env, script, repository) : await ensureRepositoryConnection(env, repository);
   const r2BuildTokenUuid = request.r2 && !request.d1
     ? await resolveR2BuildTokenUuid(env)
     : undefined;
+  phase("build-trigger");
   const { trigger, created: triggerCreated } = await ensureProductionTrigger(
     env,
     script,
@@ -1654,9 +1672,11 @@ async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, 
     };
     migrationBuildSecretConfigured = true;
   }
+  phase("build-environment");
   if (request.d1) await configureBuildEnvironment(env, trigger.trigger_uuid, buildVariables, true);
   else await configureBuildEnvironment(env, trigger.trigger_uuid, buildVariables);
 
+  phase("build-start");
   const { build, reused } = await ensureBuild(
     env,
     script,
@@ -1666,6 +1686,7 @@ async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, 
     Boolean(request.d1)
   );
 
+  phase("build-completion");
   const completedBuild = request.migration || databaseRequired || request.r2 || request.d1
     ? await waitForWorkerBuild(env, script.tag, build.build_uuid, Boolean(request.d1))
     : build;
@@ -1677,6 +1698,7 @@ async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, 
     throw new D1RecipeError("D1_BUILD_EVIDENCE_MISMATCH", "Successful build does not attest the exact reviewed D1 recipe.");
   }
 
+  phase("release-readback");
   const hyperdrive = databaseRequired
     ? await verifyManagedHyperdriveBinding(
         githubToken,

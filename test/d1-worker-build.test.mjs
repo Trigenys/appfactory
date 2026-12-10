@@ -23,7 +23,7 @@ const account="a".repeat(32), id="11111111-2222-4333-8444-555555555555";
 const env={CLOUDFLARE_ACCOUNT_ID:account,CLOUDFLARE_PAGES_D1_TOKEN:"synthetic-resource-only",CLOUDFLARE_API_TOKEN:"synthetic-build-only",CLOUDFLARE_BUILD_TOKEN_UUID:"normal-build"};
 const request={repository:repo.full_name,runtime:"typescript-wrangler",environment:"production",rootDirectory:"/",d1:{recipe:"migrations"}};
 const expected={enabled:true,recipe:"migrations",databaseName:"example-db",buildCompleted:true};
-function fake({existing=false,missingToken=false,failList=false,failBuild=false,changedIdentity=false,staleBuild=false,unclaimedWorker=false,incompleteEvidence=false,sharedToken=false,duplicateShared=false,duplicateDedicated=false}={}){
+function fake({existing=false,missingToken=false,failList=false,failBuild=false,changedIdentity=false,staleBuild=false,unclaimedWorker=false,incompleteEvidence=false,sharedToken=false,duplicateShared=false,duplicateDedicated=false,failSubdomain=false,failHead=false}={}){
  const writes=[],reads=[];
  let marker=null,sha="initial",worker=unclaimedWorker,trigger=null,variables={},builds=[];
  let databases=existing?[{name:"example-db",uuid:id}]:[];
@@ -40,7 +40,7 @@ function fake({existing=false,missingToken=false,failList=false,failBuild=false,
     assert.equal(body.branch,"trunk");marker=JSON.parse(Buffer.from(body.content,"base64").toString("utf8"));sha="marked";
     return Response.json({commit:{sha}});
    }
-   if(u.pathname.endsWith("/git/ref/heads/trunk"))return Response.json({object:{sha}});
+   if(u.pathname.endsWith("/git/ref/heads/trunk"))return failHead&&marker?new Response("synthetic-sensitive-github-body",{status:500}):Response.json({object:{sha}});
    if(u.pathname.includes("/contents/"))return notFound();
    assert.fail("unexpected fake GitHub operation "+key);
   }
@@ -61,7 +61,7 @@ function fake({existing=false,missingToken=false,failList=false,failBuild=false,
   if(p==="/workers/scripts"&&method==="GET")return cloud(worker?[{id:"example-api",tag:"tag"}]:[]);
   if(p==="/workers/workers"&&method==="POST"){worker=true;return cloud({id:"worker-id",name:body.name});}
   if(p==="/workers/scripts/example-api"&&method==="PUT")return cloud({});
-  if(p==="/workers/subdomain")return cloud({subdomain:"example"});
+  if(p==="/workers/subdomain")return failSubdomain?Response.json({success:false,errors:[{code:1,message:"synthetic-sensitive-provider-body"}]},{status:403}):cloud({subdomain:"example"});
   if(p==="/workers/scripts/example-api/secrets")return cloud([]);
   if(p==="/builds/tokens")return cloud([
    ...(missingToken?[]:[{build_token_name:"AppFactory D1 Builds",build_token_uuid:"d1-build"},{build_token_name:"AppFactory D1 R2 Builds",build_token_uuid:"combined-build"}]),
@@ -315,4 +315,19 @@ test("unclassified D1 failure is logged as a body-free tag while the response st
   await assert.rejects(provision(),e=>code(e,"D1_PROVISIONING_FAILED"));});}finally{console.error=saved;}
  assert.ok(logged.some(l=>l.includes("TypeError: network down")));
  assert.ok(!logged.some(l=>l.includes("leaked-token")));
+});
+
+test("unclassified provider failures identify the fixed phase and status without provider details",async()=>{
+ await withFake({failSubdomain:true},async f=>{
+  await assert.rejects(provision(),e=>code(e,"D1_PROVISIONING_FAILED")&&e.message==="Managed D1 Worker provisioning failed at worker-subdomain (provider HTTP 403)."&&!e.message.includes("synthetic-sensitive")&&e.requiredPermissions.length===0);
+  assert.ok(!f.writes.some(x=>x.includes("/builds/triggers")));
+ });
+});
+test("existing ownership marker replay reports a scoped GitHub read failure without body",async()=>{
+ await withFake({failHead:true},async f=>{
+  await provision();
+  const writes=f.writes.length;
+  await assert.rejects(provision(),e=>code(e,"D1_PROVISIONING_FAILED")&&e.message==="Managed D1 Worker provisioning failed at ownership-marker-write."&&!e.message.includes("synthetic-sensitive"));
+  assert.equal(f.writes.length,writes);
+ });
 });
