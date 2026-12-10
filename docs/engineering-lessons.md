@@ -143,11 +143,11 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 
 ## 2026-12-10 — Worker-to-Worker fetch on workers.dev answered 404 (Cloudflare 1042, repeat)
 
-**What happened:** after Commerce #9 went live, its calls to Entitlement, Notify and Charts on `*.workers.dev` returned 404. Account creation failed, then trials were never created. Charts had already hit the same error with Storage.
+**What happened:** Charts hit it first: its calls to Storage on `*.workers.dev` returned 404 until it added the flag (trigenys-charts #4). Later, Commerce #8 pointed production at Entitlement. Its calls to Entitlement, Notify and Charts returned 404 too: the `qa-` account was created with `trial_created: false` and no trial existed in Entitlement. Commerce #9 fixed it.
 
 **Root cause:** a Worker that calls `fetch()` on another Worker of the same account through its `workers.dev` URL gets error 1042 (404) unless it has the `global_fetch_strictly_public` compatibility flag or a service binding. The entitlements blueprint, the base of generated services, set no compatibility flag. Each service rediscovered the error in production.
 
-**Fix:** Commerce and Charts now set `global_fetch_strictly_public`. The entitlements blueprint sets it too, so new services get it at generation.
+**Fix:** Charts (#4) and Commerce (#9) now set `global_fetch_strictly_public`. The entitlements blueprint sets it too, so new services get it at generation.
 
 **Prevention rule:** every Worker blueprint `wrangler.jsonc` must set `global_fetch_strictly_public` (or the service must use a service binding). Guard: `test/project-automation-blueprints.test.mjs` (`npm run test:project-blueprints`, CI) fails if a blueprint Worker config lacks the flag. Existing services generated before this change must be checked by hand: Entitlement (`Trigenys/entitlement-service`) has no flag yet.
 
