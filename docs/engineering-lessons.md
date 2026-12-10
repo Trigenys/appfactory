@@ -143,7 +143,7 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 
 ## 2026-12-10 — Worker-to-Worker fetch on workers.dev answered 404 (Cloudflare 1042, repeat)
 
-**What happened:** Charts hit it first: its calls to Storage on `*.workers.dev` returned 404 until it added the flag (trigenys-charts #4). Later, Commerce #8 pointed production at Entitlement. Its calls to Entitlement, Notify and Charts returned 404 too: the `qa-` account was created with `trial_created: false` and no trial existed in Entitlement. Commerce #9 fixed it.
+**What happened:** Charts hit it first: its calls to Storage on `*.workers.dev` returned 404 until it added the flag (trigenys-charts #4). Later, Commerce #8 pointed production at Entitlement. Its calls to Entitlement, Notify and Charts returned 404 too, so the `qa-` account was created with `trial_created: false` and no trial existed in Entitlement. Commerce #9 fixed it.
 
 **Root cause:** a Worker that calls `fetch()` on another Worker of the same account through its `workers.dev` URL gets error 1042 (404) unless it has the `global_fetch_strictly_public` compatibility flag or a service binding. The entitlements blueprint, the base of generated services, set no compatibility flag. Each service rediscovered the error in production.
 
@@ -152,3 +152,16 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Prevention rule:** every Worker blueprint `wrangler.jsonc` must set `global_fetch_strictly_public` (or the service must use a service binding). Guard: `test/project-automation-blueprints.test.mjs` (`npm run test:project-blueprints`, CI) fails if a blueprint Worker config lacks the flag. Existing services generated before this change must be checked by hand: Entitlement (`Trigenys/entitlement-service`) has no flag yet.
 
 **Generalized lesson:** a platform behaviour that every service will meet belongs in the blueprint and its guard, not in each service's incident log.
+
+
+## 2026-12-10 — Cloudflare platform limits met service by service
+
+**What happened:** three Cloudflare platform limits were each discovered in production by a different service, the same day. (1) Calls between Workers on `*.workers.dev`: 404, error 1042 (see the entry above). (2) Cron triggers: the Entitlement deploy failed with error 10072 because the account's cron slots were already used (Free plan: 5 per account). It moved to an authenticated admin route `POST /v1/admin/lifecycle/run` called by a VPS cron. (3) Variables and secrets: Notify reached 63 of 64 (Free plan: 64 per Worker), so its next secret had no slot.
+
+**Root cause:** these limits apply to the whole account or to each Worker, but no service checks its budget before adding a secret, a variable or a cron. Each limit appeared only when a deploy failed or a request returned 404.
+
+**Fix:** 1042 is guarded in the blueprint (entry above). For crons and secrets, the workarounds stay in each service: an admin route plus an external scheduler, and grouping several values into one JSON secret.
+
+**Prevention rule:** before any change that adds a cron trigger, a variable or a secret to a Worker, record the current budget in the PR: account cron count (`triggers.crons` across Workers) against the plan limit, and the Worker's `vars` + `wrangler secret list` count against 64. A change that reaches the limit must state its alternative (service binding, grouped JSON secret, external scheduler) in the PR, not after the deploy fails. Limits reference: https://developers.cloudflare.com/workers/platform/limits/.
+
+**Generalized lesson:** a shared platform quota is a budget. Count it before spending it, in the PR, for every service that draws on it.
