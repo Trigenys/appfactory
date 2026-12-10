@@ -16,7 +16,7 @@ for(const name of ["brownfield-worker","service-cloudflare","d1-worker","hyperdr
  fs.writeFileSync(path.join(compiled,name+".mjs"),js);
 }
 const {provisionBrownfieldWorker}=await import(pathToFileURL(path.join(compiled,"brownfield-worker.mjs")).href);
-const {d1DatabaseName,validateD1Gate,d1DeployCommand}=await import(pathToFileURL(path.join(compiled,"d1-worker.mjs")).href);
+const {d1DatabaseName,validateD1Gate,d1DeployCommand,d1TriggerCommand}=await import(pathToFileURL(path.join(compiled,"d1-worker.mjs")).href);
 test.after(()=>fs.rmSync(compiled,{recursive:true,force:true}));
 const repo={id:123,name:"example",full_name:"Trigenys/example",html_url:"https://github.example.test/Trigenys/example",default_branch:"trunk",owner:{id:42,login:"Trigenys"}};
 const account="a".repeat(32), id="11111111-2222-4333-8444-555555555555";
@@ -73,6 +73,7 @@ function fake({existing=false,missingToken=false,failList=false,failBuild=false,
   if(p==="/builds/workers/tag/triggers")return cloud(trigger?[trigger]:[]);
   if(p==="/builds/repos/connections"&&method==="PUT")return cloud({repo_connection_uuid:"connection"});
   if(p==="/builds/triggers"&&method==="POST"){
+   if(body.deploy_command.length>256)return Response.json({success:false,errors:[{code:1,message:"synthetic command length limit"}]},{status:400});
    trigger={...body,trigger_uuid:"trigger",repo_connection:{repo_connection_uuid:"connection",provider_type:"github",provider_account_id:"42",repo_id:"123"}};
    if(staleBuild)builds=[{build_uuid:"stale",build_outcome:"success",build_trigger_metadata:{commit_hash:sha,branch:"trunk",build_token_uuid:"normal-build",deploy_command:"old"}}];
    if(incompleteEvidence)builds=[{build_uuid:"incomplete",build_outcome:"success",build_trigger_metadata:{commit_hash:sha,branch:"trunk",build_token_uuid:"d1-build"}}];
@@ -111,8 +112,11 @@ test("D1 request creates once, records identity and second converged call perfor
   const first=await provision();assert.deepEqual(first.d1,expected);
   assert.equal(first.builds.reused,false);assert.equal(f.state().marker.d1DatabaseId,id);
   assert.equal(f.state().trigger.root_directory,"/");assert.deepEqual(f.state().trigger.path_includes,["**"]);
-  assert.match(f.state().trigger.deploy_command,/d1 migrations apply example-db --remote/);
-  assert.ok(f.state().trigger.deploy_command.indexOf("d1 migrations apply")<f.state().trigger.deploy_command.indexOf(" deploy --config"));
+  const recipe=f.state().variables.APPFACTORY_DEPLOY_COMMAND.value;
+  assert.match(recipe,/d1 migrations apply example-db --remote/);
+  assert.ok(recipe.indexOf("d1 migrations apply")<recipe.indexOf(" deploy --config"));
+  assert.equal(f.state().trigger.deploy_command,await d1TriggerCommand(recipe));
+  assert.ok(f.state().trigger.deploy_command.length<=256);
   assert.equal(f.writes.filter(x=>x.includes("/d1/database")).length,1);
   const count=f.writes.length;
   const replay=await provision();assert.deepEqual(replay.d1,expected);assert.equal(replay.builds.reused,true);
@@ -129,7 +133,7 @@ test("D1 reuses an exact existing database and /backend is accepted",async()=>{
 test("D1 accepts reviewed npm workspace and resolves pinned Wrangler",async()=>{
  await withFake({},async f=>{
   assert.deepEqual((await provision({rootDirectory:"/services/api"})).d1,expected);
-  assert.match(f.state().trigger.deploy_command,/npm exec --no -- wrangler d1 migrations apply/);
+  assert.match(f.state().variables.APPFACTORY_DEPLOY_COMMAND.value,/npm exec --no -- wrangler d1 migrations apply/);
  });
 });
 test("D1 invalid recipe, extra fields, runtime and roots fail before provider writes",async()=>{
@@ -198,7 +202,9 @@ test("combined D1 and R2 selects dedicated registered token and preserves order"
   const result=await provision({r2:{recipe:"private-media"}});
   assert.equal(result.r2.buildCompleted,true);assert.deepEqual(result.d1,expected);
   const t=f.state().trigger;assert.equal(t.build_token_uuid,"combined-build");
-  assert.ok(t.deploy_command.indexOf("r2 bucket info")<t.deploy_command.indexOf("d1 migrations apply"));
+  const recipe=f.state().variables.APPFACTORY_DEPLOY_COMMAND.value;
+  assert.ok(recipe.indexOf("r2 bucket info")<recipe.indexOf("d1 migrations apply"));
+  assert.equal(t.deploy_command,await d1TriggerCommand(recipe));
   const count=f.writes.length;await provision({r2:{recipe:"private-media"}});assert.equal(f.writes.length,count);
  });
 });
@@ -276,7 +282,7 @@ test("D1 reuses the established AppFactory deployment token without creating cre
    const result=await provision({r2});
    assert.deepEqual(result.d1,expected);
    assert.equal(f.state().trigger.build_token_uuid,"shared-build");
-   assert.match(f.state().trigger.deploy_command,/d1 migrations apply example-db --remote/);
+   assert.match(f.state().variables.APPFACTORY_DEPLOY_COMMAND.value,/d1 migrations apply example-db --remote/);
    assert.ok(!f.writes.some(x=>x.includes("/builds/tokens")));
    const count=f.writes.length;
    assert.equal((await provision({r2})).builds.reused,true);
@@ -330,4 +336,17 @@ test("existing ownership marker replay reports a scoped GitHub read failure with
   await assert.rejects(provision(),e=>code(e,"D1_PROVISIONING_FAILED")&&e.message==="Managed D1 Worker provisioning failed at ownership-marker-write."&&!e.message.includes("synthetic-sensitive"));
   assert.equal(f.writes.length,writes);
  });
+});
+
+test("bounded trigger binds exact recipe and refuses missing or altered command before execution",async()=>{
+ const recipe="printf reviewed";
+ const trigger=await d1TriggerCommand(recipe);
+ assert.ok(trigger.length<=256);
+ assert.notEqual(trigger,await d1TriggerCommand(recipe+" "));
+ for(const value of [undefined,"printf foreign",recipe+" "]){
+  const result=spawnSync("bash",["-c",trigger],{encoding:"utf8",env:{PATH:process.env.PATH,...(value===undefined?{}:{APPFACTORY_DEPLOY_COMMAND:value})}});
+  assert.notEqual(result.status,0);assert.equal(result.stdout,"");
+ }
+ const ok=spawnSync("bash",["-c",trigger],{encoding:"utf8",env:{PATH:process.env.PATH,APPFACTORY_DEPLOY_COMMAND:recipe}});
+ assert.equal(ok.status,0);assert.equal(ok.stdout,"reviewed");
 });
