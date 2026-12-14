@@ -44,6 +44,15 @@ export function validatePresentation(spec) {
   if (!Array.isArray(spec.navigation) || spec.navigation.length < 3 || spec.navigation.length > 8) {
     throw new Error('presentation.navigation requires three to eight links.');
   }
+  if (spec.logo !== undefined) {
+    const logo = spec.logo;
+    if (!logo || typeof logo !== 'object' || Array.isArray(logo)) throw new Error('Invalid presentation.logo.');
+    if (typeof logo.src !== 'string' || !/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\/[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.(?:svg|png|webp|jpe?g)$/.test(logo.src)) {
+      throw new Error('presentation.logo.src must be a repository-relative image path without traversal.');
+    }
+    plain(logo.alt, 'presentation.logo.alt');
+    if (!Number.isInteger(logo.width) || logo.width < 32 || logo.width > 512) throw new Error('presentation.logo.width must be an integer from 32 to 512.');
+  }
   const labels = new Set();
   for (const [i, badge] of spec.badges.entries()) {
     if (!badge || typeof badge !== 'object') throw new Error('Invalid badge at ' + i);
@@ -80,6 +89,10 @@ export function renderPresentationHero(spec) {
     HERO_START,
     '<div align="center">',
     '',
+    ...(p.logo ? [
+      '<p><img src="' + p.logo.src + '" alt="' + p.logo.alt.trim().replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll("'", '&#39;') + '" width="' + p.logo.width + '" /></p>',
+      ''
+    ] : []),
     '# ' + plain(spec.name, 'name'),
     '',
     '### ' + p.headline.trim(),
