@@ -1,0 +1,11 @@
+{
+  "name": "Trigenys BI",
+  "slug": "trigenys-bi",
+  "projectType": "desktop",
+  "platform": "windows",
+  "preset": "tauri-react",
+  "private": false,
+  "language": "fr",
+  "description": "Independent business intelligence platform — intuitive analytics, DAX-compatible semantic models and enterprise-grade reporting.",
+  "brief": "Build an independent BI desktop product with progressive disclosure, visual data preparation, semantic models, DAX compatibility and reporting. Evaluate VetroBI, DashCraft and MetricCraft before choosing engines; review all licenses. Reuse AppFactory CI impact, FinOps, release governance, Project Automation and engineering standards. No external paid infrastructure, no production data, no claimed Power BI parity before qualification."
+}
