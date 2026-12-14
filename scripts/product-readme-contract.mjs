@@ -155,7 +155,10 @@ export function auditProductReadme(spec, readme, { fileExists = () => true } = {
   for (const file of spec.requiredFiles ?? []) {
     if (!fileExists(file)) findings.push('Referenced local evidence does not exist: ' + file);
   }
-  if (spec.presentation) findings.push(...auditPresentation(spec, readme));
+  if (spec.presentation) {
+    findings.push(...auditPresentation(spec, readme));
+    if (spec.presentation.logo && !fileExists(spec.presentation.logo.src)) findings.push('Referenced presentation logo does not exist: ' + spec.presentation.logo.src);
+  }
   for (const capability of spec.capabilities) {
     if (capability.status === 'shipped' && !normalized.includes(normalize(capability.evidence))) {
       findings.push('Shipped capability lacks its declared evidence link: ' + capability.name);

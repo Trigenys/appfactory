@@ -175,3 +175,7 @@ For a documentation-only AppFactory migration, reuse the existing contract and i
 For the AppFactory canary, a change to this playbook and engineering lessons is a real documentation-only diff. Expected provider evidence: successful `impact` classification, successful `Readme QA`, and the four platform blueprint jobs plus `typecheck` skipped under the existing policy. Inspect both workflow runs and the actual job conclusions before accepting the canary. Do not infer savings in billed minutes or transfer this result to another repository's CI configuration. Consumer migration requires its own existing policy, equivalent coverage and provider proof.
 
 For mixed changes, never infer documentation-only scope from a title, label or commit message. Inspect actual changed files and preserve conservative routing. The workflow/configuration governing general CI remains a global invalidation surface.
+
+## Optional product logo
+
+Consumers may add `"logo": {"src":"docs/brand/logo.svg","alt":"Product logo","width":148}` inside the centered presentation object. The renderer places it above the product name. The asset must be repository-relative, use an approved image extension and exist during audit. Width must be an integer from 32 to 512 pixels. Existing contracts without logos retain their exact output. Use hero-sync on a reviewed consumer branch and remove any previous duplicate image outside the managed block.

@@ -115,3 +115,30 @@ test('a different named product consumes the same visual contract without specia
   assert.match(rendered, /A convincing PDF is not proof of issuance/);
   assert.deepEqual(auditProductReadme(spec, rendered).findings, []);
 });
+
+test('optional repository logo renders before the title, preserves body and is audited', () => {
+  const spec = contract();
+  const original = renderProductReadme(spec);
+  spec.presentation.logo = { src: 'docs/brand/logo.svg', alt: 'Signal "Ledger" & mark', width: 148 };
+  const rendered = syncPresentationHero(spec, original);
+  assert.ok(rendered.indexOf('<img src="docs/brand/logo.svg"') < rendered.indexOf('# Signal Ledger'));
+  assert.ok(rendered.includes('alt="Signal &quot;Ledger&quot; &amp; mark"'));
+  assert.deepEqual(auditProductReadme(spec, rendered).findings, []);
+  assert.ok(auditProductReadme(spec, rendered, { fileExists: () => false }).findings.some(f => /logo does not exist/.test(f)));
+  assert.equal(rendered.slice(rendered.indexOf(HERO_END)), original.slice(original.indexOf(HERO_END)));
+  assert.equal(planPresentationSync(spec, rendered).action, 'no-op');
+});
+
+test('logo rejects remote URLs, unsafe paths and invalid HTML attribute inputs', () => {
+  for (const invalid of [
+    { src: '../logo.svg', alt: 'Logo', width: 148 },
+    { src: 'https://example.com/logo.svg', alt: 'Logo', width: 148 },
+    { src: 'docs/../logo.svg', alt: 'Logo', width: 148 },
+    { src: 'docs/logo.svg', alt: '<img>', width: 148 },
+    { src: 'docs/logo.svg', alt: 'Logo', width: '148" onload="bad' }
+  ]) {
+    const spec = contract();
+    spec.presentation.logo = invalid;
+    assert.throws(() => validatePresentation(spec.presentation));
+  }
+});
