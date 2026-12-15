@@ -124,3 +124,20 @@ test("native AI uses the shared transport and cannot alter identity, CTA or desi
   assert.equal(result.publicationAllowed,false);
   await assert.rejects(proposeNativeLanding(config,"Verified brief","redesign",{...options,fetcher:async()=>new Response(JSON.stringify({edits:[{screenIndex:0,blockId:"hero",variant:"split"}]}))}),/unapproved/);
 });
+
+test("native redesign permits only explicit design recipe or density changes",async()=>{
+  const config=nativeFixture();
+  const out=enhanceNativeLanding(config,[{section:"design",recipe:"luxury",density:"airy"}],"redesign");
+  assert.equal(out.candidate.design.recipe,"luxury");
+  assert.equal(out.candidate.design.density,"airy");
+  assert.deepEqual(out.candidate.brand,config.brand);
+  assert.deepEqual(out.candidate.content,config.content);
+  assert.deepEqual(out.candidate.motion,config.motion);
+  for(const mode of ["enhance","convert"])assert.throws(()=>enhanceNativeLanding(config,[{section:"design",recipe:"luxury"}],mode),/redesign/);
+  assert.throws(()=>enhanceNativeLanding(config,[{section:"design",recipe:"custom"}],"redesign"),/redesign/);
+  const opts={endpoint:"https://openpage.example/api/appfactory-enhance",token:"fixture",fetcher:async()=>Response.json({edits:[{screenIndex:0,blockId:"design",variant:"corporate"}]})};
+  const proposed=await proposeNativeLanding(config,"Verified brief","redesign",opts);
+  assert.equal(proposed.candidate.design.recipe,"corporate");
+  assert.deepEqual(proposed.candidate.brand,config.brand);
+  assert.equal(proposed.publicationAllowed,false);
+});
