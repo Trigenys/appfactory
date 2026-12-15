@@ -1,3 +1,4 @@
+import "./openpage-cloudflare-provisioning.test.mjs";
 import "./landing-proposal.test.mjs";
 import "./landing-enhancement.test.mjs";
 import "./wow-frontend-adapters.test.mjs";
