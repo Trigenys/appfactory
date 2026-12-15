@@ -33,7 +33,7 @@ Screen index 0 is the root blocks array; subsequent indexes refer to pages in th
 
 Static findings are not scores, conversion lifts or visual QA. Run the existing WOW workflow in the actual consumer: inspect real desktop/mobile renders, keyboard/CTA, reduced motion, accessibility, performance and build. Review before publishing. See [visual QA](../skills/wow-frontend/references/visual-qa.md).
 
-## AI-assisted proposals (OpenPage)
+## AI-assisted proposals (OpenPage and native v2)
 
 The authenticated OpenPage endpoint is implemented in [OpenPage PR #13](https://github.com/Trigenys/appfactory-openpage-engine/pull/13). After that endpoint is deployed, configure the trusted service's HTTPS URL ending in /api/appfactory-enhance as OPENPAGE_ENHANCE_URL and inject the existing OPENPAGE_API_TOKEN securely through the environment. Never check it into a repository.
 
@@ -41,7 +41,7 @@ The authenticated OpenPage endpoint is implemented in [OpenPage PR #13](https://
 node scripts/landing-factory.mjs propose site.json verified-brief.txt enhance > review.json
 ```
 
-Only editable text, allowed variants, audit findings and the supplied brief are sent. Do not put secrets or private customer data in briefs. Returned edits pass the same deterministic validator; invalid edits and provider failures are explicit errors. No media enrichment or silent generation fallback is used.
+Only editable text, allowed variants, audit findings and the supplied brief are sent; native manifests permit copy edits only. Do not put secrets or private customer data in briefs. Returned edits pass the same deterministic validator; invalid edits and provider failures are explicit errors. No media enrichment or silent generation fallback is used.
 
 ## Native template v2
 
@@ -51,7 +51,7 @@ The same CLI automatically detects schemaVersion 2 in appfactory.json. For audit
 [{"section":"hero","copy":{"title":"A verified value proposition"}}]
 ```
 
-Existing CTA, brand, design, route, sections and proof are preserved, and duplicated legacy hero/finalCta aliases remain synchronized. Inconsistent aliases fail closed. Native redesign is currently limited to copy, and native AI proposal generation is not yet enabled. Always validate against the consumer's full schema and build.
+Existing CTA, brand, design, route, sections and proof are preserved, and duplicated legacy hero/finalCta aliases remain synchronized. Inconsistent aliases fail closed. Native redesign is currently limited to copy. The same propose command also supports appfactory.json, using the same authenticated endpoint and a native-specific allowlist. Always validate against the consumer's full schema and build.
 
 ## Browser proof
 
