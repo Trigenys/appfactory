@@ -26,3 +26,14 @@ test("migration route is fixed, empty-body, server-side-only and never cuts over
   assert.match(section,/cutover:false/);
   assert.doesNotMatch(section,/request\.json\(|OPENPAGE_GENERATOR_URL\s*=/);
 });
+
+test("OpenPage shared frontend/API inputs are included in build triggering",()=>{
+  const s=fs.readFileSync("src/brownfield-worker.ts","utf8");
+  assert.match(s,/reconcilePaths: Boolean\(request\.d1 \|\| request\.rootDirectory === "\/" \|\|\s*\(repository\.full_name === "Trigenys\/appfactory-openpage-engine" && request\.runtime === "typescript-wrangler" && request\.rootDirectory === "\/backend"\)\)/);
+  assert.match(s,/const pathIncludes = config\.reconcilePaths \? \["\*\*"\]/);
+});
+test("provisioned receipt distinguishes a queued build from a completed release",()=>{
+  const s=fs.readFileSync("src/index.ts","utf8");
+  assert.match(s,/buildUuid:result\.builds\.buildUuid/);
+  assert.match(s,/deploymentReady:result\.builds\.buildOutcome === "success"/);
+});

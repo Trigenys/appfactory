@@ -1645,7 +1645,8 @@ async function provisionBrownfieldWorkerInternal(githubToken: string, env: Env, 
       buildCommand: request.buildCommand,
       deployCommand: triggerDeployCommand,
       ...((d1BuildTokenUuid || r2BuildTokenUuid) ? { buildTokenUuid: d1BuildTokenUuid || r2BuildTokenUuid } : {}),
-      reconcilePaths: Boolean(request.d1 || request.rootDirectory === "/")
+      reconcilePaths: Boolean(request.d1 || request.rootDirectory === "/" ||
+        (repository.full_name === "Trigenys/appfactory-openpage-engine" && request.runtime === "typescript-wrangler" && request.rootDirectory === "/backend"))
     }
   );
 

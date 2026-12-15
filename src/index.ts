@@ -1604,7 +1604,8 @@ export default {
         const names = await listSecretNames(env,result.worker.name);
         if (!names.has("APPFACTORY_ENGINE_TOKEN")) await putSecret(env,result.worker.name,"APPFACTORY_ENGINE_TOKEN",shared);
         return json({status:"PROVISIONED",worker:{name:result.worker.name,url:result.worker.url},
-          buildOutcome:result.builds.buildOutcome,engineTokenConfigured:true,geminiConfigured:names.has("GEMINI_API_KEY"),cutover:false});
+          buildUuid:result.builds.buildUuid,buildOutcome:result.builds.buildOutcome,
+          deploymentReady:result.builds.buildOutcome === "success",engineTokenConfigured:true,geminiConfigured:names.has("GEMINI_API_KEY"),cutover:false});
       } catch(error) {
         if(error instanceof AuthenticationError)return json({error:error.code},error.status);
         return json({error:"OPENPAGE_CLOUDFLARE_PROVISIONING_FAILED"},502);
