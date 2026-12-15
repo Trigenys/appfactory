@@ -12,7 +12,7 @@ const VARIANTS = {
 };
 const TEXT = {
   hero:["headline","subheadline"],features:["title","subtitle"],
-  cta:["title","subtitle","description"],content:["title","subtitle"],faq:["title","subtitle"]
+  cta:["headline","subheadline"],faq:["title"],contact:["title","subtitle"]
 };
 const RECORD = x => x !== null && typeof x === "object" && !Array.isArray(x);
 const text = x => typeof x === "string" && x.trim().length > 0;
@@ -87,4 +87,44 @@ export function enhanceLanding(config, edits, mode="enhance") {
   return {mode,candidate,changed:!isDeepStrictEqual(config,candidate),before:auditLanding(config),
     after:auditLanding(candidate),publicationAllowed:false,requiresReview:true,
     evidence:{renderedQA:"NOT RUN",build:"NOT RUN",accessibility:"NOT RUN",performance:"NOT RUN",conversion:"NOT RUN"}};
+}
+
+/** Send only editable text and variant metadata, never complete configs or credentials. */
+export function buildProposalRequest(config, brief, mode="enhance") {
+  const audit = auditLanding(config);
+  if (!["enhance","redesign","convert"].includes(mode) || !text(brief) || brief.length > 8000) throw new Error("Invalid proposal brief or mode");
+  const targets = [];
+  for (const [screenIndex,screen] of screens(config).entries()) {
+    for (const b of screen.blocks) {
+      // Proof, forms, navigation and media variants are not delegated to AI.
+      if (!supported(TEXT,b.type)) continue;
+      const fields = TEXT[b.type];
+      targets.push({screenIndex,blockId:b.id,type:b.type,variant:b.variant,
+        allowedVariants:mode==="convert" ? [] : VARIANTS[b.type],
+        allowedCopyFields:fields,
+        copy:Object.fromEntries(fields.filter(k=>typeof b.props[k]==="string").map(k=>[k,b.props[k].slice(0,500)]))});
+    }
+  }
+  const payload = {version:1,mode,brief,targets,findings:audit.findings.map(({code,severity,blockId,screenIndex,detail})=>({code,severity,blockId,screenIndex,detail}))};
+  if (targets.length > 100 || JSON.stringify(payload).length > 100000) throw new Error("Proposal exceeds bounded request size");
+  return payload;
+}
+
+export async function proposeLanding(config,brief,mode,{endpoint,token,fetcher=fetch}={}) {
+  const payload=buildProposalRequest(config,brief,mode);
+  const url = new URL(endpoint);
+  if (url.protocol!=="https:" || url.username || url.password || url.search || url.hash ||
+      url.pathname!=="/api/appfactory-enhance" || !text(token)) throw new Error("A trusted HTTPS enhancement endpoint and token are required");
+  const response=await fetcher(url,{method:"POST",redirect:"error",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
+    body:JSON.stringify(payload),signal:AbortSignal.timeout(65000)});
+  if (!response.ok) throw new Error("Landing proposal failed (HTTP "+response.status+")");
+  const raw=await response.text();
+  if (raw.length>100000) throw new Error("Oversized model proposal");
+  const result=JSON.parse(raw);
+  if (!RECORD(result) || Object.keys(result).length!==1 || !Array.isArray(result.edits)) throw new Error("Invalid model proposal");
+  for (const edit of result.edits) {
+    const target=payload.targets.find(t=>t.screenIndex===edit?.screenIndex&&t.blockId===edit?.blockId);
+    if (!target || (edit.variant!==undefined&&!target.allowedVariants.includes(edit.variant))) throw new Error("Model proposed unapproved target or variant");
+  }
+  return {...enhanceLanding(config,result.edits,mode),proposalSource:"openpage-ai",proposedEdits:result.edits};
 }
