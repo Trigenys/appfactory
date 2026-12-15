@@ -110,8 +110,7 @@ export function buildProposalRequest(config, brief, mode="enhance") {
   return payload;
 }
 
-export async function proposeLanding(config,brief,mode,{endpoint,token,fetcher=fetch}={}) {
-  const payload=buildProposalRequest(config,brief,mode);
+export async function requestLandingEdits(payload,{endpoint,token,fetcher=fetch}={}) {
   const url = new URL(endpoint);
   if (url.protocol!=="https:" || url.username || url.password || url.search || url.hash ||
       url.pathname!=="/api/appfactory-enhance" || !text(token)) throw new Error("A trusted HTTPS enhancement endpoint and token are required");
@@ -126,5 +125,11 @@ export async function proposeLanding(config,brief,mode,{endpoint,token,fetcher=f
     const target=payload.targets.find(t=>t.screenIndex===edit?.screenIndex&&t.blockId===edit?.blockId);
     if (!target || (edit.variant!==undefined&&!target.allowedVariants.includes(edit.variant))) throw new Error("Model proposed unapproved target or variant");
   }
-  return {...enhanceLanding(config,result.edits,mode),proposalSource:"openpage-ai",proposedEdits:result.edits};
+  return result.edits;
+}
+
+export async function proposeLanding(config,brief,mode,options) {
+  const payload=buildProposalRequest(config,brief,mode);
+  const edits=await requestLandingEdits(payload,options);
+  return {...enhanceLanding(config,edits,mode),proposalSource:"openpage-ai",proposedEdits:edits};
 }
