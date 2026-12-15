@@ -20,7 +20,7 @@ Edits are explicit, reviewed instructions, for example:
 ]
 ```
 
-Screen index 0 is the root blocks array; subsequent indexes refer to pages in their existing order. The CLI writes a candidate and before/after static audit to stdout; it does not overwrite the input, deploy, execute commands, install packages or call a model. Copy edits require review for factual accuracy; conversion mode only changes allowed text fields, not variant or CTA destinations. Redesign is currently bounded to existing supported variants, not a full replacement. Existing theme, block identities/order, routes, proof, assets and CTA destinations are preserved. Invalid or duplicate edits fail closed. No result grants publication permission. Existing native-template or arbitrary HTML/code repositories are not yet supported by this structured enhancement adapter.
+Screen index 0 is the root blocks array; subsequent indexes refer to pages in their existing order. The CLI writes a candidate and before/after static audit to stdout; it does not overwrite the input, deploy, execute commands, install packages or call a model. Copy edits require review for factual accuracy; conversion mode only changes allowed text fields, not variant or CTA destinations. Redesign is currently bounded to existing supported variants, not a full replacement. Existing theme, block identities/order, routes, proof, assets and CTA destinations are preserved. Invalid or duplicate edits fail closed. No result grants publication permission. Arbitrary HTML/code repositories are not supported by this structured enhancement adapter. Native AppFactory manifest v2 has a separate adapter below.
 
 ## Reuse-first (RAIDER)
 
@@ -33,4 +33,26 @@ Screen index 0 is the root blocks array; subsequent indexes refer to pages in th
 
 Static findings are not scores, conversion lifts or visual QA. Run the existing WOW workflow in the actual consumer: inspect real desktop/mobile renders, keyboard/CTA, reduced motion, accessibility, performance and build. Review before publishing. See [visual QA](../skills/wow-frontend/references/visual-qa.md).
 
-Next integration boundary: model-backed proposal generation from verified product brief + actual consumer evidence, native-manifest adapter and reusable browser proof gate. None is claimed as implemented in this increment.
+## AI-assisted proposals (OpenPage)
+
+The authenticated OpenPage endpoint is implemented in [OpenPage PR #13](https://github.com/Trigenys/appfactory-openpage-engine/pull/13). After that endpoint is deployed, configure the trusted service's HTTPS URL ending in /api/appfactory-enhance as OPENPAGE_ENHANCE_URL and inject the existing OPENPAGE_API_TOKEN securely through the environment. Never check it into a repository.
+
+```sh
+node scripts/landing-factory.mjs propose site.json verified-brief.txt enhance > review.json
+```
+
+Only editable text, allowed variants, audit findings and the supplied brief are sent. Do not put secrets or private customer data in briefs. Returned edits pass the same deterministic validator; invalid edits and provider failures are explicit errors. No media enrichment or silent generation fallback is used.
+
+## Native template v2
+
+The same CLI automatically detects schemaVersion 2 in appfactory.json. For audit and reviewed copy edits, use the same commands with this native edit format:
+
+```json
+[{"section":"hero","copy":{"title":"A verified value proposition"}}]
+```
+
+Existing CTA, brand, design, route, sections and proof are preserved, and duplicated legacy hero/finalCta aliases remain synchronized. Inconsistent aliases fail closed. Native redesign is currently limited to copy, and native AI proposal generation is not yet enabled. Always validate against the consumer's full schema and build.
+
+## Browser proof
+
+Reuse the existing [Project Automation visual QA workflow](https://github.com/EagleFox31/appfactory-project-automation/blob/main/docs/reusable-visual-qa.md) rather than creating a second browser runner. Qualification must be executed in the actual consumer with a reviewed SHA, real CTA selector and budgets; this code change does not attest to any rendered production page.
