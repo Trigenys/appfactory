@@ -129,6 +129,9 @@ function buildPrompt(input: CreateProjectRequest & { slug: string }): string {
     "Keep the copy specific to the business and avoid describing the website-generation process.",
     "Do not mention OpenPage, AppFactory, AI, templates, manifests, or generation tooling in client-facing copy.",
     "Do not invent testimonials, customer logos, performance statistics, awards, certifications, prices, team members, addresses, phone numbers, emails, or factual claims that were not supplied in the brief.",
+    "Choose a distinctive visual direction that reflects the audience and brand; avoid generic SaaS gradients and interchangeable template copy.",
+    "Compose the story around the buyer: concrete outcome, product explanation, verified proof if supplied, objections and the next action. Use concise, specific language instead of vague promises.",
+    "Use intentional motion only if it supports meaning, and retain a usable reduced-motion experience. Favor readable hierarchy, accessible contrast, and a focused conversion path.",
     "Prefer a strong hero, useful business-specific sections, a clear CTA, FAQ when useful, and a footer."
   ].filter(Boolean);
 

@@ -28,6 +28,7 @@ import {
   saveProjectState
 } from "./idempotency";
 import { buildLandingManifest } from "./manifest";
+import { handleLandingProposal } from "./engines/landing-proposal";
 import { provisionNeutralRepository } from "./repository-provisioning";
 import { provisionDesktopRepository } from "./desktop-provisioning";
 import { provisionWebAppRepository } from "./webapp-provisioning";
@@ -1231,7 +1232,7 @@ export default {
 
     if (
       request.method === "POST" &&
-      (url.pathname === "/projects" || url.pathname === "/engines/openpage/generate")
+      (url.pathname === "/projects" || url.pathname === "/engines/openpage/generate" || url.pathname === "/engines/landing/propose")
     ) {
       try {
         await authenticateMutation(request, env);
@@ -1584,6 +1585,10 @@ export default {
 
     if (request.method === "POST" && url.pathname === "/engines/openpage/generate") {
       return generateOpenPage(request, env);
+    }
+
+    if (request.method === "POST" && url.pathname === "/engines/landing/propose") {
+      return handleLandingProposal(request, env);
     }
 
     return json({ error: "NOT_FOUND" }, 404);
