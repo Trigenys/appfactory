@@ -24,7 +24,7 @@ const approved = (id, mode="copy-adapt") => {
       reviewedOn:"2026-10-10",allowedModes:[mode],noticeFile:"THIRD_PARTY_NOTICES.md"}]};
 };
 
-test("all nine sources have matching safe adapters and no installation commands",()=>{
+test("all registered sources have matching safe adapters and no installation commands",()=>{
   assert.equal(adapters.adapters.length,inventory.sources.length);
   assert.deepEqual(validateWowAdapters(adapters,inventory),[]);
   const schema=JSON.parse(fs.readFileSync("ui-registry/schemas/wow-adapters.schema.json","utf8"));
@@ -58,12 +58,13 @@ test("metadata source and adapters never let an unknown or spoofed entry gain co
   assert.match(errs,/execution and automatic installation are forbidden/);
 });
 
-test("current source inventory resolves across all nine sources but never grants reuse",()=>{
+test("current source inventory resolves across all registered sources but never grants reuse",()=>{
   const result=resolve();
   assert.equal(result.ok,true);
   assert.equal(result.status,"PLAN_ONLY");
   assert.equal(result.operationsAllowed,false);
-  assert.equal(result.sources.length,9);
+  assert.equal(result.sources.length,inventory.sources.length);
+  for(const id of ['atelier-web','impeccable','marketing-skills','ui-ux-pro-max']) assert.ok(result.sources.some(x=>x.sourceId===id));
   assert.ok(result.sources.every(x=>x.decision==="reference-only"));
   assert.ok(result.sources.every(x=>x.actions.installAutomatically===false));
   assert.ok(result.sources.every(x=>x.actions.copyAutomatically===false));
