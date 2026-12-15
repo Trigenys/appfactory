@@ -1,5 +1,6 @@
 // Native AppFactory manifest v2 adapter. The manifest stays the source of truth.
 import { isDeepStrictEqual } from "node:util";
+import { requestLandingEdits } from "./landing-enhancement.mjs";
 const record=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
 const text=x=>typeof x==="string"&&x.trim().length>0;
 const allowed={
@@ -49,4 +50,24 @@ export function enhanceNativeLanding(manifest,edits,mode="enhance"){
   validate(candidate);
   return {mode,candidate,changed:!isDeepStrictEqual(manifest,candidate),before:auditNativeLanding(manifest),after:auditNativeLanding(candidate),
     requiresReview:true,publicationAllowed:false,evidence:{renderedQA:"NOT RUN",build:"NOT RUN",accessibility:"NOT RUN",performance:"NOT RUN",conversion:"NOT RUN"}};
+}
+
+export function buildNativeProposalRequest(manifest,brief,mode="enhance"){
+  const audit=auditNativeLanding(manifest);
+  if(!["enhance","redesign","convert"].includes(mode)||!text(brief)||brief.length>8000)throw new Error("Invalid proposal brief or mode");
+  const targets=Object.entries(allowed).filter(([section])=>record(manifest.content[section])&&manifest.sections.includes(section==="finalCta"?"final-cta":section))
+    .map(([section,fields])=>({screenIndex:0,blockId:section,type:section,allowedVariants:[],allowedCopyFields:fields,
+      copy:Object.fromEntries(fields.filter(key=>typeof manifest.content[section][key]==="string").map(key=>[key,manifest.content[section][key].slice(0,500)]))}));
+  const payload={version:1,mode,brief,targets,findings:audit.findings};
+  if(JSON.stringify(payload).length>100000)throw new Error("Proposal exceeds bounded request size");
+  return payload;
+}
+export async function proposeNativeLanding(manifest,brief,mode,options){
+  const payload=buildNativeProposalRequest(manifest,brief,mode);
+  const proposed=await requestLandingEdits(payload,options);
+  const edits=proposed.map(edit=>{
+    if(!record(edit)||Object.keys(edit).some(k=>!["screenIndex","blockId","copy"].includes(k))||edit.screenIndex!==0||!record(edit.copy))throw new Error("Invalid native model edit");
+    return {section:edit.blockId,copy:edit.copy};
+  });
+  return {...enhanceNativeLanding(manifest,edits,mode),proposalSource:"openpage-ai",proposedEdits:edits};
 }
