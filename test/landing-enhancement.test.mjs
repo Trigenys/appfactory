@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { auditLanding, enhanceLanding } from "../scripts/landing-enhancement.mjs";
+import { auditLanding, enhanceLanding, buildProposalRequest, proposeLanding } from "../scripts/landing-enhancement.mjs";
 
 const fixture = () => ({name:"Real product",theme:{accent:"#008800"},blocks:[
   {id:"hero",type:"hero",variant:"centered",props:{headline:"Real product",subheadline:"",primaryCta:"Contact",primaryCtaUrl:"/contact"}},
@@ -55,4 +55,28 @@ test("redesign can update a specific secondary route without affecting the root"
   const result=enhanceLanding(config,[{screenIndex:1,blockId:"hero",variant:"centered"}],"redesign");
   assert.deepEqual(result.candidate.blocks,config.blocks);
   assert.equal(result.candidate.pages[0].blocks[0].variant,"centered");
+});
+
+test("AI request projects only permitted metadata, excluding links, proof and assets",()=>{
+  const config=fixture(); config.blocks[0].props.heroImage="private-asset";
+  const request=buildProposalRequest(config,"Verified product brief","convert");
+  assert.ok(request.targets.every(x=>x.allowedVariants.length===0));
+  const serialized=JSON.stringify(request);
+  for(const secret of ["/contact","private-asset","1000 XAF"]) assert.ok(!serialized.includes(secret));
+});
+test("AI response is applied through the bounded validator and never publishes",async()=>{
+  const options={endpoint:"https://openpage.example/api/appfactory-enhance",token:"test-token",
+    fetcher:async(url,request)=>{
+      assert.equal(request.redirect,"error");
+      assert.equal(request.headers.Authorization,"Bearer test-token");
+      return new Response(JSON.stringify({edits}),{status:200});
+    }};
+  const result=await proposeLanding(fixture(),"Verified brief","enhance",options);
+  assert.equal(result.proposalSource,"openpage-ai");
+  assert.equal(result.candidate.blocks[0].variant,"split");
+  assert.equal(result.publicationAllowed,false);
+  await assert.rejects(proposeLanding(fixture(),"Verified brief","convert",options),/unapproved/);
+  await assert.rejects(proposeLanding(fixture(),"Verified brief","enhance",{...options,endpoint:"http://unsafe.test/api/appfactory-enhance"}),/HTTPS/);
+  await assert.rejects(proposeLanding(fixture(),"Verified brief","enhance",{...options,fetcher:async()=>new Response(JSON.stringify({edits:[{screenIndex:0,blockId:"pricing",variant:"comparison"}]}))}),/unapproved/);
+  await assert.rejects(proposeLanding(fixture(),"Verified brief","enhance",{...options,fetcher:async()=>new Response("unavailable",{status:502})}),/HTTP 502/);
 });
