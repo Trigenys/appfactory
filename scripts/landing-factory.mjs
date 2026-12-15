@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import { auditLanding, enhanceLanding, proposeLanding } from "./landing-enhancement.mjs";
+import { auditNativeLanding, enhanceNativeLanding } from "./native-landing-enhancement.mjs";
 
 const [mode,configPath,arg,proposalMode,...extra] = process.argv.slice(2);
 try {
@@ -12,7 +13,9 @@ try {
   }
   const read = path => JSON.parse(readFileSync(path,"utf8"));
   const config = read(configPath);
-  const result = mode === "audit" ? auditLanding(config) : proposal
+  const native = config?.schemaVersion === 2;
+  if (native && proposal) throw new Error("AI proposal currently requires OpenPage JSON; native manifest supports audit and reviewed edits");
+  const result = native ? (mode === "audit" ? auditNativeLanding(config) : enhanceNativeLanding(config,read(arg),mode)) : mode === "audit" ? auditLanding(config) : proposal
     ? await proposeLanding(config,readFileSync(arg,"utf8"),proposalMode??"enhance",
         {endpoint:process.env.OPENPAGE_ENHANCE_URL,token:process.env.OPENPAGE_API_TOKEN})
     : enhanceLanding(config,read(arg),mode);
