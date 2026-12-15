@@ -113,7 +113,7 @@ export function buildProposalRequest(config, brief, mode="enhance") {
 export async function requestLandingEdits(payload,{endpoint,token,fetcher=fetch}={}) {
   const url = new URL(endpoint);
   if (url.protocol!=="https:" || url.username || url.password || url.search || url.hash ||
-      url.pathname!=="/api/appfactory-enhance" || !text(token)) throw new Error("A trusted HTTPS enhancement endpoint and token are required");
+      !["/api/appfactory-enhance","/engines/landing/propose"].includes(url.pathname) || !text(token)) throw new Error("A trusted HTTPS enhancement endpoint and token are required");
   const response=await fetcher(url,{method:"POST",redirect:"error",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
     body:JSON.stringify(payload),signal:AbortSignal.timeout(65000)});
   if (!response.ok) throw new Error("Landing proposal failed (HTTP "+response.status+")");
