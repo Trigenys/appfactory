@@ -16,7 +16,8 @@ try {
   const native = config?.schemaVersion === 2;
   const result = proposal
     ? await (native ? proposeNativeLanding : proposeLanding)(config,readFileSync(arg,"utf8"),proposalMode??"enhance",
-        {endpoint:process.env.OPENPAGE_ENHANCE_URL,token:process.env.OPENPAGE_API_TOKEN})
+        {endpoint:process.env.APPFACTORY_LANDING_PROPOSAL_URL || process.env.OPENPAGE_ENHANCE_URL,
+          token:process.env.APPFACTORY_LANDING_PROPOSAL_URL ? process.env.APPFACTORY_OIDC_TOKEN : process.env.OPENPAGE_API_TOKEN})
     : mode === "audit" ? (native ? auditNativeLanding : auditLanding)(config)
     : (native ? enhanceNativeLanding : enhanceLanding)(config,read(arg),mode);
   process.stdout.write(JSON.stringify(result,null,2)+"\n");
