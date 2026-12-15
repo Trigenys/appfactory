@@ -1,3 +1,4 @@
+import "./landing-proposal.test.mjs";
 import "./landing-enhancement.test.mjs";
 import "./wow-frontend-adapters.test.mjs";
 import "./wow-frontend-skill.test.mjs";
