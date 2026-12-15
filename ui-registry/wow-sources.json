@@ -183,6 +183,86 @@
       "executionAllowed": false,
       "risk": "high",
       "reviewedOn": "2026-10-09"
+    },
+    {
+      "id": "atelier-web",
+      "repository": "https://github.com/Littlpinguin/atelier-web",
+      "kind": "guidelines",
+      "frameworks": [
+        "any"
+      ],
+      "styling": [
+        "any"
+      ],
+      "license": {
+        "spdx": null,
+        "verification": "unverified"
+      },
+      "reuse": "reference-only",
+      "reviewedCommit": null,
+      "executionAllowed": false,
+      "risk": "medium",
+      "reviewedOn": "2026-12-15"
+    },
+    {
+      "id": "impeccable",
+      "repository": "https://github.com/pbakaus/impeccable",
+      "kind": "guidelines",
+      "frameworks": [
+        "any"
+      ],
+      "styling": [
+        "any"
+      ],
+      "license": {
+        "spdx": null,
+        "verification": "unverified"
+      },
+      "reuse": "reference-only",
+      "reviewedCommit": null,
+      "executionAllowed": false,
+      "risk": "medium",
+      "reviewedOn": "2026-12-15"
+    },
+    {
+      "id": "marketing-skills",
+      "repository": "https://github.com/coreyhaines31/marketingskills",
+      "kind": "guidelines",
+      "frameworks": [
+        "any"
+      ],
+      "styling": [
+        "any"
+      ],
+      "license": {
+        "spdx": null,
+        "verification": "unverified"
+      },
+      "reuse": "reference-only",
+      "reviewedCommit": null,
+      "executionAllowed": false,
+      "risk": "medium",
+      "reviewedOn": "2026-12-15"
+    },
+    {
+      "id": "ui-ux-pro-max",
+      "repository": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+      "kind": "guidelines",
+      "frameworks": [
+        "any"
+      ],
+      "styling": [
+        "any"
+      ],
+      "license": {
+        "spdx": null,
+        "verification": "unverified"
+      },
+      "reuse": "reference-only",
+      "reviewedCommit": null,
+      "executionAllowed": false,
+      "risk": "medium",
+      "reviewedOn": "2026-12-15"
     }
   ]
 }
