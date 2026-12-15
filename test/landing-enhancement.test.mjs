@@ -80,3 +80,32 @@ test("AI response is applied through the bounded validator and never publishes",
   await assert.rejects(proposeLanding(fixture(),"Verified brief","enhance",{...options,fetcher:async()=>new Response(JSON.stringify({edits:[{screenIndex:0,blockId:"pricing",variant:"comparison"}]}))}),/unapproved/);
   await assert.rejects(proposeLanding(fixture(),"Verified brief","enhance",{...options,fetcher:async()=>new Response("unavailable",{status:502})}),/HTTP 502/);
 });
+
+import { auditNativeLanding, enhanceNativeLanding } from "../scripts/native-landing-enhancement.mjs";
+const nativeFixture=()=>{
+  const hero={eyebrow:"Generated with AppFactory",title:"A product",subtitle:"Description",primaryCta:{label:"Start",href:"/start"}};
+  const finalCta={title:"Start today",label:"Start",href:"/start"};
+  const features=[{title:"Real feature",description:"Description"}];
+  return {schemaVersion:2,project:{name:"Product"},design:{recipe:"saas"},brand:{palette:"electric-indigo"},motion:{respectReducedMotion:true},sections:["hero","features","final-cta"],
+    seo:{title:"Product",description:"Description"},content:{hero,features:{items:features},finalCta},hero:structuredClone(hero),features:structuredClone(features),finalCta:structuredClone(finalCta)};
+};
+test("native adapter keeps aliases synchronized and protects brand, CTA and input",()=>{
+  const original=nativeFixture(),before=structuredClone(original);
+  assert.ok(auditNativeLanding(original).findings.some(x=>x.code==="tooling-copy"));
+  const out=enhanceNativeLanding(original,[{section:"hero",copy:{eyebrow:"For small teams",title:"Manage orders"}}]);
+  assert.deepEqual(original,before);
+  assert.deepEqual(out.candidate.hero,out.candidate.content.hero);
+  assert.deepEqual(out.candidate.hero.primaryCta,original.hero.primaryCta);
+  assert.deepEqual(out.candidate.brand,original.brand);
+  assert.deepEqual(out.candidate.sections,original.sections);
+  assert.ok(!out.after.findings.some(x=>x.code==="tooling-copy"));
+  assert.equal(out.publicationAllowed,false);
+  assert.equal(enhanceNativeLanding(out.candidate,[{section:"hero",copy:{title:"Manage orders"}}]).changed,false);
+});
+test("native adapter rejects inconsistent aliases and protected modifications",()=>{
+  const original=nativeFixture();
+  assert.throws(()=>enhanceNativeLanding(original,[{section:"hero",copy:{primaryCta:"bad"}}]),/Unsupported/);
+  assert.throws(()=>enhanceNativeLanding(original,[{section:"__proto__",copy:{title:"bad"}}]),/Invalid/);
+  original.hero.title="Different";
+  assert.throws(()=>auditNativeLanding(original),/inconsistent/);
+});
