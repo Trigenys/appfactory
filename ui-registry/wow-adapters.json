@@ -104,6 +104,50 @@
       "executable": false,
       "autoInstall": false,
       "notes": "Motion/GSAP/Three references; upstream license status unverified."
+    },
+    {
+      "sourceId": "atelier-web",
+      "interfaceKind": "guidance",
+      "optionalService": false,
+      "motionHints": [
+        "none"
+      ],
+      "executable": false,
+      "autoInstall": false,
+      "notes": "Landing composition, brand consistency and conversion review. Research only; no external execution."
+    },
+    {
+      "sourceId": "impeccable",
+      "interfaceKind": "guidance",
+      "optionalService": false,
+      "motionHints": [
+        "none"
+      ],
+      "executable": false,
+      "autoInstall": false,
+      "notes": "Design critique, visual refinement and accessibility review. Research only; no external execution."
+    },
+    {
+      "sourceId": "marketing-skills",
+      "interfaceKind": "guidance",
+      "optionalService": false,
+      "motionHints": [
+        "none"
+      ],
+      "executable": false,
+      "autoInstall": false,
+      "notes": "Positioning, conversion and evidence-based copywriting. Research only; no external execution."
+    },
+    {
+      "sourceId": "ui-ux-pro-max",
+      "interfaceKind": "guidance",
+      "optionalService": false,
+      "motionHints": [
+        "none"
+      ],
+      "executable": false,
+      "autoInstall": false,
+      "notes": "Design-system, typography and visual direction research. Research only; no external execution."
     }
   ]
 }
