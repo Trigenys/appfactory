@@ -81,7 +81,7 @@ test("AI response is applied through the bounded validator and never publishes",
   await assert.rejects(proposeLanding(fixture(),"Verified brief","enhance",{...options,fetcher:async()=>new Response("unavailable",{status:502})}),/HTTP 502/);
 });
 
-import { auditNativeLanding, enhanceNativeLanding } from "../scripts/native-landing-enhancement.mjs";
+import { auditNativeLanding, enhanceNativeLanding, buildNativeProposalRequest, proposeNativeLanding } from "../scripts/native-landing-enhancement.mjs";
 const nativeFixture=()=>{
   const hero={eyebrow:"Generated with AppFactory",title:"A product",subtitle:"Description",primaryCta:{label:"Start",href:"/start"}};
   const finalCta={title:"Start today",label:"Start",href:"/start"};
@@ -108,4 +108,19 @@ test("native adapter rejects inconsistent aliases and protected modifications",(
   assert.throws(()=>enhanceNativeLanding(original,[{section:"__proto__",copy:{title:"bad"}}]),/Invalid/);
   original.hero.title="Different";
   assert.throws(()=>auditNativeLanding(original),/inconsistent/);
+});
+
+test("native AI uses the shared transport and cannot alter identity, CTA or design",async()=>{
+  const config=nativeFixture();
+  const request=buildNativeProposalRequest(config,"Verified brief","enhance");
+  assert.ok(request.targets.every(t=>t.allowedVariants.length===0));
+  assert.ok(!JSON.stringify(request).includes("/start"));
+  const options={endpoint:"https://openpage.example/api/appfactory-enhance",token:"test-token",
+    fetcher:async()=>new Response(JSON.stringify({edits:[{screenIndex:0,blockId:"hero",copy:{title:"Manage orders"}}]}))};
+  const result=await proposeNativeLanding(config,"Verified brief","enhance",options);
+  assert.equal(result.candidate.hero.title,"Manage orders");
+  assert.deepEqual(result.candidate.hero, result.candidate.content.hero);
+  assert.deepEqual(result.candidate.hero.primaryCta,config.hero.primaryCta);
+  assert.equal(result.publicationAllowed,false);
+  await assert.rejects(proposeNativeLanding(config,"Verified brief","redesign",{...options,fetcher:async()=>new Response(JSON.stringify({edits:[{screenIndex:0,blockId:"hero",variant:"split"}]}))}),/unapproved/);
 });
