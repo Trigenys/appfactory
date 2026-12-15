@@ -9,6 +9,8 @@ const allowed={
   faq:["eyebrow","title"],contact:["eyebrow","title","description"],
   finalCta:["title","subtitle"]
 };
+const RECIPES=["corporate","luxury","saas"];
+const DENSITIES=["airy","balanced"];
 const forbidden= x=>/[<>\u0000-\u001f]/u.test(x);
 function validate(m){
   if(!record(m)||m.schemaVersion!==2||!record(m.project)||!record(m.content)||
@@ -36,6 +38,16 @@ export function enhanceNativeLanding(manifest,edits,mode="enhance"){
   if(!["enhance","redesign","convert"].includes(mode)||!Array.isArray(edits)||edits.length>100)throw new Error("Invalid native edit request");
   const candidate=structuredClone(manifest),seen=new Set();
   for(const edit of edits){
+    if(record(edit)&&edit.section==="design"){
+      if(mode!=="redesign"||seen.has("design")||Object.keys(edit).some(k=>!["section","recipe","density"].includes(k))||
+         (edit.recipe===undefined&&edit.density===undefined)||
+         (edit.recipe!==undefined&&!RECIPES.includes(edit.recipe))||(edit.density!==undefined&&!DENSITIES.includes(edit.density)))
+        throw new Error("Unsupported native redesign");
+      seen.add("design");
+      if(edit.recipe!==undefined)candidate.design.recipe=edit.recipe;
+      if(edit.density!==undefined)candidate.design.density=edit.density;
+      continue;
+    }
     if(!record(edit)||Object.keys(edit).some(k=>!["section","copy"].includes(k))||
        !Object.hasOwn(allowed,edit.section)||seen.has(edit.section)||!record(edit.copy)||!record(candidate.content[edit.section]))
       throw new Error("Invalid or duplicate native edit");
@@ -58,6 +70,7 @@ export function buildNativeProposalRequest(manifest,brief,mode="enhance"){
   const targets=Object.entries(allowed).filter(([section])=>record(manifest.content[section])&&manifest.sections.includes(section==="finalCta"?"final-cta":section))
     .map(([section,fields])=>({screenIndex:0,blockId:section,type:section,allowedVariants:[],allowedCopyFields:fields,
       copy:Object.fromEntries(fields.filter(key=>typeof manifest.content[section][key]==="string").map(key=>[key,manifest.content[section][key].slice(0,500)]))}));
+  if(mode==="redesign")targets.push({screenIndex:0,blockId:"design",type:"design",variant:manifest.design.recipe,allowedVariants:RECIPES,allowedCopyFields:[],copy:{}});
   const payload={version:1,mode,brief,targets,findings:audit.findings};
   if(JSON.stringify(payload).length>100000)throw new Error("Proposal exceeds bounded request size");
   return payload;
@@ -66,6 +79,10 @@ export async function proposeNativeLanding(manifest,brief,mode,options){
   const payload=buildNativeProposalRequest(manifest,brief,mode);
   const proposed=await requestLandingEdits(payload,options);
   const edits=proposed.map(edit=>{
+    if(record(edit)&&edit.blockId==="design"){
+      if(mode!=="redesign"||edit.screenIndex!==0||Object.keys(edit).some(k=>!["screenIndex","blockId","variant"].includes(k))||!RECIPES.includes(edit.variant))throw new Error("Invalid native design proposal");
+      return {section:"design",recipe:edit.variant};
+    }
     if(!record(edit)||Object.keys(edit).some(k=>!["screenIndex","blockId","copy"].includes(k))||edit.screenIndex!==0||!record(edit.copy))throw new Error("Invalid native model edit");
     return {section:edit.blockId,copy:edit.copy};
   });
