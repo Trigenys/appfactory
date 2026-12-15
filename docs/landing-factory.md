@@ -56,3 +56,11 @@ Existing CTA, brand, design, route, sections and proof are preserved, and duplic
 ## Browser proof
 
 Reuse the existing [Project Automation visual QA workflow](https://github.com/EagleFox31/appfactory-project-automation/blob/main/docs/reusable-visual-qa.md) rather than creating a second browser runner. Qualification must be executed in the actual consumer with a reviewed SHA, real CTA selector and budgets; this code change does not attest to any rendered production page.
+
+## Central OIDC proposal broker
+
+POST /engines/landing/propose accepts the bounded proposal payload, behind the same protected main-branch, exact-workflow OIDC gate as project provisioning. The server derives the OpenPage enhancement endpoint from the configured generator origin, forwards the existing Worker-only OpenPage token, refuses redirects, caps request/response sizes, and revalidates the proposed edits. The caller still applies its format-specific validator; nothing is published.
+
+For authorized central workflows set APPFACTORY_LANDING_PROPOSAL_URL to the trusted AppFactory HTTPS endpoint and APPFACTORY_OIDC_TOKEN to the short-lived OIDC token (audience appfactory-api). Do not give consumer repositories the OpenPage service secret. Direct OpenPage mode remains available for authorized operators. This route does not broaden OIDC access to arbitrary consumer workflows.
+
+The native template pilot uses the existing Project Automation browser gate in [template PR #8](https://github.com/Trigenys/appfactory-landing-template/pull/8). Its demo CTA contract is scoped to the template; actual products must adopt their own route and CTA contract.
