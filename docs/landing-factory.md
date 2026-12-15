@@ -41,7 +41,7 @@ The authenticated OpenPage endpoint is implemented in [OpenPage PR #13](https://
 node scripts/landing-factory.mjs propose site.json verified-brief.txt enhance > review.json
 ```
 
-Only editable text, allowed variants, audit findings and the supplied brief are sent; native manifests permit copy edits only. Do not put secrets or private customer data in briefs. Returned edits pass the same deterministic validator; invalid edits and provider failures are explicit errors. No media enrichment or silent generation fallback is used.
+Only editable text, allowed variants, audit findings and the supplied brief are sent; native manifests permit copy edits and, only in redesign mode, an existing design recipe. Do not put secrets or private customer data in briefs. Returned edits pass the same deterministic validator; invalid edits and provider failures are explicit errors. No media enrichment or silent generation fallback is used.
 
 ## Native template v2
 
@@ -51,7 +51,7 @@ The same CLI automatically detects schemaVersion 2 in appfactory.json. For audit
 [{"section":"hero","copy":{"title":"A verified value proposition"}}]
 ```
 
-Existing CTA, brand, design, route, sections and proof are preserved, and duplicated legacy hero/finalCta aliases remain synchronized. Inconsistent aliases fail closed. Native redesign is currently limited to copy. The same propose command also supports appfactory.json, using the same authenticated endpoint and a native-specific allowlist. Always validate against the consumer's full schema and build.
+Existing CTA, brand, design, route, sections and proof are preserved, and duplicated legacy hero/finalCta aliases remain synchronized. Inconsistent aliases fail closed. Native redesign additionally allows the existing corporate/luxury/saas recipes and reviewed density changes, without changing brand tokens, routes, or CTA. AI may propose a recipe only in explicit redesign mode. The same propose command also supports appfactory.json, using the same authenticated endpoint and a native-specific allowlist. Always validate against the consumer's full schema and build.
 
 ## Browser proof
 
