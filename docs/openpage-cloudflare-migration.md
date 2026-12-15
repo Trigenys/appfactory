@@ -1,0 +1,5 @@
+# OpenPage Cloudflare migration
+
+The OpenPage engine migration is tracked in https://github.com/Trigenys/appfactory-openpage-engine/pull/14. Reuse the existing brownfield TypeScript Worker provisioner. The exact upstream legacy default branch is master; the generic infrastructure gate remains main-only. A dedicated OIDC route POST /infrastructure/openpage-cloudflare accepts an actually empty body, verifies the signed workflow identity, and pins the target repository, runtime and Worker name. No caller-supplied repository or credential values are accepted.
+
+The broker copies the current OpenPage service token from the server-side AppFactory binding into the new Worker only when the target secret is missing, never returns it, and does not change the existing production endpoints. The Gemini credential is separately configured through Cloudflare secrets. A successful provisioning receipt is not a cutover authorization. Verify the new origin's health, authenticated export, live generation and enhancement, and editor before switching the two AppFactory endpoint bindings. Keep the existing origin until rollback is no longer needed.

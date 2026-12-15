@@ -29,6 +29,7 @@ import {
 } from "./idempotency";
 import { buildLandingManifest } from "./manifest";
 import { handleLandingProposal } from "./engines/landing-proposal";
+import { authenticateOpenPageCloudflare } from "./auth";
 import { provisionNeutralRepository } from "./repository-provisioning";
 import { provisionDesktopRepository } from "./desktop-provisioning";
 import { provisionWebAppRepository } from "./webapp-provisioning";
@@ -1585,6 +1586,29 @@ export default {
 
     if (request.method === "POST" && url.pathname === "/engines/openpage/generate") {
       return generateOpenPage(request, env);
+    }
+
+    if (request.method === "POST" && url.pathname === "/infrastructure/openpage-cloudflare") {
+      try {
+        const claims = await authenticateOpenPageCloudflare(request,env);
+        // Fixed coordinates; no caller-supplied runtime, secrets or repository.
+        if (!await hasEmptyRequestBody(request)) return json({error:"EMPTY_BODY_REQUIRED"},400);
+        const shared = env.OPENPAGE_API_TOKEN?.trim();
+        if (!shared) return json({error:"OPENPAGE_TOKEN_NOT_CONFIGURED"},503);
+        const token = await getInstallationToken(env);
+        const result = await provisionBrownfieldWorker(token,env,claims.repository!,{
+          repository:"Trigenys/appfactory-openpage-engine",runtime:"typescript-wrangler",
+          rootDirectory:"/backend",workerName:"appfactory-openpage-engine-api"
+        });
+        // Idempotent server-to-server handoff of the existing secret. Never return it.
+        const names = await listSecretNames(env,result.worker.name);
+        if (!names.has("APPFACTORY_ENGINE_TOKEN")) await putSecret(env,result.worker.name,"APPFACTORY_ENGINE_TOKEN",shared);
+        return json({status:"PROVISIONED",worker:{name:result.worker.name,url:result.worker.url},
+          buildOutcome:result.builds.buildOutcome,engineTokenConfigured:true,geminiConfigured:names.has("GEMINI_API_KEY"),cutover:false});
+      } catch(error) {
+        if(error instanceof AuthenticationError)return json({error:error.code},error.status);
+        return json({error:"OPENPAGE_CLOUDFLARE_PROVISIONING_FAILED"},502);
+      }
     }
 
     if (request.method === "POST" && url.pathname === "/engines/landing/propose") {
