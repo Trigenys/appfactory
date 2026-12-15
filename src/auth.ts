@@ -595,3 +595,18 @@ export async function authenticateStudioFirstVersionUpload(request:Request,env:E
   authorizeStudioFirstVersionUploadClaims(claims,expectedRef);
   return claims;
 }
+
+/** Exact legacy default branch exception, only for the fixed OpenPage migration route. */
+export function authorizeOpenPageCloudflareClaims(claims: GitHubOidcClaims): void {
+  const repository = "Trigenys/appfactory-openpage-engine";
+  if (claims.repository !== repository || claims.ref !== "refs/heads/master" ||
+      claims.workflow_ref !== repository + "/.github/workflows/appfactory-infrastructure.yml@refs/heads/master" ||
+      !["workflow_dispatch","push"].includes(claims.event_name || "")) {
+    throw new AuthenticationError(403,"OPENPAGE_MIGRATION_CALLER_FORBIDDEN","Only the canonical OpenPage migration workflow may provision this Worker.");
+  }
+}
+export async function authenticateOpenPageCloudflare(request: Request, env: Env): Promise<GitHubOidcClaims> {
+  const { claims } = await verifyOidcToken(request,{...env,ENVIRONMENT:"production",GITHUB_OIDC_REF:"refs/heads/master"});
+  authorizeOpenPageCloudflareClaims(claims);
+  return claims;
+}
