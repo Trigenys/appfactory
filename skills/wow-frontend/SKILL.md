@@ -54,6 +54,10 @@ If external code is ever copied under an explicitly reviewed future approval, co
 
 Report: files changed, source and license decisions, actual preview/PR, tests run vs skipped, screenshot results, accessibility/performance results, known defects, deployment state and follow-up. “WOW complete” requires passing [visual QA](references/visual-qa.md), not just a convincing mockup.
 
+## Existing OpenPage landing enhancement
+
+Use [Landing Factory](../../docs/landing-factory.md) to audit an existing OpenPage JSON config and construct a bounded candidate from reviewed edits. Preserve the existing routes, stack, theme, CTA destinations, proof blocks and assets. The output is a review candidate, never a deployment. Inspect real renders and follow the visual QA contract before release. For other consumer formats, follow the normal WOW workflow; do not pretend arbitrary HTML can be safely converted to OpenPage JSON.
+
 ## RAIDER gates
 
 Reusable, Agnostic, Idempotent, Durable/non-regressive, Engineering-grade, Retroactive. A prior working project must still work after this skill is used.
