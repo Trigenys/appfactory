@@ -41,7 +41,8 @@ function resolveContract(id: unknown): EnabledAccessContract {
 }
 
 /**
- * Internal broker assembly. Not mounted as a route and no new OIDC grant.
+ * Broker assembly behind POST /infrastructure/interservice-access/prepare,
+ * disabled unless INTERSERVICE_ACCESS_PREPARATION_ENABLED is "true".
  * An authenticated caller and qualified, exclusive-writer contract are
  * mandatory before any provider or D1 operation. Preparation is not access.
  */
@@ -60,6 +61,10 @@ export async function prepareInterserviceAccess(
   if (!env.COMMAND_CENTER_DB || env.CLOUDFLARE_ACCOUNT_ID !== target.accountId ||
       !env.CLOUDFLARE_ACCESS_SERVICE_TOKEN || !env.CLOUDFLARE_API_TOKEN)
     throw new AccessBrokerError("ACCESS_BROKER_NOT_CONFIGURED");
+  // Checked before the durable claim: a claim consumed against an absent
+  // consumer Worker can only be released by a manual recovery.
+  try { await deps.listSecretNames(env, target.consumerWorker); }
+  catch { throw new AccessBrokerError("ACCESS_CONSUMER_NOT_READY"); }
   const provider = accessTokenProvider({
     accountId: target.accountId, apiToken: env.CLOUDFLARE_ACCESS_SERVICE_TOKEN, fetch: deps.fetch
   });

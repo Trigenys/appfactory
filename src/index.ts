@@ -1,4 +1,9 @@
-import { AuthenticationError, authenticateInterserviceSecret, authenticateDatabaseLease, authenticateNeonProvisioning, authenticateInfrastructureMutation, authenticateMutation, type GitHubOidcClaims } from "./auth";
+import { AccessBrokerError, prepareInterserviceAccess } from "./access-preparation-broker";
+import { AccessCoordinationError } from "./access-preparation-coordinator";
+import { AccessLifecycleError } from "./access-service-token";
+import { AccessPairError } from "./access-secret-pair";
+import { AccessProviderError } from "./access-token-provider";
+import { AuthenticationError, authenticateInterserviceAccess, authenticateInterserviceSecret, authenticateDatabaseLease, authenticateNeonProvisioning, authenticateInfrastructureMutation, authenticateMutation, type GitHubOidcClaims } from "./auth";
 import { authenticateD1Documents, authenticateStudioStagingR2, validateStudioStagingR2Intent, STUDIO_R2_INTENT_PATH } from "./auth";
 import { handleD1DocumentRequest, D1BrokerError } from "./d1-document-broker";
 import { authenticateStudioStagingMigration, validateStudioStagingMigrationIntent, STUDIO_STAGING_MIGRATION_INTENT_PATH } from "./auth";
@@ -1326,6 +1331,45 @@ export default {
           return json({error:error.code},error.status);
         // Neither errors nor secrets nor provider payloads may be logged.
         return json({error:"INTERSERVICE_PROVISIONING_FAILED"},503);
+      }
+    }
+
+    if (request.method === "POST" &&
+        url.pathname === "/infrastructure/interservice-access/prepare") {
+      try {
+        const claims=await authenticateInterserviceAccess(request,env);
+        if(env.INTERSERVICE_ACCESS_PREPARATION_ENABLED!=="true")
+          return json({error:"ACCESS_PREPARATION_DISABLED"},503);
+        if(request.headers.get("content-type")?.split(";")[0].trim()!=="application/json")
+          return json({error:"JSON_REQUIRED"},415);
+        const size=request.headers.get("content-length");
+        if(size && (!/^[0-9]+$/.test(size)||Number(size)>1024))
+          return json({error:"PAYLOAD_TOO_LARGE"},413);
+        const raw=await request.text();
+        if(new TextEncoder().encode(raw).byteLength>1024)
+          return json({error:"PAYLOAD_TOO_LARGE"},413);
+        let body:unknown;
+        try{body=JSON.parse(raw);}catch{return json({error:"INVALID_JSON"},400);}
+        const receipt=await prepareInterserviceAccess(env,claims,"refs/heads/main",body);
+        return new Response(JSON.stringify(receipt),{
+          status:200,headers:{
+            "content-type":"application/json",
+            "cache-control":"no-store, private",
+            "referrer-policy":"no-referrer",
+            "x-content-type-options":"nosniff"
+          }
+        });
+      }catch(error){
+        if(error instanceof AuthenticationError)
+          return json({error:error.code},error.status);
+        if(error instanceof AccessBrokerError || error instanceof AccessCoordinationError ||
+           error instanceof AccessLifecycleError || error instanceof AccessPairError ||
+           error instanceof AccessProviderError){
+          const code=error.message;
+          return json({error:code},/RECOVERY/.test(code)?409:code==="ACCESS_CONTRACT_FORBIDDEN"?403:503);
+        }
+        // Neither errors nor secrets nor provider payloads may be logged.
+        return json({error:"INTERSERVICE_ACCESS_FAILED"},503);
       }
     }
 
