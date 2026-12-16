@@ -578,6 +578,20 @@ export async function authenticateStudioBuildQualification(request:Request,env:E
 }
 
 
+/** Dedicated audience and exact caller for the Studio-to-Editorial Access
+ * contract. No other workflow, ref, event or repository is accepted. */
+export function authorizeInterserviceAccessClaims(claims:GitHubOidcClaims,expectedRef:string):void{
+  const c=INTERSERVICE_CONTRACTS["studio-editorial-radar:staging-v1"];
+  if(!matchesContractCaller(c,claims,expectedRef))
+    throw new AuthenticationError(403,"INTERSERVICE_ACCESS_CALLER_FORBIDDEN","Only the exact Studio Access preparation workflow on main is allowed.");
+}
+export async function authenticateInterserviceAccess(request:Request,env:Env):Promise<GitHubOidcClaims>{
+  const {claims,expectedRef}=await verifyOidcToken(request,{...env,ENVIRONMENT:"production",
+    GITHUB_OIDC_AUDIENCE:"appfactory-interservice-access",GITHUB_OIDC_REF:"refs/heads/main"});
+  authorizeInterserviceAccessClaims(claims,expectedRef);
+  return claims;
+}
+
 /** One separate manual caller; read-only qualification tokens and retry attempts
  * cannot authorize the fixed approved isolated-version operation. */
 export function authorizeStudioFirstVersionUploadClaims(claims:GitHubOidcClaims,expectedRef:string):void{
