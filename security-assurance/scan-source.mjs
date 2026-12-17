@@ -34,7 +34,7 @@ try {
   if(!/^[a-f0-9]{40}$/.test(rev))throw Error('invalid revision');
   tmp=mkdtempSync(join(tmpdir(),'appfactory-scan-'));
   const config=join(tmp,'gitleaks.toml'), ignore=join(tmp,'.gitleaksignore'), secretFile=join(tmp,'secrets.json'), osvConfig=join(tmp,'osv.toml');
-  writeFileSync(config,'[extend]\nuseDefault = true\n',{mode:0o600});
+  writeFileSync(config,"[extend]\nuseDefault = true\n[[rules]]\nid = \"cameroon-international-phone\"\ndescription = \"Potential Cameroon personal telephone number\"\nregex = '''(?:^|[^0-9])(?:\\+237|00237)[ .-]*6(?:[ .-]*[0-9]){8}(?:[^0-9]|$)'''\n",{mode:0o600});
   writeFileSync(ignore,'',{mode:0o600});writeFileSync(osvConfig,'# no consumer suppressions\n',{mode:0o600});
   const secExit=run(join(bin,'gitleaks'),['git','--log-opts=HEAD','--config',config,'--gitleaks-ignore-path',ignore,'--ignore-gitleaks-allow','--redact=100','--exit-code','42','--report-format','json','--report-path',secretFile,root],root);
   const secrets=secretResult(secExit,parse(secretFile));
