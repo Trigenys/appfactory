@@ -58,15 +58,20 @@ export async function prepareInterserviceAccess(
   // The existing caller matcher is shared with Atelier/Notify.
   if (!matchesContractCaller(target, claims, expectedRef))
     throw new AccessBrokerError("ACCESS_CONTRACT_FORBIDDEN");
+  // Access service-token management: a dedicated credential wins; otherwise the
+  // account-owned Resource Provisioner (CLOUDFLARE_PAGES_D1_TOKEN) which carries
+  // Access: Service Tokens Read/Write. The secret is never duplicated.
+  const accessApiToken = env.CLOUDFLARE_ACCESS_SERVICE_TOKEN || env.CLOUDFLARE_PAGES_D1_TOKEN;
+  const resourceApiToken = env.CLOUDFLARE_PAGES_D1_TOKEN || env.CLOUDFLARE_API_TOKEN;
   if (!env.COMMAND_CENTER_DB || env.CLOUDFLARE_ACCOUNT_ID !== target.accountId ||
-      !env.CLOUDFLARE_ACCESS_SERVICE_TOKEN || !env.CLOUDFLARE_API_TOKEN)
+      !accessApiToken || !resourceApiToken)
     throw new AccessBrokerError("ACCESS_BROKER_NOT_CONFIGURED");
   // Checked before the durable claim: a claim consumed against an absent
   // consumer Worker can only be released by a manual recovery.
   try { await deps.listSecretNames(env, target.consumerWorker); }
   catch { throw new AccessBrokerError("ACCESS_CONSUMER_NOT_READY"); }
   const provider = accessTokenProvider({
-    accountId: target.accountId, apiToken: env.CLOUDFLARE_ACCESS_SERVICE_TOKEN, fetch: deps.fetch
+    accountId: target.accountId, apiToken: accessApiToken, fetch: deps.fetch
   });
   return coordinateAccessPreparation(env.COMMAND_CENTER_DB, id as InterserviceContractId,
     () => prepareAccessCredential(target, {
@@ -74,7 +79,7 @@ export async function prepareInterserviceAccess(
       listSecretNames: worker => deps.listSecretNames(env, worker),
       storeNewPair: (t, token) => storeAccessPair(t, token, {
         accountId: t.accountId,
-        apiToken: env.CLOUDFLARE_PAGES_D1_TOKEN || env.CLOUDFLARE_API_TOKEN!,
+        apiToken: resourceApiToken,
         fetch: deps.fetch
       })
     }));

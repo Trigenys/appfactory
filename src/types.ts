@@ -69,6 +69,7 @@ export interface Env {
   CLOUDFLARE_ACCOUNT_ID?: string;
   CLOUDFLARE_API_TOKEN?: string;
   /** Optional dedicated Access service-token management credential; no fallback. */
+  /** Optional dedicated override; absent = CLOUDFLARE_PAGES_D1_TOKEN (Access: Service Tokens Read/Write). */
   CLOUDFLARE_ACCESS_SERVICE_TOKEN?: string;
   /** Absent means the Studio-to-Editorial Access preparation route answers 503. */
   INTERSERVICE_ACCESS_PREPARATION_ENABLED?: string;
