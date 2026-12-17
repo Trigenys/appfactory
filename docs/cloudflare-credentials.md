@@ -31,6 +31,8 @@ Scope: entire designated AppFactory account. No expiration; all IP addresses all
 - D1 Write
 - Pages Read
 - Pages Write
+- Access: Service Tokens Read
+- Access: Service Tokens Write (added 2026-12-17 by the owner, existing permissions unchanged)
 
 ### AppFactory R2 Provisioner
 
@@ -100,6 +102,7 @@ References for group resolution: [Cloudflare permission catalog](https://develop
 | R2 and Worker deploy in Builds | appfactory-api build token | R2 Write + Workers Scripts Write declared; existing Storage build history observed successful |
 | Combined R2 + D1 | appfactory-api build token | All three relevant write groups declared; offline fixture qualified, live combination not yet attested |
 | Pages | Resource Provisioner | Pages Read/Write declared |
+| Access service tokens (create/rotate/delete scoped service tokens) | Resource Provisioner (`CLOUDFLARE_PAGES_D1_TOKEN`), or the dedicated override `CLOUDFLARE_ACCESS_SERVICE_TOKEN` when configured | Access: Service Tokens Read/Write declared 2026-12-17; reused by the interservice Access broker, no second secret. Documented exception to least privilege: the credential also holds Workers/D1/Pages write, so the broker only ever calls the contract-fixed Access endpoints. Effective permissions are not yet attested live; first call is the qualification. Other projects reuse this through the broker contracts, not by calling Access directly. |
 | Workers Builds configuration | AppFactory Workers Builds | Workers Builds Configuration Edit declared; existing registered control-plane token |
 | Other groups in deployment token | See inventory | Grant observed only; no new recipe, operation authorization or operational qualification implied |
 

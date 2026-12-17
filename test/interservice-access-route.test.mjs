@@ -58,3 +58,19 @@ test("an absent consumer Worker fails before any claim or provider call",async()
   for(const extra of [{worker:"x"},{policy:"x"},{secret:"x"},{targetWorker:"x"}])
     await assert.rejects(prepareInterserviceAccess(env,claims,ref,{contract:"studio-editorial-radar:staging-v1",...extra},{fetch,listSecretNames:async()=>new Set()}),e=>e.code==="ACCESS_CONTRACT_FORBIDDEN");
 });
+
+test("Access credential: dedicated override wins, Resource Provisioner is the fallback, none is refused",async()=>{
+  const enabled=data(compile(registrySource.replace('state: "planned"','state: "enabled"')));
+  const trap=data("const t=()=>{throw Error('unexpected')};export const prepareAccessCredential=t;export const coordinateAccessPreparation=t;export const storeAccessPair=t;export const listSecretNames=t;export const accessTokenProvider=o=>{globalThis.__seen=o.apiToken;throw Error('stop')};");
+  const js=compile(fs.readFileSync("src/access-preparation-broker.ts","utf8")).replace(/from "\.\/([^"]+)"/g,(_,p)=>'from "'+(p==="interservice-contracts"?enabled:trap)+'"');
+  const {prepareInterserviceAccess}=await import(data(js));
+  const base={COMMAND_CENTER_DB:{},CLOUDFLARE_ACCOUNT_ID:"28007ba3301ed34cfeb04c2a19b68e9f"};
+  const claims={repository:repo,workflow_ref:wf,ref,event_name:"workflow_dispatch"};
+  const deps={fetch,listSecretNames:async()=>new Set()};
+  const body={contract:"studio-editorial-radar:staging-v1"};
+  await assert.rejects(prepareInterserviceAccess(base,claims,ref,body,deps),e=>e.code==="ACCESS_BROKER_NOT_CONFIGURED");
+  await assert.rejects(prepareInterserviceAccess({...base,CLOUDFLARE_PAGES_D1_TOKEN:"resource"},claims,ref,body,deps),/stop/);
+  assert.equal(globalThis.__seen,"resource");
+  await assert.rejects(prepareInterserviceAccess({...base,CLOUDFLARE_PAGES_D1_TOKEN:"resource",CLOUDFLARE_ACCESS_SERVICE_TOKEN:"dedicated"},claims,ref,body,deps),/stop/);
+  assert.equal(globalThis.__seen,"dedicated");
+});
