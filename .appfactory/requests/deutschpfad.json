@@ -1,0 +1,8 @@
+{
+  "name": "Deutschpfad",
+  "slug": "deutschpfad",
+  "projectType": "repository",
+  "private": true,
+  "description": "Application mobile d'apprentissage accéléré de l'allemand (A1–B2), orientée autonomie, préparation aux certifications et allemand professionnel IT.",
+  "language": "fr"
+}
