@@ -31,3 +31,32 @@
         msg:
           network: "{{ network_audit.results | map(attribute='stdout') | list }}"
           firewall: "{{ firewall_audit.stdout }}"
+    - name: Discover existing WireGuard interfaces
+      become: true
+      ansible.builtin.command: wg show interfaces
+      register: wg_interfaces
+      changed_when: false
+      check_mode: false
+      failed_when: wg_interfaces.rc not in [0, 2, 127]
+    - name: Discover Docker networks
+      become: true
+      ansible.builtin.command: docker network ls --quiet
+      register: docker_networks
+      changed_when: false
+      check_mode: false
+      failed_when: docker_networks.rc not in [0, 2, 127]
+    - name: Inspect Docker subnet allocations
+      become: true
+      ansible.builtin.command:
+        argv: [docker, network, inspect, --format, '{{ "{{json .IPAM.Config}}" }}', "{{ item }}"]
+      loop: "{{ docker_networks.stdout_lines if docker_networks.rc == 0 else [] }}"
+      register: docker_subnets
+      changed_when: false
+      check_mode: false
+    - name: Report VPN and container network evidence
+      ansible.builtin.debug:
+        msg:
+          wireguard_rc: "{{ wg_interfaces.rc }}"
+          wireguard_interfaces: "{{ wg_interfaces.stdout }}"
+          docker_rc: "{{ docker_networks.rc }}"
+          docker_subnets: "{{ docker_subnets.results | map(attribute='stdout') | list }}"
