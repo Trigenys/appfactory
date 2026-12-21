@@ -60,3 +60,18 @@
           wireguard_interfaces: "{{ wg_interfaces.stdout }}"
           docker_rc: "{{ docker_networks.rc }}"
           docker_subnets: "{{ docker_subnets.results | map(attribute='stdout') | list }}"
+    - name: Require complete evidence before export
+      ansible.builtin.assert:
+        that:
+          - docker_networks.rc == 0 or 'No such file or directory' in (docker_networks.msg | default(''))
+          - wg_interfaces.rc == 0 or 'No such file or directory' in (wg_interfaces.msg | default(''))
+          - mesh_evidence_dir is defined
+          - mesh_evidence_dir | default('') is match('^/')
+    - name: Export evidence to reviewed local directory
+      delegate_to: localhost
+      become: false
+      ansible.builtin.copy:
+        dest: "{{ mesh_evidence_dir }}/{{ inventory_hostname | hash('sha256') }}.json"
+        mode: '0600'
+        content: "{{ {'host': inventory_hostname, 'addresses': network_audit.results[0].stdout | from_json, 'routes': network_audit.results[1].stdout | from_json, 'docker_ipam': docker_subnets.results | map(attribute='stdout') | map('from_json') | list} | to_nice_json }}"
+      when: not ansible_check_mode
