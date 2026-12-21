@@ -1,0 +1,44 @@
+---
+- name: Inspect an explicitly selected existing VPS without mutation
+  hosts: all
+  gather_facts: true
+  become: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require explicit single-host selection
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - ansible_play_hosts_all | length == 1
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+    - name: Inspect cgroup filesystem
+      ansible.builtin.command: stat -fc %T /sys/fs/cgroup
+      register: cgroup_type
+      changed_when: false
+      check_mode: false
+    - name: Inspect failed units
+      ansible.builtin.command: systemctl --failed --no-legend --plain
+      register: failed_units
+      changed_when: false
+      check_mode: false
+    - name: Inspect pressure metrics
+      ansible.builtin.command: cat /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io
+      register: pressure
+      changed_when: false
+      check_mode: false
+    - name: Report observed baseline
+      ansible.builtin.debug:
+        msg:
+          host: "{{ inventory_hostname }}"
+          kernel: "{{ ansible_facts.kernel }}"
+          ram_mib: "{{ ansible_facts.memtotal_mb }}"
+          vcpus: "{{ ansible_facts.processor_vcpus }}"
+          cgroups: "{{ cgroup_type.stdout }}"
+          failed_units: "{{ failed_units.stdout_lines }}"
+          pressure: "{{ pressure.stdout_lines }}"
+    - name: Check minimum adoption prerequisites
+      ansible.builtin.assert:
+        that:
+          - cgroup_type.stdout == 'cgroup2fs'
+          - failed_units.stdout | trim == ''
