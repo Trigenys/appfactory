@@ -1,0 +1,80 @@
+---
+- name: Stage a non-root administrator without disabling existing access
+  hosts: all
+  gather_facts: true
+  become: true
+  any_errors_fatal: true
+  vars:
+    admin_name: trigenys-admin
+  tasks:
+    - name: Require explicit reviewed host selection and approval
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+          - bootstrap_admin_approved | default(false) | bool
+          - admin_name == 'trigenys-admin'
+          - admin_public_key is defined
+          - admin_public_key | default('') is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [^\\r\\n]*)?$')
+    - name: Check existing account
+      ansible.builtin.command: getent passwd trigenys-admin
+      register: existing_admin
+      changed_when: false
+      failed_when: existing_admin.rc not in [0, 2]
+      check_mode: false
+    - name: Inspect existing account ownership marker
+      ansible.builtin.stat:
+        path: /var/lib/trigenys-admin-bootstrap/managed
+        follow: false
+      register: marker
+    - name: Refuse unmanaged existing account
+      ansible.builtin.assert:
+        that:
+          - existing_admin.rc == 2 or (marker.stat.exists and marker.stat.isreg and marker.stat.uid == 0 and marker.stat.mode == '0600')
+          - existing_admin.rc == 0 or not marker.stat.exists
+        fail_msg: Unmanaged or inconsistent account requires reviewed adoption.
+    - name: Create locked-password administrator
+      ansible.builtin.user:
+        name: "{{ admin_name }}"
+        shell: /bin/bash
+        create_home: true
+        password_lock: true
+        state: present
+    - name: Create SSH directory
+      ansible.builtin.file:
+        path: "/home/{{ admin_name }}/.ssh"
+        state: directory
+        owner: "{{ admin_name }}"
+        group: "{{ admin_name }}"
+        mode: '0700'
+      when: not ansible_check_mode
+    - name: Install reviewed public key
+      ansible.builtin.copy:
+        content: "{{ admin_public_key }}\n"
+        dest: "/home/{{ admin_name }}/.ssh/authorized_keys"
+        owner: "{{ admin_name }}"
+        group: "{{ admin_name }}"
+        mode: '0600'
+      when: not ansible_check_mode
+    - name: Create root-owned ownership directory
+      ansible.builtin.file:
+        path: /var/lib/trigenys-admin-bootstrap
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+      when: not ansible_check_mode
+    - name: Record managed identity
+      ansible.builtin.copy:
+        content: "trigenys-admin:v1\n"
+        dest: /var/lib/trigenys-admin-bootstrap/managed
+        owner: root
+        group: root
+        mode: '0600'
+      when: not ansible_check_mode
+    - name: Report next manual gate
+      ansible.builtin.debug:
+        msg: Test independent SSH login; configure sudo through a separately reviewed procedure. Root access remains unchanged.
