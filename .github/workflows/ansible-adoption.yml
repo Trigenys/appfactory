@@ -43,3 +43,17 @@ jobs:
           set -e
           test "$rc" -ne 0
           grep -F 'Require explicit reviewed host selection and approval' "$RUNNER_TEMP/admin.log"
+      - name: Verify convergence on disposable Ubuntu runner
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          ! getent passwd trigenys-admin
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/adoption-test-key"
+          printf 'approved_host_id: localhost\nbootstrap_admin_approved: true\nadmin_public_key: "%s"\n' "$(cat "$RUNNER_TEMP/adoption-test-key.pub")" > "$RUNNER_TEMP/admin-vars.yml"
+          for pass in 1 2; do
+            "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, -c local playbooks/bootstrap-admin.yml --limit localhost -e @"$RUNNER_TEMP/admin-vars.yml" | tee "$RUNNER_TEMP/admin-pass-$pass.log"
+          done
+          grep -E 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/admin-pass-2.log"
+          sudo cmp "$RUNNER_TEMP/adoption-test-key.pub" /home/trigenys-admin/.ssh/authorized_keys
+          test "$(sudo stat -c '%a:%u' /var/lib/trigenys-admin-bootstrap/managed)" = 600:0
+          test "$(sudo stat -c '%a' /home/trigenys-admin/.ssh/authorized_keys)" = 600
