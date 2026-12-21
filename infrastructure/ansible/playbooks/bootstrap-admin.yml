@@ -1,0 +1,57 @@
+---
+- name: Stage a non-root administrator without disabling existing access
+  hosts: all
+  gather_facts: true
+  become: true
+  any_errors_fatal: true
+  vars:
+    admin_name: trigenys-admin
+  tasks:
+    - name: Require explicit HostBrr selection and approval
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == 'trg-hostbrr-01'
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+          - bootstrap_admin_approved | default(false) | bool
+          - admin_name == 'trigenys-admin'
+          - admin_public_key is defined
+          - admin_public_key | default('') is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [^\\r\\n]*)?$')
+    - name: Check existing account
+      ansible.builtin.command: getent passwd trigenys-admin
+      register: existing_admin
+      changed_when: false
+      failed_when: existing_admin.rc not in [0, 2]
+      check_mode: false
+    - name: Refuse to overwrite an existing account
+      ansible.builtin.assert:
+        that: existing_admin.rc == 2
+        fail_msg: Existing account requires separate reviewed adoption.
+    - name: Create locked-password administrator
+      ansible.builtin.user:
+        name: "{{ admin_name }}"
+        shell: /bin/bash
+        create_home: true
+        password_lock: true
+        state: present
+    - name: Create SSH directory
+      ansible.builtin.file:
+        path: "/home/{{ admin_name }}/.ssh"
+        state: directory
+        owner: "{{ admin_name }}"
+        group: "{{ admin_name }}"
+        mode: '0700'
+      when: not ansible_check_mode
+    - name: Install reviewed public key
+      ansible.builtin.copy:
+        content: "{{ admin_public_key }}\n"
+        dest: "/home/{{ admin_name }}/.ssh/authorized_keys"
+        owner: "{{ admin_name }}"
+        group: "{{ admin_name }}"
+        mode: '0600'
+      when: not ansible_check_mode
+    - name: Report next manual gate
+      ansible.builtin.debug:
+        msg: Test independent SSH login; configure sudo through a separately reviewed procedure. Root access remains unchanged.
