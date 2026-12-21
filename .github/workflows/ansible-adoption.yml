@@ -60,3 +60,5 @@ jobs:
       - name: Validate mesh audit syntax
         run: |
           "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, playbooks/audit-mesh.yml --syntax-check
+      - name: Test mesh overlap validator
+        run: python3 -m unittest discover -s tools -p 'test_check_mesh_overlap.py' -v
