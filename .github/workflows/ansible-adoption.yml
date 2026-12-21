@@ -70,5 +70,7 @@ jobs:
           "$ap" "${args[@]}"
           "$ap" "${args[@]}" | tee "$RUNNER_TEMP/sudo-second.log"
           grep -E 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/sudo-second.log"
+          # Normalize only the disposable GitHub runner's pre-existing fixture.
+          if sudo test -f /etc/sudoers.d/runner; then sudo chmod 0440 /etc/sudoers.d/runner; fi
           sudo visudo -c
           if sudo -u trigenys-admin sudo -n id -u; then exit 1; fi
