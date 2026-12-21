@@ -57,3 +57,6 @@ jobs:
           sudo cmp "$RUNNER_TEMP/adoption-test-key.pub" /home/trigenys-admin/.ssh/authorized_keys
           test "$(sudo stat -c '%a:%u' /var/lib/trigenys-admin-bootstrap/managed)" = 600:0
           test "$(sudo stat -c '%a' /home/trigenys-admin/.ssh/authorized_keys)" = 600
+      - name: Validate mesh audit syntax
+        run: |
+          "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, playbooks/audit-mesh.yml --syntax-check
