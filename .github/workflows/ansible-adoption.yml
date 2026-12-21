@@ -32,3 +32,14 @@ jobs:
           test "$rc" -ne 0
           grep -F 'Require explicit single-host selection' "$RUNNER_TEMP/adoption.log"
           grep -F 'ansible_limit is defined' "$RUNNER_TEMP/adoption.log"
+      - name: Validate administrator playbook syntax
+        run: |
+          "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, playbooks/bootstrap-admin.yml --syntax-check
+      - name: Reject unapproved administrator bootstrap
+        run: |
+          set +e
+          "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, -c local playbooks/bootstrap-admin.yml --limit localhost --check > "$RUNNER_TEMP/admin.log" 2>&1
+          rc=$?
+          set -e
+          test "$rc" -ne 0
+          grep -F 'Require explicit reviewed host selection and approval' "$RUNNER_TEMP/admin.log"
