@@ -88,3 +88,24 @@ jobs:
       - name: Validate mesh key staging syntax
         run: |
           "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, playbooks/stage-mesh-key.yml --syntax-check
+      - name: Qualify mesh identity on disposable runner
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools
+          test ! -e /etc/trigenys-mesh
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          args=(-i localhost, -c local playbooks/stage-mesh-key.yml --limit localhost -e approved_host_id=localhost)
+          if "$ap" "${args[@]}" > "$RUNNER_TEMP/mesh-denied.log" 2>&1; then exit 1; fi
+          test ! -e /etc/trigenys-mesh
+          "$ap" "${args[@]}" -e mesh_key_approved=true
+          before=$(sudo sh -c 'wg pubkey < /etc/trigenys-mesh/private.key')
+          "$ap" "${args[@]}" -e mesh_key_approved=true | tee "$RUNNER_TEMP/mesh-replay.log"
+          grep -E 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/mesh-replay.log"
+          test "$before" = "$(sudo sh -c 'wg pubkey < /etc/trigenys-mesh/private.key')"
+          test "$(sudo stat -c '%a:%u:%h' /etc/trigenys-mesh/private.key)" = 600:0:1
+          sudo chmod 0644 /etc/trigenys-mesh/private.key
+          if "$ap" "${args[@]}" -e mesh_key_approved=true > "$RUNNER_TEMP/mesh-unsafe.log" 2>&1; then exit 1; fi
+          grep -F 'Reject unsafe existing key' "$RUNNER_TEMP/mesh-unsafe.log"
+          sudo rm -rf /etc/trigenys-mesh
