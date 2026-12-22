@@ -92,3 +92,5 @@ jobs:
           "$ap" -i localhost, -c local playbooks/audit-runtime.yml --limit localhost -e approved_host_id=localhost --check | tee "$RUNNER_TEMP/runtime-audit.log"
           grep -E 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/runtime-audit.log"
           grep -F 'cgroup2fs' "$RUNNER_TEMP/runtime-audit.log"
+      - name: Test resource admission policy
+        run: python3 -m unittest discover -s tools -p 'test_resource_admission.py' -v
