@@ -1,0 +1,60 @@
+---
+- name: Stage host-local mesh identity
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require explicit host and approval
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - mesh_key_approved | default(false) | bool
+    - name: Stage identity as root
+      become: true
+      block:
+        - name: Verify WireGuard tooling is already available
+          ansible.builtin.command: wg --version
+          changed_when: false
+          check_mode: false
+        - name: Create dedicated identity directory
+          ansible.builtin.file:
+            path: /etc/trigenys-mesh
+            state: directory
+            owner: root
+            group: root
+            mode: '0700'
+        - name: Inspect existing private key metadata
+          ansible.builtin.stat:
+            path: /etc/trigenys-mesh/private.key
+            follow: false
+            get_checksum: false
+            get_mime: false
+          register: mesh_key
+        - name: Reject unsafe existing key
+          ansible.builtin.assert:
+            that:
+              - not mesh_key.stat.exists or (mesh_key.stat.isreg and mesh_key.stat.uid == 0 and mesh_key.stat.mode == '0600' and mesh_key.stat.nlink == 1)
+        - name: Generate key atomically without replacing existing identity
+          ansible.builtin.shell: |
+            set -eu
+            umask 077
+            tmp=$(mktemp /etc/trigenys-mesh/.key.XXXXXX)
+            trap 'rm -f "$tmp"' EXIT
+            wg genkey > "$tmp"
+            ln "$tmp" /etc/trigenys-mesh/private.key
+          args:
+            executable: /bin/bash
+            creates: /etc/trigenys-mesh/private.key
+          no_log: true
+          when: not ansible_check_mode
+        - name: Derive public identity only
+          ansible.builtin.shell: wg pubkey < /etc/trigenys-mesh/private.key
+          register: mesh_public
+          changed_when: false
+          when: not ansible_check_mode
+        - name: Report public identity
+          ansible.builtin.debug:
+            msg: "{{ mesh_public.stdout }}"
+          when: not ansible_check_mode
