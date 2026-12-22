@@ -83,3 +83,12 @@ jobs:
       - name: Validate runtime audit syntax
         run: |
           "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, playbooks/audit-runtime.yml --syntax-check
+      - name: Exercise read-only runtime audit
+        run: |
+          set -euo pipefail
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          if "$ap" -i localhost, -c local playbooks/audit-runtime.yml --limit localhost > "$RUNNER_TEMP/runtime-denied.log" 2>&1; then exit 1; fi
+          grep -F 'Require reviewed single host' "$RUNNER_TEMP/runtime-denied.log"
+          "$ap" -i localhost, -c local playbooks/audit-runtime.yml --limit localhost -e approved_host_id=localhost --check | tee "$RUNNER_TEMP/runtime-audit.log"
+          grep -E 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/runtime-audit.log"
+          grep -F 'cgroup2fs' "$RUNNER_TEMP/runtime-audit.log"
