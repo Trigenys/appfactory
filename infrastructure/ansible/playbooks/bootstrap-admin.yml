@@ -1,7 +1,7 @@
 ---
 - name: Stage a non-root administrator without disabling existing access
   hosts: all
-  gather_facts: true
+  gather_facts: false
   become: true
   any_errors_fatal: true
   vars:
@@ -13,12 +13,17 @@
           - ansible_limit is defined
           - ansible_play_hosts_all | length == 1
           - inventory_hostname == approved_host_id | default('')
-          - ansible_facts.distribution == 'Ubuntu'
-          - ansible_facts.distribution_version == '24.04'
           - bootstrap_admin_approved | default(false) | bool
           - admin_name == 'trigenys-admin'
           - admin_public_key is defined
           - admin_public_key | default('') is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [^\\r\\n]*)?$')
+    - name: Gather facts after approval
+      ansible.builtin.setup:
+    - name: Require supported operating system
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
     - name: Check existing account
       ansible.builtin.command: getent passwd trigenys-admin
       register: existing_admin
@@ -41,7 +46,7 @@
         name: "{{ admin_name }}"
         shell: /bin/bash
         create_home: true
-        password_lock: true
+        password_lock: "{{ true if existing_admin.rc == 2 else omit }}"
         state: present
     - name: Create SSH directory
       ansible.builtin.file:
