@@ -1,0 +1,77 @@
+---
+- name: Inspect network prerequisites without changing host state
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require reviewed single host
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+    - name: Inspect addresses routes and listeners
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - [ip, -j, address]
+        - [ip, -j, route, show, table, all]
+        - [ss, -lun]
+      register: network_audit
+      changed_when: false
+      check_mode: false
+    - name: Inspect firewall
+      become: true
+      ansible.builtin.command: ufw status verbose
+      register: firewall_audit
+      changed_when: false
+      check_mode: false
+    - name: Report network evidence
+      ansible.builtin.debug:
+        msg:
+          network: "{{ network_audit.results | map(attribute='stdout') | list }}"
+          firewall: "{{ firewall_audit.stdout }}"
+    - name: Discover existing WireGuard interfaces
+      become: true
+      ansible.builtin.command: wg show interfaces
+      register: wg_interfaces
+      changed_when: false
+      check_mode: false
+      failed_when: wg_interfaces.rc not in [0, 2, 127]
+    - name: Discover Docker networks
+      become: true
+      ansible.builtin.command: docker network ls --quiet
+      register: docker_networks
+      changed_when: false
+      check_mode: false
+      failed_when: docker_networks.rc not in [0, 2, 127]
+    - name: Inspect Docker subnet allocations
+      become: true
+      ansible.builtin.command:
+        argv: [docker, network, inspect, --format, '{{ "{{json .IPAM.Config}}" }}', "{{ item }}"]
+      loop: "{{ docker_networks.stdout_lines if docker_networks.rc == 0 else [] }}"
+      register: docker_subnets
+      changed_when: false
+      check_mode: false
+    - name: Report VPN and container network evidence
+      ansible.builtin.debug:
+        msg:
+          wireguard_rc: "{{ wg_interfaces.rc }}"
+          wireguard_interfaces: "{{ wg_interfaces.stdout }}"
+          docker_rc: "{{ docker_networks.rc }}"
+          docker_subnets: "{{ docker_subnets.results | map(attribute='stdout') | list }}"
+    - name: Require complete evidence before export
+      ansible.builtin.assert:
+        that:
+          - docker_networks.rc == 0 or 'No such file or directory' in (docker_networks.msg | default(''))
+          - wg_interfaces.rc == 0 or 'No such file or directory' in (wg_interfaces.msg | default(''))
+          - mesh_evidence_dir is defined
+          - mesh_evidence_dir | default('') is match('^/')
+    - name: Export evidence to reviewed local directory
+      delegate_to: localhost
+      become: false
+      ansible.builtin.copy:
+        dest: "{{ mesh_evidence_dir }}/{{ inventory_hostname | hash('sha256') }}.json"
+        mode: '0600'
+        content: "{{ {'host': inventory_hostname, 'addresses': network_audit.results[0].stdout | from_json, 'routes': network_audit.results[1].stdout | from_json, 'docker_ipam': docker_subnets.results | map(attribute='stdout') | map('from_json') | list} | to_nice_json }}"
+      when: not ansible_check_mode
