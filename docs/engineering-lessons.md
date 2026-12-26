@@ -152,3 +152,15 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Prevention rule:** every Worker blueprint `wrangler.jsonc` must set `global_fetch_strictly_public` (or the service must use a service binding). Guard: `test/project-automation-blueprints.test.mjs` (`npm run test:project-blueprints`, CI) fails if a blueprint Worker config lacks the flag. Existing services generated before this change must be checked by hand: Entitlement (`Trigenys/entitlement-service`) has no flag yet.
 
 **Generalized lesson:** a platform behaviour that every service will meet belongs in the blueprint and its guard, not in each service's incident log.
+
+## 2026-12-26 — Studio qualification blocked by a new static directory
+
+**Context:** Studio qualification run [51983671627](https://github.com/Trigenys/trigenys-studio/actions/runs/51983671627) (attempts 1 and 2) failed on revision `7745c82` with `STUDIO_QUALIFICATION_BUILD_UNAVAILABLE` (HTTP 503), although the offline build and staging database evidence were both green.
+
+**Root cause:** Studio now ships `apps/web/dist/brand-logos/`. The archive reader and the asset planner each hold a fixed allowlist that did not include it. The deterministic refusal `STUDIO_RELEASE_PACKAGE_INVALID` is not a published phase code, so it surfaced as an "unavailable" 503 and looked transient.
+
+**Fix:** both allowlists admit `brand-logos/` with flat `svg`, `png` and `webp` files only. The directory is optional, so archives without it stay valid.
+
+**Prevention rule:** the two allowlists change together. Guard: `test/typescript-staging-recipe.test.mjs` runs the same logo archive through both, and refuses scripts, HTML, nested, hidden and traversal paths.
+
+**Generalized lesson:** a repeated `*_UNAVAILABLE` on the same revision is a deterministic refusal until proven otherwise; replay the real artifact locally instead of rerunning. The masked code itself is unchanged here.
