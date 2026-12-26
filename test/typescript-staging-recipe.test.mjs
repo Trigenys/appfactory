@@ -935,3 +935,18 @@ test("operator gate remains disabled without explicit scoped activation and pres
   assert.equal(a.publicIngress,false);
   assert.ok(Object.isFrozen(a));
 });
+
+test("product logos are admitted by both the archive reader and the asset planner, and nothing else in that directory",async()=>{
+  const {decodeStudioReleasePackage}=await import(packageUrl);
+  const {gzipSync}=await import("node:zlib");
+  const dir=["apps/web/dist/brand-logos/","5",""],logo=name=>["apps/web/dist/brand-logos/"+name,"0","fixture logo"];
+  const pkg=await decodeStudioReleasePackage(gzipSync(releaseTar([dir,logo("precis.png"),logo("atelier.svg")])));
+  const plan=await planStudioAssets(pkg);
+  assert.ok(plan.manifest["/brand-logos/precis.png"]);
+  assert.ok(plan.manifest["/brand-logos/atelier.svg"]);
+  for(const name of ["run.js","page.html","../escape.svg","nested/logo.svg",".hidden.svg"]){
+    await assert.rejects(decodeStudioReleasePackage(gzipSync(releaseTar([dir,logo(name)]))),/STUDIO_RELEASE_PACKAGE_INVALID/);
+    const assets=new Map([["index.html",Buffer.from("fixture")],["brand-logos/"+name,Buffer.from("fixture")]]);
+    await assert.rejects(planStudioAssets({assets}),/STUDIO_RELEASE_ASSETS_UNQUALIFIED/);
+  }
+});
