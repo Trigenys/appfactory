@@ -9,19 +9,25 @@ import { getRepositoryHeadSha } from "./idempotency";
 import { qualifyStudioWorkerMarker,STUDIO_WORKER_MARKER_PATH } from "./studio-staging-target";
 import { qualifyStudioFirstVersionApproval } from "./studio-first-version-intent";
 
+export type StudioReleaseResources=Awaited<ReturnType<typeof prepareStudioStagingReleaseInputs>>;
 const REPOSITORY="Trigenys/trigenys-studio";
 const fail=():never=>{throw Error("STUDIO_FIRST_VERSION_INPUTS_UNQUALIFIED");};
 
 /** Private adapter for the existing executor. One scoped authority and one
  * artifact download, no caller-selected provider/target. Approval must already
  * come from a separately trusted and reviewed source; no public route here.
- * Returns original bytes only inside the broker. Never serialize this result. */
-export async function prepareStudioFirstVersionExecutionInputs(revision:string,reviewedApproval:unknown,env:Env){
+ * Returns original bytes, no credential. The result may cross only the internal
+ * StudioFirstVersionReader RPC of this same Worker; never log it or serve it.
+ * `isolatedResources` runs the same resource preflight in its own invocation:
+ * everything in one invocation needs 51 requests, one more than the budget. */
+export async function prepareStudioFirstVersionExecutionInputs(revision:string,reviewedApproval:unknown,env:Env,
+  isolatedResources?:()=>Promise<StudioReleaseResources>){
   const approval=structuredClone(reviewedApproval);
   return withStudioDbEvidenceReader(revision,()=>createGitHubAppJwt(env),async reader=>{
     const build=await reader.build();
     const receipt=await verifyStudioStagingBuildEvidence(build.authority,build.bytes);
-    const resources=await reader.inputs(token=>prepareStudioStagingReleaseInputs(token,env,revision));
+    const resources=isolatedResources?await isolatedResources():
+      await reader.inputs(token=>prepareStudioStagingReleaseInputs(token,env,revision));
     const marker=await reader.inputs(async token=>{
       const repository=await repositoryByFullName(token,REPOSITORY);
       if(repository.full_name!==REPOSITORY||repository.default_branch!=="main")return fail();

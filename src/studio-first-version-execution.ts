@@ -7,6 +7,7 @@ import { qualifyStudioWorkerMarker,readStudioFirstVersionTarget,readStudioUpload
 import { uploadStudioAssets } from "./studio-staging-assets";
 import { uploadStudioIsolatedVersion } from "./studio-isolated-version-provider";
 import { qualifyStudioFirstVersionApproval } from "./studio-first-version-intent";
+import { atStep,type StudioFirstVersionTrace } from "./studio-first-version-refusal";
 
 type Evidence=Awaited<ReturnType<typeof qualifyStudioStagingReleaseEvidence>>;
 type Provider=StudioTargetProvider;
@@ -26,14 +27,22 @@ export async function executeStudioFirstVersion(input:{
 },deps:{
   db:D1Database|undefined;provider:Provider;assertAuthorizedAndCurrent:Preconditions;
   now?:()=>number;
+  /** Receives the exact step and the first safe failure reason. */
+  trace?:StudioFirstVersionTrace;
+  /** Same target reads, run elsewhere to stay within the request budget. */
+  target?:{empty(marker:unknown):Promise<unknown>;uploaded(marker:unknown,versionId:string):Promise<unknown>};
 }){
   if(!deps.db||typeof deps.assertAuthorizedAndCurrent!=="function"||!deps.provider.routesReadToken?.trim())return fail();
   const now=deps.now??Date.now;
+  const trace=deps.trace??{step:"GATE"};
   const evidence=structuredClone(input.evidence),authority=structuredClone(input.authority);
   const marker=structuredClone(input.marker),provider={...deps.provider};
   const approval=structuredClone(input.reviewedApproval);
+  const target=deps.target??{empty:(value:unknown)=>readStudioFirstVersionTarget(value,provider),
+    uploaded:(value:unknown,versionId:string)=>readStudioUploadedVersionTarget(value,versionId,provider)};
   const fixed=qualifyStudioWorkerMarker(marker);
-  const assembled=await assembleStudioFirstVersion(evidence,authority,input.artifact,input.rawConfig,{...input.identity},now);
+  const assembled=await atStep(trace,"ASSEMBLY",()=>
+    assembleStudioFirstVersion(evidence,authority,input.artifact,input.rawConfig,{...input.identity},now));
   const intent=Object.freeze({workerId:fixed.workerId,revision:assembled.revision,
     archiveSha256:assembled.archiveSha256,configSha256:assembled.configSha256});
   qualifyStudioFirstVersionApproval(approval,intent);
@@ -43,22 +52,26 @@ export async function executeStudioFirstVersion(input:{
     const observed=now();
     if(!Number.isFinite(checked)||!Number.isFinite(observed)||checked>observed||observed-checked>15*60*1000)return fail();
   };
-  await current("before-claim");
+  await atStep(trace,"BEFORE_CLAIM",()=>current("before-claim"));
   // Do not acquire a claim for a preflight that already failed. This checks
   // authority/freshness only; provider isolation is re-read under the claim.
+  trace.step="CLAIM";
   return coordinateStudioFirstVersion(deps.db,intent,async()=>{
-    await current("after-claim");
-    await readStudioFirstVersionTarget(marker,provider);
-    await current("before-assets");
-    const assets=await uploadStudioAssets(assembled.package,provider);
-    if(assets.assetCount!==assembled.assetCount||assets.bytes!==assembled.assetBytes)return fail();
+    await atStep(trace,"AFTER_CLAIM",()=>current("after-claim"));
+    await atStep(trace,"TARGET",()=>target.empty(marker));
+    await atStep(trace,"BEFORE_ASSETS",()=>current("before-assets"));
+    const assets=await atStep(trace,"ASSETS",async()=>{
+      const uploaded=await uploadStudioAssets(assembled.package,provider);
+      return uploaded.assetCount!==assembled.assetCount||uploaded.bytes!==assembled.assetBytes?fail():uploaded;
+    });
     // Fresh authority/current revision after the asset transfer, before version creation.
-    await readStudioFirstVersionTarget(marker,provider);
-    await current("before-version");
-    const receipt=await uploadStudioIsolatedVersion(assembled,assets.completion,provider);
-    await readStudioUploadedVersionTarget(marker,receipt.versionId,provider);
+    await atStep(trace,"TARGET_RECHECK",()=>target.empty(marker));
+    await atStep(trace,"BEFORE_VERSION",()=>current("before-version"));
+    const receipt=await atStep(trace,"VERSION",()=>uploadStudioIsolatedVersion(assembled,assets.completion,provider));
+    await atStep(trace,"UPLOADED_TARGET",()=>target.uploaded(marker,receipt.versionId));
     // Do not record success if the reviewed source changed while uploading.
-    await current("after-version");
+    await atStep(trace,"AFTER_VERSION",()=>current("after-version"));
+    trace.step="RECORD";
     return receipt;
   });
 }

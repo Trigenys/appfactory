@@ -735,13 +735,17 @@ const executionLedgerUrl=data(compile(fs.readFileSync("src/studio-first-version-
 const executionProviderUrl=data(compile(fs.readFileSync("src/studio-isolated-version-provider.ts","utf8")));
 const intentUrl=data(compile(fs.readFileSync("src/studio-first-version-intent.ts","utf8")));
 const {qualifyStudioFirstVersionApproval}=await import(intentUrl);
+const refusalUrl=data(compile(fs.readFileSync("src/studio-first-version-refusal.ts","utf8")));
+const uploadGateUrl=data(compile(fs.readFileSync("src/studio-upload-gate.ts","utf8")));
+const approvedUrl=data(compile(fs.readFileSync("src/studio-approved-first-version.ts","utf8")));
 const {executeStudioFirstVersion}=await import(data(compile(fs.readFileSync("src/studio-first-version-execution.ts","utf8"))
   .replace('from "./studio-first-version-assembly"','from "'+executionAssemblyUrl+'"')
   .replace('from "./studio-first-version-coordinator"','from "'+executionLedgerUrl+'"')
   .replace('from "./studio-staging-target"','from "'+targetUrl+'"')
   .replace('from "./studio-staging-assets"','from "'+assemblyAssetsUrl+'"')
   .replace('from "./studio-isolated-version-provider"','from "'+executionProviderUrl+'"')
-  .replace('from "./studio-first-version-intent"','from "'+intentUrl+'"')));
+  .replace('from "./studio-first-version-intent"','from "'+intentUrl+'"')
+  .replace('from "./studio-first-version-refusal"','from "'+refusalUrl+'"')));
 async function executionFixture({badReadback=false,denyAt=0}={}){
   const f=await assemblyFixture(),ledger=releaseLedger(),obs=targetObservation();
   const v=await planStudioStagingVersion(f.raw,identity,releaseRevision,f.evidence.configSha256);
@@ -914,14 +918,8 @@ test("real assembly receipt projects only bounded hashes and counts, never priva
 });
 
 test("operator gate remains disabled without explicit scoped activation and preserves exact approval",async()=>{
-  const operatorSource=fs.readFileSync("src/studio-first-version-operator.ts","utf8");
-  const stubs=data("export const createGitHubAppJwt=()=>{throw Error('fixture only')};export const withStudioReadAuthority=createGitHubAppJwt;export const prepareStudioStagingReleaseInputs=createGitHubAppJwt;export const prepareStudioFirstVersionExecutionInputs=createGitHubAppJwt;export const executeStudioFirstVersion=createGitHubAppJwt;export const repositoryByFullName=createGitHubAppJwt;export const getRepositoryHeadSha=createGitHubAppJwt;");
-  const approvalUrl=data(compile(fs.readFileSync("src/studio-approved-first-version.ts","utf8")));
-  const {STUDIO_APPROVED_FIRST_VERSION:a}=await import(approvalUrl);
-  const {requireStudioUploadEnabled}=await import(data(compile(operatorSource)
-    .replace(/from "\.\/(?:github|roadmap-reader|studio-staging-release-preflight|studio-first-version-inputs|studio-first-version-execution|hyperdrive|idempotency)"/g,'from "'+stubs+'"')
-    .replace('from "./studio-first-version-intent"','from "'+intentUrl+'"')
-    .replace('from "./studio-approved-first-version"','from "'+approvalUrl+'"')));
+  const {STUDIO_APPROVED_FIRST_VERSION:a}=await import(approvedUrl);
+  const {requireStudioUploadEnabled}=await import(uploadGateUrl);
   const e={CLOUDFLARE_ACCOUNT_ID:"a".repeat(32),CLOUDFLARE_API_TOKEN:"fixture",
     CLOUDFLARE_PAGES_D1_TOKEN:"fixture-resource",COMMAND_CENTER_DB:{}};
   for(const value of [undefined,"false","TRUE","1"])
@@ -949,4 +947,123 @@ test("product logos are admitted by both the archive reader and the asset planne
     const assets=new Map([["index.html",Buffer.from("fixture")],["brand-logos/"+name,Buffer.from("fixture")]]);
     await assert.rejects(planStudioAssets({assets}),/STUDIO_RELEASE_ASSETS_UNQUALIFIED/);
   }
+});
+
+const APPROVED=(await import(approvedUrl)).STUDIO_APPROVED_FIRST_VERSION;
+const uploadEnv={STUDIO_FIRST_VERSION_UPLOAD_ENABLED:"true",CLOUDFLARE_ACCOUNT_ID:"a".repeat(32),
+  CLOUDFLARE_API_TOKEN:"fixture",CLOUDFLARE_PAGES_D1_TOKEN:"fixture-resource",COMMAND_CENTER_DB:{}};
+async function operatorWith(execute){
+  globalThis.__studioExecute=execute;
+  const stub=data("export const executeStudioFirstVersion=(...a)=>globalThis.__studioExecute(...a);");
+  return (await import(data(compile(fs.readFileSync("src/studio-first-version-operator.ts","utf8"))
+    .replace('from "./studio-first-version-execution"','from "'+stub+'"')
+    .replace('from "./studio-first-version-intent"','from "'+intentUrl+'"')
+    .replace('from "./studio-approved-first-version"','from "'+approvedUrl+'"')
+    .replaceAll('from "./studio-upload-gate"','from "'+uploadGateUrl+'"')
+    .replace('from "./studio-first-version-refusal"','from "'+refusalUrl+'"')))).executeApprovedStudioFirstVersion;
+}
+const resources={configSha256:APPROVED.configSha256,sourceConfigSha256:"s",hyperdriveId:"h",mediaBucket:"b"};
+const uploadInputs={evidence:{sourceConfigSha256:"s"},identity:{hyperdriveId:"h",mediaBucket:"b"}};
+const uploadIntent={workerId:APPROVED.workerId,revision:APPROVED.revision,
+  archiveSha256:APPROVED.archiveSha256,configSha256:APPROVED.configSha256};
+function fakeReads(over={}){
+  const calls=[],ok=(name,value)=>async()=>{calls.push(name);return over[name]??{ok:true,value};};
+  return {calls,reads:{inputs:ok("inputs",uploadInputs),head:ok("head",APPROVED.revision),
+    current:ok("current",{head:APPROVED.revision,resources}),emptyTarget:ok("emptyTarget",{}),uploadedTarget:ok("uploadedTarget",{})}};
+}
+const claims=()=>({exp:Date.now()/1000+600});
+
+test("the one-shot upload stays inside one invocation budget: heavy reads are delegated, sends are capped",async()=>{
+  const maxBuckets=Number(/const MAX_BUCKETS=(\d+);/.exec(fs.readFileSync("src/studio-staging-assets.ts","utf8"))[1]);
+  const f=fakeReads(),real=globalThis.fetch;let direct=0;
+  globalThis.fetch=async()=>{direct++;throw Error("unexpected direct request");};
+  try{
+    const run=await operatorWith(async(input,deps)=>{
+      for(const phase of ["before-claim","after-claim"])await deps.assertAuthorizedAndCurrent(uploadIntent,phase);
+      await deps.target.empty({});await deps.assertAuthorizedAndCurrent(uploadIntent,"before-assets");
+      await deps.target.empty({});await deps.assertAuthorizedAndCurrent(uploadIntent,"before-version");
+      await deps.target.uploaded({},firstVersionId);await deps.assertAuthorizedAndCurrent(uploadIntent,"after-version");
+      return "done";
+    });
+    assert.equal(await run(claims(),uploadEnv,f.reads),"done");
+  }finally{globalThis.fetch=real;}
+  assert.equal(direct,0);
+  assert.deepEqual(f.calls,["inputs","current","head","emptyTarget","head","emptyTarget","current","uploadedTarget","current"]);
+  // Caller authentication 1, asset session 1, version creation at most 2.
+  assert.ok(1+f.calls.length+1+maxBuckets+2<50);
+  assert.ok(1+f.calls.length<32);
+});
+
+test("execution delegates every target read and reports the exact failing step through recovery",async()=>{
+  const f=await executionFixture(),trace={step:"GATE"},seen=[];
+  try{
+    const error=Object.assign(Error("STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED"),{check:"ZONES",failure:"DENIED"});
+    await assert.rejects(executeStudioFirstVersion(f.input,{...f.deps,trace,target:{
+      empty:async()=>{seen.push("empty");if(seen.length===2)throw error;},
+      uploaded:async()=>{seen.push("uploaded");}}}),/STUDIO_VERSION_RECOVERY_REQUIRED/);
+    assert.deepEqual(seen,["empty","empty"]);
+    assert.deepEqual(trace,{step:"TARGET_RECHECK",reason:"STUDIO_TARGET_ZONES_DENIED"});
+  }finally{f.ledger.sqlite.close();}
+});
+
+test("refusals name step and broker constant, never free text, and stale or changed reads still block",async()=>{
+  const refuse=async(over,execute=async(_i,d)=>d.assertAuthorizedAndCurrent(uploadIntent,"before-claim"),env=uploadEnv)=>{
+    const run=await operatorWith(execute);
+    try{await run(claims(),env,fakeReads(over).reads);}catch(e){return [e.message,e.step,e.reason];}
+    assert.fail("must refuse");
+  };
+  assert.deepEqual(await refuse({inputs:{ok:false,code:"STUDIO_QUALIFICATION_DATABASE_UNAVAILABLE"}}),
+    ["STUDIO_FIRST_VERSION_UPLOAD_UNQUALIFIED","INPUTS","STUDIO_QUALIFICATION_DATABASE_UNAVAILABLE"]);
+  assert.equal((await refuse({current:{ok:true,value:{head:"0".repeat(40),resources}}}))[0],"STUDIO_STAGING_REVISION_STALE");
+  for(const key of Object.keys(resources))
+    assert.equal((await refuse({current:{ok:true,value:{head:APPROVED.revision,resources:{...resources,[key]:"changed"}}}}))[0],
+      "STUDIO_FIRST_VERSION_APPROVAL_UNQUALIFIED");
+  assert.equal((await refuse({},undefined,{...uploadEnv,STUDIO_FIRST_VERSION_UPLOAD_ENABLED:undefined}))[0],"STUDIO_FIRST_VERSION_UPLOAD_DISABLED");
+  assert.deepEqual(await refuse({},async()=>{throw Error("Bearer secret-value https://provider.example");}),
+    ["STUDIO_FIRST_VERSION_UPLOAD_UNQUALIFIED","INPUTS","UNCLASSIFIED"]);
+  const {safeStudioReason}=await import(refusalUrl);
+  assert.equal(safeStudioReason(Error("Too many subrequests by single Worker invocation.")),"STUDIO_REQUEST_BUDGET_EXCEEDED");
+  assert.equal(safeStudioReason(new DOMException("private detail","TimeoutError")),"STUDIO_REQUEST_TIMEOUT");
+});
+
+test("internal reader is closed by default, takes no target and returns no credential",async()=>{
+  const stub=data("export class WorkerEntrypoint{constructor(ctx,env){this.env=env;}}"+
+    ["createGitHubAppJwt","withStudioReadAuthority","prepareStudioStagingReleaseInputs","prepareStudioFirstVersionExecutionInputs",
+      "repositoryByFullName","getRepositoryHeadSha"].map(n=>"export const "+n+"=async()=>{throw Error('REACHED secret');};").join(""));
+  const {StudioFirstVersionReader}=await import(data(compile(fs.readFileSync("src/studio-first-version-reader.ts","utf8"))
+    .replace(/from "(?:cloudflare:workers|\.\/(?:github|roadmap-reader|studio-staging-release-preflight|studio-first-version-inputs|hyperdrive|idempotency))"/g,'from "'+stub+'"')
+    .replace('from "./studio-approved-first-version"','from "'+approvedUrl+'"')
+    .replace('from "./studio-staging-target"','from "'+targetUrl+'"')
+    .replace('from "./studio-upload-gate"','from "'+uploadGateUrl+'"')
+    .replace('from "./studio-first-version-refusal"','from "'+refusalUrl+'"')));
+  const all=r=>Promise.all([r.inputs(),r.resources(),r.head(),r.current(),r.emptyTarget({}),r.uploadedTarget({},firstVersionId)]);
+  for(const result of await all(new StudioFirstVersionReader({},{...uploadEnv,STUDIO_FIRST_VERSION_UPLOAD_ENABLED:undefined})))
+    assert.deepEqual(result,{ok:false,code:"STUDIO_FIRST_VERSION_UPLOAD_DISABLED"});
+  const open=await all(new StudioFirstVersionReader({},uploadEnv));
+  assert.ok(open.every(result=>result.ok===false));
+  assert.doesNotMatch(JSON.stringify(open),/fixture|secret/);
+  assert.equal(StudioFirstVersionReader.prototype.inputs.length,0);
+  assert.equal(StudioFirstVersionReader.prototype.resources.length,0);
+  assert.equal(StudioFirstVersionReader.prototype.current.length,0);
+});
+
+test("inputs read the resource preflight in a separate invocation and keep its refusal",async()=>{
+  const stub=data("export class WorkerEntrypoint{constructor(ctx,env){this.ctx=ctx;this.env=env;}}"+
+    "export const prepareStudioFirstVersionExecutionInputs=async(_r,_a,_e,isolated)=>({resources:await isolated()});"+
+    ["createGitHubAppJwt","withStudioReadAuthority","prepareStudioStagingReleaseInputs",
+      "repositoryByFullName","getRepositoryHeadSha"].map(n=>"export const "+n+"=async()=>{throw Error('REACHED');};").join(""));
+  const {StudioFirstVersionReader}=await import(data(compile(fs.readFileSync("src/studio-first-version-reader.ts","utf8"))
+    .replace(/from "(?:cloudflare:workers|\.\/(?:github|roadmap-reader|studio-staging-release-preflight|studio-first-version-inputs|hyperdrive|idempotency))"/g,'from "'+stub+'"')
+    .replace('from "./studio-approved-first-version"','from "'+approvedUrl+'"')
+    .replace('from "./studio-staging-target"','from "'+targetUrl+'"')
+    .replace('from "./studio-upload-gate"','from "'+uploadGateUrl+'"')
+    .replace('from "./studio-first-version-refusal"','from "'+refusalUrl+'"')));
+  let calls=0;
+  const reader=result=>new StudioFirstVersionReader({exports:{StudioFirstVersionReader:{resources:async()=>{calls++;return result;}}}},uploadEnv);
+  assert.deepEqual(await reader({ok:true,value:{id:1}}).inputs(),{ok:true,value:{resources:{id:1}}});
+  assert.equal(calls,1);
+  assert.deepEqual(await reader({ok:false,code:"STUDIO_STAGING_REVISION_STALE"}).inputs(),{ok:false,code:"STUDIO_STAGING_REVISION_STALE"});
+  // Inside inputs, a supplied isolated read replaces the in-invocation one.
+  assert.match(fs.readFileSync("src/studio-first-version-inputs.ts","utf8").replace(/\s+/g," "),
+    /isolatedResources\?await isolatedResources\(\): await reader\.inputs\(token=>prepareStudioStagingReleaseInputs/);
 });

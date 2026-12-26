@@ -2,6 +2,18 @@
 
 This file is the AppFactory-level RAIDER failure-memory log. Significant failures and near misses must produce a reusable prevention rule.
 
+## 2026-12-26 — One-shot Studio version refused without a cause: request budget, again
+
+**Context:** the single approved upload (run 52014868134) returned `STUDIO_FIRST_VERSION_UPLOAD_UNQUALIFIED` about 30 seconds after dispatch. No version, deployment or D1 claim was created. The read-only qualification of the same revision had just passed.
+
+**Root cause:** reproduced with the real code and live GitHub reads: the upload needs 67 outgoing requests before its D1 claim, the qualification 49. With a budget of 50 per invocation the upload stops while reading the database receipt, and the qualification passes. The account plan was not read directly, so the budget itself is inferred from this match and from earlier "Too many subrequests" errors on this Worker. The operator also mapped every unknown error to one generic code, which hid the step.
+
+**Fix:** each read group runs in its own invocation through the internal `StudioFirstVersionReader` (`ctx.exports`: no new token, route or binding). Largest group measured: 41 requests. Decisions, the claim and every write stay in the main invocation (29 requests at most). Refusals now return `step` and an allowlisted `reason`.
+
+**Prevention rule:** a green read-only qualification does not prove that the longer execution path fits. Count the requests of the complete path, per invocation, before asking for a one-shot approval. A one-shot operation must report the step that refused. Guard: `test/typescript-staging-recipe.test.mjs`.
+
+**Generalized lesson:** measure the path that will really run, not its cheaper rehearsal; a masked error turns one failed attempt into an investigation.
+
 ## 2026-11-04 — Stronger control: one shared blueprint materializer
 
 **What happened:** after the desktop fix, `src/service-provisioning.ts` and `src/webapp-provisioning.ts` still posted one blob per file, the same latent Worker subrequest risk. Four copies of the materializer had drifted (inline content, binary lists, whitespace handling).

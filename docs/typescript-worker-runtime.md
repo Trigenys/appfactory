@@ -316,3 +316,13 @@ The 6f740f1 candidate was never uploaded. The operator renewed the approval on 2
 ### Candidate re-pinned to 7745c82 — 2026-12-26
 
 The cb9251c candidate above was never uploaded and is superseded: Studio main advanced before execution. Studio #206 merged at `7745c82a6dd51c7b12ca6f3ce09355bca633f837`. DB run 51983671562 (attempt 2) and full qualification 51983671627 (attempt 3, job 160821408226) succeeded on that exact revision, after #326 admitted the product logo directory: archive `e398d30e443b318430c99d58aaa762162944fb21e12a362b5ed7984ecf599b1e`, config `60f83e1aa6c444a7ca68d18bc3cdb40af5a279fbe6ff427a94b04e3e54d4135c` (unchanged), module and source map digests unchanged, 67 assets / 1,113,618 bytes, `emptyTargetVerified: true`, `ledgerClaims: 0`, `fullUploadCapacityVerified: false`, `writePermissionVerified: false`, `deploymentAuthorized: false`. Studio main must now stay at `7745c82` until the single run. The operator showed a user token holding Workers Scripts Edit, Workers Builds Configuration Edit and Hyperdrive Edit; that it is the value stored as `CLOUDFLARE_API_TOKEN` is not proven. All other rules above are unchanged.
+
+## First-version upload split by invocation — 2026-12-26
+
+Upload run 52014868134 was refused before any claim or provider write. Local reproduction counted 67 outgoing requests before the claim, against 49 for the qualification that passes. The route now calls `StudioFirstVersionReader`, an entrypoint of this same Worker reached through `ctx.exports`, so each read group has its own request budget.
+
+Measured per invocation, with 20 zones: inputs 41, resources 16, current 16, head 5, target 28; main 13 plus one per asset bucket (16 at most). One upload uses 11 invocations.
+
+The reader has no public route, accepts no repository, revision or credential, writes nothing, returns no token and checks `STUDIO_FIRST_VERSION_UPLOAD_ENABLED` in every method. The main invocation still owns approval, comparison, claim and writes. If the budget turned out to be shared across these invocations, the reads would fail before the claim.
+
+A refusal returns `error` (unchanged codes) plus `step` and `reason`. An unrecognized cause is reported as `UNCLASSIFIED`, never as provider text.
