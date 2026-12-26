@@ -25,7 +25,9 @@ function octal(b:Uint8Array):number {
   return n;
 }
 const DIRECTORIES = new Set(["worker","apps/web/dist","apps/web/dist/assets"]);
-const ASSET = /^apps\/web\/dist\/(?:index\.html|favicon\.svg|assets\/[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:js|css|woff2|svg|png|webp|jpg|jpeg|ico))$/;
+// Admitted when present, never required: earlier qualified archives do not contain it.
+const OPTIONAL_DIRECTORIES = new Set(["apps/web/dist/brand-logos"]);
+const ASSET = /^apps\/web\/dist\/(?:index\.html|favicon\.svg|assets\/[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:js|css|woff2|svg|png|webp|jpg|jpeg|ico)|brand-logos\/[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:svg|png|webp))$/;
 export type StudioReleasePackage = {
   module:Uint8Array;
   sourceMap:Uint8Array;
@@ -85,7 +87,7 @@ export async function decodeStudioReleasePackage(compressed:Uint8Array):Promise<
       const start=pos+BLOCK,end=start+size,next=start+Math.ceil(size/BLOCK)*BLOCK;
       check(end<=tar.length&&next<=tar.length&&zero(tar.subarray(end,next)));
       if(type===53){
-        check(DIRECTORIES.has(name)&&size===0&&rawName===name+"/");
+        check((DIRECTORIES.has(name)||OPTIONAL_DIRECTORIES.has(name))&&size===0&&rawName===name+"/");
       }else{
         const max=name==="worker/index.js"?MAX_MODULE:
           name==="worker/index.js.map"?MAX_MAP:

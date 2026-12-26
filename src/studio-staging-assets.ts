@@ -24,7 +24,7 @@ function base64(bytes:Uint8Array):string{
   for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
   return btoa(binary);
 }
-const PATH=/^(?:index\.html|favicon\.svg|assets\/[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:js|css|woff2|svg|png|webp|jpg|jpeg|ico))$/;
+const PATH=/^(?:index\.html|favicon\.svg|assets\/[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:js|css|woff2|svg|png|webp|jpg|jpeg|ico)|brand-logos\/[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:svg|png|webp))$/;
 type Asset={hash:string;size:number;mime:string;encoded:string};
 type Manifest=Record<string,{hash:string;size:number}>;
 /** Provider hash convention: SHA-256(base64 bytes + extension), first 32 hex.
