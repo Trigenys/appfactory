@@ -34,7 +34,10 @@ try {
   if(!/^[a-f0-9]{40}$/.test(rev))throw Error('invalid revision');
   tmp=mkdtempSync(join(tmpdir(),'appfactory-scan-'));
   const config=join(tmp,'gitleaks.toml'), ignore=join(tmp,'.gitleaksignore'), secretFile=join(tmp,'secrets.json'), osvConfig=join(tmp,'osv.toml');
-  writeFileSync(config,'[extend]\nuseDefault = true\n',{mode:0o600});
+  const privacyMode=process.env.APPFACTORY_PRIVACY_SCAN??"false";
+  if(!["true","false"].includes(privacyMode))throw Error("invalid privacy scan mode");
+  const privacyRules="[[rules]]\nid = \"cameroon-international-phone\"\ndescription = \"Potential Cameroon personal telephone number\"\nregex = '''(?:^|[^0-9])(?:\\+237|00237|237)[ .-]*6(?:[ .-]*[0-9]){8}(?:[^0-9]|$)'''\n";
+  writeFileSync(config,"[extend]\nuseDefault = true\n"+(privacyMode==="true"?privacyRules:""),{mode:0o600});
   writeFileSync(ignore,'',{mode:0o600});writeFileSync(osvConfig,'# no consumer suppressions\n',{mode:0o600});
   const secExit=run(join(bin,'gitleaks'),['git','--log-opts=HEAD','--config',config,'--gitleaks-ignore-path',ignore,'--ignore-gitleaks-allow','--redact=100','--exit-code','42','--report-format','json','--report-path',secretFile,root],root);
   const secrets=secretResult(secExit,parse(secretFile));
@@ -62,7 +65,7 @@ try {
   const extended=extendedArg==='true';
   const sast=extended?runSast(root,tracked,tmp,safeEnv):{status:'NOT_RUN',findings:0,files:0};
   const sbom=extended?bomSummary(rev,reports,dependencies.status,bomArg?resolve(bomArg):undefined):{status:'NOT_RUN',components:0};
-  const report={schemaVersion:1,revision:rev,generatedAt:new Date().toISOString(),scope:'HEAD reachable history and tracked Node lockfiles; not a full product assessment',tools:lock.tools,secrets,dependencies:{...dependencies,unsupportedKnownFiles:unsupported},sast,sbom,container:'NOT_RUN',dast:'NOT_RUN',certification:false,releaseEligible:false};
+  const report={schemaVersion:1,revision:rev,generatedAt:new Date().toISOString(),privacyScan:privacyMode==="true"?"ENABLED":"NOT_RUN",scope:'HEAD reachable history and tracked Node lockfiles; not a full product assessment',tools:lock.tools,secrets,dependencies:{...dependencies,unsupportedKnownFiles:unsupported},sast,sbom,container:'NOT_RUN',dast:'NOT_RUN',certification:false,releaseEligible:false};
   writeFileSync(out,JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});
   console.log(JSON.stringify({revision:rev,secrets:secrets.status,dependencies:dependencies.status,sourceChecksClean:sourceGate(report),sast:sast.status,sbom:sbom.status,releaseEligible:false}));
   if(!sourceGate(report)||(extended&&(sast.status!=='CLEAN'||sbom.status!=='GENERATED')))process.exitCode=2;

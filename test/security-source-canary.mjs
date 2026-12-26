@@ -14,9 +14,9 @@ const git=(...args)=>{
   const r=spawnSync('git',args,{cwd:repo,stdio:'ignore',timeout:20000});
   assert.equal(r.status,0,'synthetic Git setup failed');
 };
-const execute=(filename,online,extended=false,bom)=>{
+const execute=(filename,online,extended=false,bom,privacy=false)=>{
   const output=join(root,filename);
-  const p=spawnSync(process.execPath,[driver,repo,bin,output,String(online),String(extended),...(bom?[bom]:[])],{stdio:'ignore',timeout:600000});
+  const p=spawnSync(process.execPath,[driver,repo,bin,output,String(online),String(extended),...(bom?[bom]:[])],{stdio:'ignore',timeout:600000,env:{...process.env,APPFACTORY_PRIVACY_SCAN:String(privacy)}});
   assert.equal(p.status,2,'expected incomplete or finding-bearing scan');
   return JSON.parse(readFileSync(output,'utf8'));
 };
@@ -31,6 +31,17 @@ try {
   assert.equal(clean.sbom.status,'NO_COVERAGE');
   assert.equal(clean.secrets.status,'CLEAN');
   assert.equal(clean.dependencies.status,'NO_COVERAGE');
+  const phone='237'+'6'+'0'.repeat(8);
+  writeFileSync(join(repo,'phone.txt'),'https://wa.me/'+phone+'\n');
+  git('add','.');git('commit','-m','synthetic phone fixture');
+  const baseline=execute('privacy-disabled.json',false);
+  assert.equal(baseline.privacyScan,'NOT_RUN');
+  assert.equal(baseline.secrets.status,'CLEAN');
+  const privacy=execute('privacy.json',false,false,undefined,true);
+  assert.equal(privacy.privacyScan,'ENABLED');
+  assert.equal(privacy.secrets.status,'FINDINGS');
+  assert.ok(privacy.secrets.findings>0);
+  assert.equal(JSON.stringify(privacy).includes(phone),false);
   // A random string with the known token pattern, never an actual issued credential.
   const synthetic='gh'+'p_'+randomBytes(18).toString('hex');
   writeFileSync(join(repo,'fixture.txt'),'token = "'+synthetic+'"\n');
