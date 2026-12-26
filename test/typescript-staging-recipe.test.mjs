@@ -462,7 +462,7 @@ test("version plan rejects digest drift, production target and source config mod
 
 
 const targetUrl=data(compile(fs.readFileSync("src/studio-staging-target.ts","utf8")));
-const {qualifyStudioWorkerMarker,qualifyStudioFirstVersionTarget,readStudioFirstVersionTarget,qualifyStudioUploadedVersionTarget,readStudioUploadedVersionTarget,readStudioTargetRecheck}=await import(targetUrl);
+const {qualifyStudioWorkerMarker,qualifyStudioFirstVersionTarget,readStudioFirstVersionTarget,qualifyStudioUploadedVersionTarget,readStudioUploadedVersionTarget}=await import(targetUrl);
 const reservedMarker=()=>({
   schemaVersion:1,provider:"cloudflare-workers",repository:"Trigenys/trigenys-studio",
   environment:"staging",workerName:"trigenys-studio-staging-api",workerId:"12cc1954c77c42a6abba85783de7922a",
@@ -475,12 +475,12 @@ function targetObservation(){
       references:{workers:[],domains:[],dispatch_namespace_outbounds:[],durable_objects:[],queues:[]}},
     versions:structuredClone(page),previews:structuredClone(page),
     schedules:{success:true,result:{schedules:[]}},triggers:{success:true,result:[]},
-    domains:{success:true,result:[]},zoneInventoryComplete:true,matchingRoutes:0};
+    domains:{success:true,result:[]}};
 }
 test("first-version gate verifies the exact reservation and all empty ingress observations",()=>{
   const result=qualifyStudioFirstVersionTarget(reservedMarker(),targetObservation());
   assert.equal(result.workerId,reservedMarker().workerId);
-  assert.equal(result.publicIngressVerifiedAbsent,true);
+  assert.equal(result.zoneRoutesChecked,false);
   assert.equal(result.deploymentAuthorized,false);
   assert.equal(result.versions,0);
 });
@@ -504,8 +504,6 @@ test("first-version gate refuses version, ingress, identity and incomplete inven
     o=>o.schedules.result.schedules.push({cron:"* * * * *"}),
     o=>o.triggers.result.push({id:"trigger"}),
     o=>o.domains.result.push({id:"domain"}),
-    o=>o.zoneInventoryComplete=false,
-    o=>o.matchingRoutes=1,
   ]){
     const o=targetObservation();change(o);
     assert.throws(()=>qualifyStudioFirstVersionTarget(reservedMarker(),o),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
@@ -514,38 +512,40 @@ test("first-version gate refuses version, ingress, identity and incomplete inven
 
 
 function firstTargetProvider(o=targetObservation(),options={}){
-  const calls=[],zone="b".repeat(32);
+  const calls=[];
   const fetcher=async(url,init)=>{
     calls.push(url);
     assert.equal(init.method,"GET");
     assert.equal(init.redirect,"manual");
-    assert.equal(init.headers.authorization,url.endsWith("/workers/routes")?"Bearer routes-fixture":"Bearer fixture");
+    assert.equal(init.headers.authorization,"Bearer fixture");
     assert.equal(new URL(url).origin,"https://api.cloudflare.com");
     if(options.redirect&&calls.length===1)return new Response(null,{status:302,headers:{location:"https://example.invalid"}});
     if(url.endsWith("/workers/workers/"+reservedMarker().workerId))
-      return Response.json({success:true,result:options.drift&&calls.length>1?{...o.worker,deployed_on:"changed"}:o.worker});
+      return Response.json({success:true,result:o.worker});
     if(url.includes("/versions?"))return Response.json(o.versions);
     if(url.includes("/previews?"))return Response.json(o.previews);
     if(url.endsWith("/schedules"))return Response.json(o.schedules);
     if(url.endsWith("/triggers"))return Response.json(o.triggers);
     if(url.includes("/workers/domains?"))return Response.json(o.domains);
-    if(url.includes("/zones?"))return Response.json({success:true,result:[{id:zone}],result_info:{page:1,count:1,total_count:options.partial?2:1}});
-    if(url.endsWith("/zones/"+zone+"/workers/routes"))return Response.json({success:true,result:options.route?[{script:reservedMarker().workerName}]:[]});
     throw Error("Unexpected request");
   };
-  return {calls,env:{accountId:"a".repeat(32),apiToken:"fixture",routesReadToken:"routes-fixture",fetcher}};
+  return {calls,env:{accountId:"a".repeat(32),apiToken:"fixture",fetcher}};
 }
-test("read-only target adapter inspects complete inventory and rechecks Worker",async()=>{
+test("read-only target adapter reads each Worker inventory exactly once, zone routes never",async()=>{
   const f=firstTargetProvider();
   const r=await readStudioFirstVersionTarget(reservedMarker(),f.env);
-  assert.equal(r.publicIngressVerifiedAbsent,true);
-  assert.equal(f.calls.length,9);
-  assert.equal(f.calls[0],f.calls.at(-1));
+  assert.equal(r.zoneRoutesChecked,false);
+  assert.equal(f.calls.length,6);
+  assert.equal(new Set(f.calls).size,6);
+  assert.ok(f.calls.every(url=>!url.includes("/zones")));
 });
-test("target adapter refuses incomplete route inventory, ingress drift and redirects",async()=>{
-  for(const options of [{partial:true},{route:true},{drift:true},{redirect:true}]){
-    const f=firstTargetProvider(targetObservation(),options);
-    await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),f.env),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
+test("target adapter refuses ingress drift, existing versions and redirects",async()=>{
+  await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),firstTargetProvider(targetObservation(),{redirect:true}).env),
+    /STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
+  for(const change of [o=>o.versions.result=[{id:"version"}],o=>o.worker.subdomain.previews_enabled=true,
+    o=>o.worker.deployed_on="changed",o=>o.domains.result=[{}],o=>o.schedules.result={schedules:[{}]}]){
+    const o=targetObservation();change(o);
+    await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),firstTargetProvider(o).env),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
   }
   const f=firstTargetProvider();
   await assert.rejects(readStudioFirstVersionTarget({...reservedMarker(),workerId:"a".repeat(32)},f.env),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
@@ -722,7 +722,7 @@ test("post-upload gate confirms exactly one matching version without ingress or 
   const f=firstTargetProvider(o);
   assert.equal((await readStudioUploadedVersionTarget(reservedMarker(),firstVersionId,f.env)).versionId,firstVersionId);
   for(const change of [x=>x.worker.deployed_on="changed",x=>x.versions.result[0].id="other",
-    x=>x.versions.result_info.total_count=2,x=>x.worker.subdomain.previews_enabled=true,x=>x.matchingRoutes=1]){
+    x=>x.versions.result_info.total_count=2,x=>x.worker.subdomain.previews_enabled=true,x=>x.domains.result=[{}]]){
     const altered=structuredClone(o);change(altered);
     assert.throws(()=>qualifyStudioUploadedVersionTarget(reservedMarker(),altered,firstVersionId));
   }
@@ -857,18 +857,14 @@ test("target diagnostics classify denial and invalid response without leaking pr
     e=>e.check==="WORKER"&&e.failure==="TRANSPORT"&&!JSON.stringify(e).includes("private provider details"));
 });
 
-test("zone route reads use only the explicit existing resource identity, no fallback on refusal",async()=>{
-  const f=firstTargetProvider(),requests=[];
-  await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),{...f.env,fetcher:async(url,init)=>{
-    requests.push({url,auth:init.headers.authorization});
-    if(url.endsWith("/workers/routes"))return new Response(null,{status:403});
-    return f.env.fetcher(url,init);
-  }}),e=>e.check==="ROUTES"&&e.failure==="DENIED");
-  assert.equal(requests.filter(x=>x.url.endsWith("/workers/routes")).length,1);
-  assert.equal(requests.at(-1).auth,"Bearer routes-fixture");
-  assert.ok(requests.slice(0,-1).every(x=>x.auth==="Bearer fixture"));
+test("target reads use one credential, without fallback on refusal",async()=>{
+  const requests=[];
+  await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),{...firstTargetProvider().env,fetcher:async(url,init)=>{
+    requests.push(init.headers.authorization);return new Response(null,{status:403});
+  }}),e=>e.check==="WORKER"&&e.failure==="DENIED");
+  assert.deepEqual(requests,["Bearer fixture"]);
   const absent=firstTargetProvider();
-  await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),{...absent.env,routesReadToken:""}),
+  await assert.rejects(readStudioFirstVersionTarget(reservedMarker(),{...absent.env,apiToken:""}),
     e=>e.check==="CREDENTIAL"&&e.failure==="INVARIANT");
   assert.equal(absent.calls.length,0);
 });
@@ -962,14 +958,13 @@ async function operatorWith(execute){
     .replaceAll('from "./studio-upload-gate"','from "'+uploadGateUrl+'"')
     .replace('from "./studio-first-version-refusal"','from "'+refusalUrl+'"')))).executeApprovedStudioFirstVersion;
 }
-const resources={configSha256:APPROVED.configSha256,sourceConfigSha256:"s",hyperdriveId:"h",mediaBucket:"b"};
 const uploadInputs={evidence:{sourceConfigSha256:"s"},identity:{hyperdriveId:"h",mediaBucket:"b"}};
 const uploadIntent={workerId:APPROVED.workerId,revision:APPROVED.revision,
   archiveSha256:APPROVED.archiveSha256,configSha256:APPROVED.configSha256};
 function fakeReads(over={}){
   const calls=[],ok=(name,value)=>async()=>{calls.push(name);return over[name]??{ok:true,value};};
   return {calls,reads:{inputs:ok("inputs",uploadInputs),head:ok("head",APPROVED.revision),
-    current:ok("current",{head:APPROVED.revision,resources}),emptyTarget:ok("emptyTarget",{}),recheckTarget:ok("recheckTarget",{}),uploadedTarget:ok("uploadedTarget",{})}};
+    emptyTarget:ok("emptyTarget",{}),uploadedTarget:ok("uploadedTarget",{})}};
 }
 const claims=()=>({exp:Date.now()/1000+600});
 
@@ -981,14 +976,14 @@ test("the one-shot upload stays inside one invocation budget: heavy reads are de
     const run=await operatorWith(async(input,deps)=>{
       for(const phase of ["before-claim","after-claim"])await deps.assertAuthorizedAndCurrent(uploadIntent,phase);
       await deps.target.empty({});await deps.assertAuthorizedAndCurrent(uploadIntent,"before-assets");
-      await deps.target.recheck({});await deps.assertAuthorizedAndCurrent(uploadIntent,"before-version");
+      await deps.assertAuthorizedAndCurrent(uploadIntent,"before-version");
       await deps.target.uploaded({},firstVersionId);await deps.assertAuthorizedAndCurrent(uploadIntent,"after-version");
       return "done";
     });
     assert.equal(await run(claims(),uploadEnv,f.reads),"done");
   }finally{globalThis.fetch=real;}
   assert.equal(direct,0);
-  assert.deepEqual(f.calls,["inputs","emptyTarget","head","recheckTarget","current","uploadedTarget","head"]);
+  assert.deepEqual(f.calls,["inputs","emptyTarget","head","uploadedTarget"]);
   // Caller authentication 1, asset session 1, version creation at most 2.
   assert.ok(1+f.calls.length+1+maxBuckets+2<50);
   assert.ok(1+f.calls.length<32);
@@ -999,15 +994,14 @@ test("execution delegates every target read and reports the exact failing step t
   try{
     const error=Object.assign(Error("STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED"),{check:"VERSIONS",failure:"DENIED"});
     await assert.rejects(executeStudioFirstVersion(f.input,{...f.deps,trace,target:{
-      empty:async()=>{seen.push("empty");},
-      recheck:async()=>{seen.push("recheck");throw error;},
+      empty:async()=>{seen.push("empty");throw error;},
       uploaded:async()=>{seen.push("uploaded");}}}),/STUDIO_VERSION_RECOVERY_REQUIRED/);
-    assert.deepEqual(seen,["empty","recheck"]);
-    assert.deepEqual(trace,{step:"TARGET_RECHECK",reason:"STUDIO_TARGET_VERSIONS_DENIED"});
+    assert.deepEqual(seen,["empty"]);
+    assert.deepEqual(trace,{step:"TARGET",reason:"STUDIO_TARGET_VERSIONS_DENIED"});
   }finally{f.ledger.sqlite.close();}
 });
 
-test("refusals name step and broker constant, never free text, and stale or changed reads still block",async()=>{
+test("refusals name step and broker constant, never free text, and a moved main still blocks",async()=>{
   const refuse=async(over,execute=async(_i,d)=>d.assertAuthorizedAndCurrent(uploadIntent,"before-version"),env=uploadEnv)=>{
     const run=await operatorWith(execute);
     try{await run(claims(),env,fakeReads(over).reads);}catch(e){return [e.message,e.step,e.reason];}
@@ -1015,13 +1009,10 @@ test("refusals name step and broker constant, never free text, and stale or chan
   };
   assert.deepEqual(await refuse({inputs:{ok:false,code:"STUDIO_QUALIFICATION_DATABASE_UNAVAILABLE"}}),
     ["STUDIO_FIRST_VERSION_UPLOAD_UNQUALIFIED","INPUTS","STUDIO_QUALIFICATION_DATABASE_UNAVAILABLE"]);
-  assert.equal((await refuse({current:{ok:true,value:{head:"0".repeat(40),resources}}}))[0],"STUDIO_STAGING_REVISION_STALE");
-  for(const phase of ["before-assets","after-version"])
-    assert.equal((await refuse({head:{ok:true,value:"0".repeat(40)}},async(_i,d)=>d.assertAuthorizedAndCurrent(uploadIntent,phase)))[0],
-      "STUDIO_STAGING_REVISION_STALE");
-  for(const key of Object.keys(resources))
-    assert.equal((await refuse({current:{ok:true,value:{head:APPROVED.revision,resources:{...resources,[key]:"changed"}}}}))[0],
-      "STUDIO_FIRST_VERSION_APPROVAL_UNQUALIFIED");
+  const moved={head:{ok:true,value:"0".repeat(40)}};
+  assert.equal((await refuse(moved))[0],"STUDIO_STAGING_REVISION_STALE");
+  assert.equal((await refuse({},async(_i,d)=>d.assertAuthorizedAndCurrent({...uploadIntent,configSha256:"0".repeat(64)},"before-version")))[0],
+    "STUDIO_FIRST_VERSION_APPROVAL_UNQUALIFIED");
   assert.equal((await refuse({},undefined,{...uploadEnv,STUDIO_FIRST_VERSION_UPLOAD_ENABLED:undefined}))[0],"STUDIO_FIRST_VERSION_UPLOAD_DISABLED");
   assert.deepEqual(await refuse({},async()=>{throw Error("Bearer secret-value https://provider.example");}),
     ["STUDIO_FIRST_VERSION_UPLOAD_UNQUALIFIED","INPUTS","UNCLASSIFIED"]);
@@ -1040,14 +1031,14 @@ test("internal reader is closed by default, takes no target and returns no crede
     .replace('from "./studio-staging-target"','from "'+targetUrl+'"')
     .replace('from "./studio-upload-gate"','from "'+uploadGateUrl+'"')
     .replace('from "./studio-first-version-refusal"','from "'+refusalUrl+'"')));
-  const all=r=>Promise.all([r.inputs(),r.recheckTarget({}),r.head(),r.current(),r.emptyTarget({}),r.uploadedTarget({},firstVersionId)]);
+  const all=r=>Promise.all([r.inputs(),r.head(),r.emptyTarget({}),r.uploadedTarget({},firstVersionId)]);
   for(const result of await all(new StudioFirstVersionReader({},{...uploadEnv,STUDIO_FIRST_VERSION_UPLOAD_ENABLED:undefined})))
     assert.deepEqual(result,{ok:false,code:"STUDIO_FIRST_VERSION_UPLOAD_DISABLED"});
   const open=await all(new StudioFirstVersionReader({},uploadEnv));
   assert.ok(open.every(result=>result.ok===false));
   assert.doesNotMatch(JSON.stringify(open),/fixture|secret/);
   assert.equal(StudioFirstVersionReader.prototype.inputs.length,0);
-  assert.equal(StudioFirstVersionReader.prototype.current.length,0);
+  assert.equal(StudioFirstVersionReader.prototype.head.length,0);
 });
 
 test("reads already done at the same revision are handed over, never requested twice",async()=>{
@@ -1078,20 +1069,4 @@ test("reads already done at the same revision are handed over, never requested t
     await prepareStudioStagingReleaseInputs("t",{},releaseRevision,{repository});
     assert.deepEqual(calls,["head","config","marker","hyperdrive","r2","head"]);
   }finally{delete globalThis.__preflight;delete globalThis.__preflightCalls;}
-});
-test("second look at the target covers the Worker without claiming the zone inventory",async()=>{
-  const f=firstTargetProvider();
-  const r=await readStudioTargetRecheck(reservedMarker(),f.env);
-  assert.equal(r.status,"STUDIO_EMPTY_WORKER_RECHECKED_ONLY");
-  assert.equal(r.zoneRoutesChecked,false);
-  assert.equal("publicIngressVerifiedAbsent" in r,false);
-  assert.equal(f.calls.length,7);
-  assert.ok(f.calls.every(url=>!url.includes("/zones")));
-  await assert.rejects(readStudioTargetRecheck(reservedMarker(),firstTargetProvider(targetObservation(),{drift:true}).env),
-    /STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
-  for(const change of [o=>o.versions.result=[{id:firstVersionId}],o=>o.worker.subdomain.previews_enabled=true,
-    o=>o.domains.result=[{}],o=>o.schedules.result={schedules:[{}]}]){
-    const o=targetObservation();change(o);
-    await assert.rejects(readStudioTargetRecheck(reservedMarker(),firstTargetProvider(o).env),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
-  }
 });

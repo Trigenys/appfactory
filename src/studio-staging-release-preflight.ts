@@ -69,7 +69,7 @@ export async function qualifyStudioStagingReleaseInputs(revision: string, deps: 
  * is not requested twice. Only internal adapters fill it, never an HTTP caller. */
 export interface KnownStudioSource {
   repository?: GitHubRepository;
-  /** The caller itself checks main before and after this preflight. */
+  /** The caller itself compares main before this preflight and right before the creation. */
   mainPinned?: true;
   /** CONFIG_PATH as read at `revision`. */
   config?: {sha: string; bytes: Uint8Array};

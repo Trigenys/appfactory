@@ -23,11 +23,8 @@ export function qualifyStudioWorkerMarker(value:unknown){
     Object.entries(expectedMarker).every(([k,v])=>Object.hasOwn(marker,k)&&marker[k]===v));
   return {workerId:WORKER_ID,workerName:WORKER};
 }
-type WorkerObservation={
+type TargetObservation={
   worker:unknown;versions:unknown;previews:unknown;schedules:unknown;triggers:unknown;domains:unknown;
-};
-type TargetObservation=WorkerObservation&{
-  zoneInventoryComplete:boolean;matchingRoutes:unknown;
 };
 function emptyPage(v:unknown){
   const page=obj(v),info=obj(page.result_info);
@@ -37,7 +34,7 @@ function emptyEnvelope(v:unknown){
   const e=obj(v);
   return e.success===true&&empty(e.result);
 }
-function qualifyUnexposedWorker(marker:unknown,observation:WorkerObservation,expectedVersionId?:string){
+function qualifyIsolatedTarget(marker:unknown,observation:TargetObservation,expectedVersionId?:string){
   qualifyStudioWorkerMarker(marker);
   const w=obj(observation.worker),subdomain=obj(w.subdomain),refs=obj(w.references),obs=obj(w.observability);
   ensure(w.id===WORKER_ID&&w.name===WORKER&&w.created_on===CREATED&&w.deployed_on===null);
@@ -57,12 +54,10 @@ function qualifyUnexposedWorker(marker:unknown,observation:WorkerObservation,exp
   const schedules=obj(observation.schedules);
   ensure(schedules.success===true&&empty(obj(schedules.result).schedules));
   ensure(emptyEnvelope(observation.triggers)&&emptyEnvelope(observation.domains));
-}
-function qualifyIsolatedTarget(marker:unknown,observation:TargetObservation,expectedVersionId?:string){
-  qualifyUnexposedWorker(marker,observation,expectedVersionId);
-  ensure(observation.zoneInventoryComplete===true&&observation.matchingRoutes===0);
+  // Zone routes are not read: creating a version attaches none, and a Worker
+  // without any deployment serves nothing through one. Stated, never implied.
   return {worker:WORKER,workerId:WORKER_ID,repository:REPOSITORY,environment:"staging" as const,
-    publicIngressVerifiedAbsent:true as const,deploymentAuthorized:false as const};
+    zoneRoutesChecked:false as const,deploymentAuthorized:false as const};
 }
 export function qualifyStudioFirstVersionTarget(marker:unknown,observation:TargetObservation){
   return {...qualifyIsolatedTarget(marker,observation),status:"STUDIO_EMPTY_TARGET_VERIFIED_ONLY" as const,versions:0 as const};
@@ -77,29 +72,27 @@ export function qualifyStudioUploadedVersionTarget(marker:unknown,observation:Ta
  * the reviewed current Studio main revision. No implicit pagination fallback,
  * no credential forwarding on redirects and no mutation.
  */
-export type StudioTargetProvider={accountId:string;apiToken:string;routesReadToken:string;fetcher:typeof fetch;};
-export type StudioTargetCheck="MARKER"|"CREDENTIAL"|"WORKER"|"VERSIONS"|"PREVIEWS"|"SCHEDULES"|"TRIGGERS"|"DOMAINS"|"ZONES"|"ROUTES"|"INVENTORY"|"RECHECK";
+export type StudioTargetProvider={accountId:string;apiToken:string;fetcher:typeof fetch;};
+export type StudioTargetCheck="MARKER"|"CREDENTIAL"|"WORKER"|"VERSIONS"|"PREVIEWS"|"SCHEDULES"|"TRIGGERS"|"DOMAINS"|"INVENTORY";
 export type StudioTargetFailure="DENIED"|"NOT_FOUND"|"RATE_LIMITED"|"PROVIDER_STATUS"|"RESPONSE_INVALID"|"TRANSPORT"|"INVARIANT";
 export class StudioTargetReadError extends Error{
   constructor(readonly check:StudioTargetCheck,readonly failure:StudioTargetFailure){
     super("STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED");this.name="StudioTargetReadError";
   }
 }
-async function readTarget<T>(marker:unknown,env:StudioTargetProvider,routes:boolean,qualify:(observation:TargetObservation)=>T):Promise<T>{
+async function readTarget<T>(marker:unknown,env:StudioTargetProvider,qualify:(observation:TargetObservation)=>T):Promise<T>{
   let stage:StudioTargetCheck="MARKER";
   try{
     qualifyStudioWorkerMarker(marker);
     stage="CREDENTIAL";
-    ensure(/^[a-f0-9]{32}$/.test(env.accountId)&&typeof env.apiToken==="string"&&env.apiToken.trim().length>0&&typeof env.routesReadToken==="string"&&env.routesReadToken.trim().length>0);
+    ensure(/^[a-f0-9]{32}$/.test(env.accountId)&&typeof env.apiToken==="string"&&env.apiToken.trim().length>0);
     const base="https://api.cloudflare.com/client/v4";
     const account="/accounts/"+env.accountId;
     async function read(check:StudioTargetCheck,path:string){
       stage=check;
-      // Only fixed, read-only zone route inventory uses the configured resource identity.
       // No fallback or retry with another credential after a refusal.
-      const credential=check==="ROUTES"?env.routesReadToken:env.apiToken;
       let res:Response;
-      try{res=await env.fetcher(base+path,{method:"GET",headers:{authorization:"Bearer "+credential,
+      try{res=await env.fetcher(base+path,{method:"GET",headers:{authorization:"Bearer "+env.apiToken,
         accept:"application/json"},redirect:"manual",signal:AbortSignal.timeout(15000)});}
       catch{throw new StudioTargetReadError(check,"TRANSPORT");}
       if(res.status!==200)throw new StudioTargetReadError(check,
@@ -126,53 +119,14 @@ async function readTarget<T>(marker:unknown,env:StudioTargetProvider,routes:bool
     const schedules=await read("SCHEDULES",account+"/workers/scripts/"+WORKER+"/schedules");
     const triggers=await read("TRIGGERS",account+"/builds/workers/"+WORKER_ID+"/triggers");
     const domains=await read("DOMAINS",account+"/workers/domains?service="+WORKER);
-    let matchingRoutes=0;
-    if(routes){
-    const zones=await read("ZONES","/zones?account.id="+env.accountId+"&page=1&per_page=50");
-    const zi=obj(zones.result_info);
-    if(!Array.isArray(zones.result)||zones.result.length>20||
-        zi.page!==1||zi.count!==zones.result.length||zi.total_count!==zones.result.length)return fail();
-    const seen=new Set<string>();
-    for(const entry of zones.result){
-      const zone=obj(entry);
-      if(typeof zone.id!=="string"||!/^[a-f0-9]{32}$/.test(zone.id)||seen.has(zone.id))return fail();
-      seen.add(zone.id);
-      const result=await read("ROUTES","/zones/"+zone.id+"/workers/routes");
-      if(!Array.isArray(result.result))return fail();
-      if(result.result_info!==undefined){
-        const info=obj(result.result_info);
-        ensure(info.page===1&&info.count===result.result.length&&info.total_count===result.result.length);
-      }
-      for(const row of result.result){
-        const route=obj(row);
-        if(route.script===WORKER)matchingRoutes++;
-      }
-    }
-    }
-    const observation={worker,versions,previews,schedules,triggers,domains,
-      zoneInventoryComplete:routes,matchingRoutes};
     stage="INVENTORY";
-    qualify(observation);
-    // Re-read Worker identity/exposure after the independent inventory reads.
-    const last=(await read("RECHECK",workerPath)).result;
-    return qualify({...observation,worker:last});
+    return qualify({worker,versions,previews,schedules,triggers,domains});
   }catch(error){if(error instanceof StudioTargetReadError)throw error;throw new StudioTargetReadError(stage,"INVARIANT");}
 }
 
 export async function readStudioFirstVersionTarget(marker:unknown,env:StudioTargetProvider){
-  return readTarget(marker,env,true,observation=>qualifyStudioFirstVersionTarget(marker,observation));
-}
-/** Short second look at a target that already passed the full gate in this same
- * upload: Worker, versions, previews, schedules, triggers and domains, without
- * the per-zone route inventory. It therefore never states that public ingress
- * is absent, and cannot stand in for the full gate. */
-export async function readStudioTargetRecheck(marker:unknown,env:StudioTargetProvider){
-  return readTarget(marker,env,false,observation=>{
-    qualifyUnexposedWorker(marker,observation);
-    return {status:"STUDIO_EMPTY_WORKER_RECHECKED_ONLY" as const,worker:WORKER,workerId:WORKER_ID,versions:0 as const,
-      zoneRoutesChecked:false as const,deploymentAuthorized:false as const};
-  });
+  return readTarget(marker,env,observation=>qualifyStudioFirstVersionTarget(marker,observation));
 }
 export async function readStudioUploadedVersionTarget(marker:unknown,versionId:string,env:StudioTargetProvider){
-  return readTarget(marker,env,true,observation=>qualifyStudioUploadedVersionTarget(marker,observation,versionId));
+  return readTarget(marker,env,observation=>qualifyStudioUploadedVersionTarget(marker,observation,versionId));
 }

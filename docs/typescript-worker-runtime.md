@@ -321,16 +321,21 @@ The cb9251c candidate above was never uploaded and is superseded: Studio main ad
 
 Upload run 52014868134 was refused before any claim or provider write. Local reproduction counted 67 outgoing requests before the claim, against 49 for the qualification that passes. The route now calls `StudioFirstVersionReader`, an entrypoint of this same Worker reached through `ctx.exports`, so each read group has its own request budget.
 
-Measured per invocation, with 20 zones and 16 asset buckets: inputs 39, current 13, head 4, full target 28, target recheck 7, main 27. One upload makes 142 requests in 8 invocations, main included.
+Measured per invocation, with 16 asset buckets: inputs 34, head 4, target 6 before and 6 after, main 24 including its calls to the reader. One upload makes 69 outgoing requests, 34 of them before the claim.
 
 | Moment | What is checked |
 | --- | --- |
-| Before the claim | complete evidence, resources and markers, with main read before and after the group |
-| Before the assets | full target gate, zone routes included, then main |
-| Before the version | Worker state again, then main, resources and config digests again |
-| After the version | full target gate, zone routes included, then main |
+| Before the claim | complete evidence, resources and markers; main SHA equals the approved revision |
+| Before the assets | the target Worker is empty and has no public entry (6 reads) |
+| Before the version | main SHA again; flag, expiry and approval |
+| After the version | the target holds exactly this version, still undeployed (6 reads) |
 
-Two checks are deliberately lighter than before. Just before the version, the per-zone route inventory is not repeated: it ran before the assets and runs again afterwards. After the version, resources are not requalified: a change could no longer be prevented.
+Checks that are deliberately not made or repeated:
+
+- Zone routes are no longer listed. Creating a version attaches no route, and the target has no deployment to serve. A route that already points at this Worker would not be detected; the result says so with `zoneRoutesChecked: false`.
+- Hyperdrive and R2 are qualified once, before the claim, not again before the version.
+- main is not read after the version: the version is tied to the approved SHA, and a later move could no longer be prevented.
+- A GitHub run is validated from its list record. It is not fetched again by id, nor listed again after the download; the archive digest and the attempt number still bind the content.
 
 The reader has no public route, accepts no repository, revision or credential, writes nothing, returns no token and checks `STUDIO_FIRST_VERSION_UPLOAD_ENABLED` in every method. The main invocation still owns approval, comparison, claim and writes. If the budget turned out to be shared across these invocations, the reads would fail before the claim.
 

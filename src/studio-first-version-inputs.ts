@@ -15,7 +15,8 @@ const fail=():never=>{throw Error("STUDIO_FIRST_VERSION_INPUTS_UNQUALIFIED");};
  * come from a separately trusted and reviewed source; no public route here.
  * Returns original bytes, no credential. The result may cross only the internal
  * StudioFirstVersionReader RPC of this same Worker; never log it or serve it.
- * The reader checks main before and after everything below. */
+ * main is read once, before everything below; the operator compares it again
+ * right before the version is created. */
 export async function prepareStudioFirstVersionExecutionInputs(revision:string,reviewedApproval:unknown,env:Env){
   const approval=structuredClone(reviewedApproval);
   return withStudioDbEvidenceReader(revision,()=>createGitHubAppJwt(env),async reader=>{
@@ -38,11 +39,10 @@ export async function prepareStudioFirstVersionExecutionInputs(revision:string,r
         migration:()=>reader.continuity(),inputs:async()=>resources
       }),database:()=>reader.fresh()
     });
-    // The reader's closing check of main proves the exact current revision.
-    // The executor still requires separate authority, current-head/resource
-    // assertions and durable claim; this preparation does not grant any of them.
+    // The executor still requires separate authority, its own comparison of main
+    // before the version is created, and a durable claim; this preparation does not grant any of them.
     return {evidence,authority:build.authority,artifact:build.bytes,
       rawConfig:resources.rawConfig,identity:resources.identity,marker,reviewedApproval:approved,
       deploymentAuthorized:false as const};
-  });
+  },undefined,{recheckMain:false});
 }

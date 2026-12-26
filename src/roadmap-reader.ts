@@ -487,15 +487,16 @@ export async function readStudioBuildEvidence(revision:string,mintAppJwt:()=>Pro
 }
 /** main is read once before and once after the whole group of reads. Everything
  * in between is addressed by revision or by run id, so checking main around each
- * individual read adds requests, not evidence. */
-async function pinnedToMain<T>(revision:string,authority:StudioReadAuthority,fetcher:typeof fetch,work:()=>Promise<T>):Promise<T>{
+ * individual read adds requests, not evidence. `recheckMain:false` is only for a
+ * caller that compares main itself, later, right before its own write. */
+async function pinnedToMain<T>(revision:string,authority:StudioReadAuthority,fetcher:typeof fetch,work:()=>Promise<T>,recheckMain=true):Promise<T>{
   const current=async()=>{
     const ref=object((await request(fetcher,authority.token,"/repos/"+STUDIO_BUILD_REPO+"/git/ref/heads/main")).data);
     if(object(ref.object).sha!==revision)throw new ReadError("invalid");
   };
   await current();
   const result=await work();
-  await current();
+  if(recheckMain)await current();
   return result;
 }
 async function readStudioBuildEvidenceWithAuthority(revision:string,authority:StudioReadAuthority,fetcher:typeof fetch,now:number){
@@ -521,9 +522,9 @@ async function readStudioBuildEvidenceWithAuthority(revision:string,authority:St
   runs.sort((a,b)=>Number(b.id)-Number(a.id));
   const selected=runs[0];
   if(!selected||!positiveId(selected.id)||!positiveId(selected.run_attempt))throw new ReadError("unavailable");
-  const run=object((await request(fetcher,token,path+"/actions/runs/"+selected.id)).data);
-  if(run.id!==selected.id||run.run_attempt!==selected.run_attempt||run.event!==selected.event||
-    run.path!==STUDIO_BUILD_WORKFLOW||run.head_sha!==revision||run.head_branch!=="main"||
+  // The list already holds the complete run record.
+  const run=selected;
+  if(run.path!==STUDIO_BUILD_WORKFLOW||run.head_sha!==revision||run.head_branch!=="main"||
     run.status!=="completed"||run.conclusion!=="success"||
     object(run.repository).id!==repository.id||object(run.head_repository).id!==repository.id||
     object(run.repository).full_name!==STUDIO_BUILD_REPO||object(run.head_repository).full_name!==STUDIO_BUILD_REPO)throw new ReadError("invalid");
@@ -539,9 +540,8 @@ async function readStudioBuildEvidenceWithAuthority(revision:string,authority:St
     owner.head_sha!==revision||owner.head_branch!=="main")throw new ReadError("invalid");
   const bytes=await downloadApprovedArtifactBytes(fetcher,token,path,artifact.id,artifact.size_in_bytes);
   if(bytes.length!==artifact.size_in_bytes)throw new ReadError("invalid");
-  const latest=object((await request(fetcher,token,path+"/actions/runs/"+run.id)).data);
-  if(latest.id!==run.id||latest.run_attempt!==run.run_attempt||latest.head_sha!==revision||
-    latest.status!=="completed"||latest.conclusion!=="success")throw new ReadError("invalid");
+  // A rerun cannot change these bytes: the artifact is bound to this run id and
+  // attempt by name, and to its digest by the verifier.
   // sourceConfig: the same immutable file, so later checks need not download it again.
   return {sourceConfig:{sha:config.sha,bytes:config.bytes},authority:{revision,repositoryId:repository.id,workflowBlobSha:workflow.sha,
     sourceConfigSha256:await studioDigest(config.bytes),lockfileSha256:await studioDigest(lock.bytes),run,artifact},bytes};
@@ -727,24 +727,19 @@ async function readStudioFreshDbReceiptWithAuthority(revision:string,authority:S
   const {token,repository}=authority;
   const workflow=studioSourceFile((await request(fetcher,token,path+"/contents/"+STUDIO_MIGRATION_WORKFLOW+"?ref="+revision)).data,65536);
   if(workflow.sha!==STUDIO_DB_RECEIPT_WORKFLOW_BLOB)throw new ReadError("invalid");
-  const selectLatest=async()=>{
-    const listed=await request(fetcher,token,path+"/actions/workflows/appfactory-infrastructure-staging.yml/runs?branch=main&event=push&head_sha="+revision+"&per_page=5");
-    const list=object(listed.data);
-    if(listed.next||!Array.isArray(list.workflow_runs)||list.workflow_runs.length>5||list.total_count!==list.workflow_runs.length)throw new ReadError("invalid");
-    const runs=list.workflow_runs.map(raw=>object(raw));
-    if(!runs.length)throw new ReadError("unavailable");
-    if(runs.some(r=>!positiveId(r.id)||r.head_sha!==revision||r.head_branch!=="main"||r.event!=="push")||
-      new Set(runs.map(r=>r.id)).size!==runs.length)throw new ReadError("invalid");
-    runs.sort((a,b)=>Number(b.id)-Number(a.id));
-    const selected=runs[0]!;
-    if(!positiveId(selected.id)||!positiveId(selected.run_attempt)||selected.status!=="completed"||selected.conclusion!=="success")throw new ReadError("unavailable");
-    return selected;
-  };
-  const selected=await selectLatest();
-  const run=object((await request(fetcher,token,path+"/actions/runs/"+selected.id)).data);
-  if(run.id!==selected.id||run.run_attempt!==selected.run_attempt||run.path!==STUDIO_MIGRATION_WORKFLOW||
-    run.head_sha!==revision||run.head_branch!=="main"||run.event!=="push"||
-    run.status!=="completed"||run.conclusion!=="success"||
+  const listed=await request(fetcher,token,path+"/actions/workflows/appfactory-infrastructure-staging.yml/runs?branch=main&event=push&head_sha="+revision+"&per_page=5");
+  const list=object(listed.data);
+  if(listed.next||!Array.isArray(list.workflow_runs)||list.workflow_runs.length>5||list.total_count!==list.workflow_runs.length)throw new ReadError("invalid");
+  const runs=list.workflow_runs.map(raw=>object(raw));
+  if(!runs.length)throw new ReadError("unavailable");
+  if(runs.some(r=>!positiveId(r.id)||r.head_sha!==revision||r.head_branch!=="main"||r.event!=="push")||
+    new Set(runs.map(r=>r.id)).size!==runs.length)throw new ReadError("invalid");
+  runs.sort((a,b)=>Number(b.id)-Number(a.id));
+  const selected=runs[0]!;
+  if(!positiveId(selected.id)||!positiveId(selected.run_attempt)||selected.status!=="completed"||selected.conclusion!=="success")throw new ReadError("unavailable");
+  // The list already holds the complete run record.
+  const run=selected;
+  if(run.path!==STUDIO_MIGRATION_WORKFLOW||
     object(run.repository).id!==repository.id||object(run.head_repository).id!==repository.id||
     object(run.repository).full_name!==STUDIO_BUILD_REPO||object(run.head_repository).full_name!==STUDIO_BUILD_REPO)throw new ReadError("invalid");
   const jobsResponse=await request(fetcher,token,path+"/actions/runs/"+run.id+"/attempts/"+run.run_attempt+"/jobs?per_page=20");
@@ -768,9 +763,6 @@ async function readStudioFreshDbReceiptWithAuthority(revision:string,authority:S
   const bytes=await downloadApprovedArtifactBytes(fetcher,token,path,artifact.id,artifact.size_in_bytes);
   const receipt=await verifyStudioDbReceiptEvidence({revision,repositoryId:repository.id,workflowBlobSha:workflow.sha,
     expectedJournalSha256:STUDIO_DB_BASELINE_JOURNAL_SHA256,expectedMigrations:STUDIO_DB_BASELINE_MIGRATIONS,run,job,artifact},bytes,now);
-  // Second listing after the download: refuses a rerun and a newer run alike.
-  const newest=await selectLatest();
-  if(newest.id!==run.id||newest.run_attempt!==run.run_attempt)throw new ReadError("invalid");
   return receipt;
 }
 
@@ -778,14 +770,15 @@ async function readStudioFreshDbReceiptWithAuthority(revision:string,authority:S
 /** One request-local scoped authority and one historical continuity proof.
  * No global cache or reuse across requests, revisions or repositories.
  * Fresh evidence always follows the independent continuity check.
- * main is checked once before and once after `use`, covering every read in it.
+ * main is checked once before and once after `use`, covering every read in it;
+ * `recheckMain:false` leaves the second check to the caller (see pinnedToMain).
  */
 export async function withStudioDbEvidenceReader<T>(revision:string,mintAppJwt:()=>Promise<string>,use:(reader:{
   build:(now?:number)=>ReturnType<typeof readStudioBuildEvidenceWithAuthority>;
   continuity:()=>ReturnType<typeof readStudioMigrationContinuityWithAuthority>;
   fresh:(now?:number)=>ReturnType<typeof readStudioFreshDbReceiptWithAuthority>;
   inputs:<R>(read:(token:string,repository:StudioReadAuthority["repository"])=>Promise<R>)=>Promise<R>;
-})=>Promise<T>,fetcher:typeof fetch=(...args)=>fetch(...args)){
+})=>Promise<T>,fetcher:typeof fetch=(...args)=>fetch(...args),{recheckMain=true}:{recheckMain?:boolean}={}){
   if(!SHA.test(revision))throw new ReadError("invalid");
   const authority=await studioReadAuthority(mintAppJwt,fetcher);
   let checked:ReturnType<typeof readStudioMigrationContinuityWithAuthority>|undefined;
@@ -795,5 +788,5 @@ export async function withStudioDbEvidenceReader<T>(revision:string,mintAppJwt:(
     continuity,
     fresh:async(now=Date.now())=>{await continuity();return readStudioFreshDbReceiptWithAuthority(revision,authority,fetcher,now);},
     inputs:read=>read(authority.token,authority.repository)
-  }));
+  }),recheckMain);
 }

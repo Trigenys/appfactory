@@ -1,6 +1,6 @@
 /** Exact step of the one-shot upload. Fixed names only: no provider value. */
 export type StudioFirstVersionStep="GATE"|"INPUTS"|"ASSEMBLY"|"BEFORE_CLAIM"|"CLAIM"|"AFTER_CLAIM"|"TARGET"|
-  "BEFORE_ASSETS"|"ASSETS"|"TARGET_RECHECK"|"BEFORE_VERSION"|"VERSION"|"UPLOADED_TARGET"|"AFTER_VERSION"|"RECORD";
+  "BEFORE_ASSETS"|"ASSETS"|"BEFORE_VERSION"|"VERSION"|"UPLOADED_TARGET"|"AFTER_VERSION"|"RECORD";
 /** First failure wins: later recovery handling must not hide the cause. */
 export type StudioFirstVersionTrace={step:StudioFirstVersionStep;reason?:string};
 
