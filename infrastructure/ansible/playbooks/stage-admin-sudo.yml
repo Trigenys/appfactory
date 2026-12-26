@@ -1,0 +1,41 @@
+---
+- name: Stage password-authenticated sudo for managed administrator
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require explicit target and approval before remote access
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - sudo_stage_approved | default(false) | bool
+    - name: Inspect managed account
+      become: true
+      block:
+        - ansible.builtin.stat:
+            path: /var/lib/trigenys-admin-bootstrap/managed
+            follow: false
+          register: marker
+        - ansible.builtin.assert:
+            that:
+              - marker.stat.exists
+              - marker.stat.isreg
+              - marker.stat.uid == 0
+              - marker.stat.mode == '0600'
+        - ansible.builtin.command: passwd -S trigenys-admin
+          register: password_status
+          changed_when: false
+          check_mode: false
+        - ansible.builtin.assert:
+            that:
+              - password_status.stdout.split()[1] == 'P'
+            fail_msg: Set the local password interactively before staging sudo.
+        - ansible.builtin.copy:
+            dest: /etc/sudoers.d/90-trigenys-admin
+            content: "trigenys-admin ALL=(ALL:ALL) PASSWD: ALL\n"
+            owner: root
+            group: root
+            mode: '0440'
+            validate: '/usr/sbin/visudo -cf %s'
