@@ -5,10 +5,17 @@ def validate(nodes,jobs):
     for n,c in nodes.items():
         if not isinstance(n,str) or not n or type(c) is not int or not 0<=c<=10**12:
             raise ValueError("invalid node")
+    validate_jobs(nodes,jobs)
+
+def validate_jobs(nodes,jobs):
+    """Validate original requests even when zero nodes are currently admissible."""
+    if len(jobs)>500:
+        raise ValueError("invalid problem size")
     for j in jobs:
-        if not isinstance(j["id"],str) or not j["id"] or type(j["memory"]) is not int or not 0<j["memory"]<=10**12 or type(j["priority"]) is not int or not 1<=j["priority"]<=100:
+        if not isinstance(j,dict) or not isinstance(j.get("id"),str) or not j["id"].strip() or type(j.get("memory")) is not int or not 0<j["memory"]<=10**12 or type(j.get("priority")) is not int or not 1<=j["priority"]<=100:
             raise ValueError("invalid job")
-        if not isinstance(j["eligible"],list) or any(n not in nodes for n in j["eligible"]) or len(set(j["eligible"]))!=len(j["eligible"]):
+        eligible=j.get("eligible")
+        if not isinstance(eligible,list) or any(not isinstance(n,str) or n not in nodes for n in eligible) or len(set(eligible))!=len(eligible):
             raise ValueError("invalid eligibility")
     if len({j["id"] for j in jobs})!=len(jobs):
         raise ValueError("duplicate job")
