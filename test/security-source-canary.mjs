@@ -31,6 +31,13 @@ try {
   assert.equal(clean.sbom.status,'NO_COVERAGE');
   assert.equal(clean.secrets.status,'CLEAN');
   assert.equal(clean.dependencies.status,'NO_COVERAGE');
+  const phone='237'+'6'+'0'.repeat(8);
+  writeFileSync(join(repo,'phone.txt'),'https://wa.me/'+phone+'\n');
+  git('add','.');git('commit','-m','synthetic phone fixture');
+  const privacy=execute('privacy.json',false);
+  assert.equal(privacy.secrets.status,'FINDINGS');
+  assert.ok(privacy.secrets.findings>0);
+  assert.equal(JSON.stringify(privacy).includes(phone),false);
   // A random string with the known token pattern, never an actual issued credential.
   const synthetic='gh'+'p_'+randomBytes(18).toString('hex');
   writeFileSync(join(repo,'fixture.txt'),'token = "'+synthetic+'"\n');
