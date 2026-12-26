@@ -5,6 +5,8 @@ import { classifyChanges } from "../scripts/ci-impact.mjs";
 // FinOps contracts run within the existing core CI gate, no extra runner.
 import "./finops-usage.test.mjs";
 import "./finops-compare.test.mjs";
+import "./finops-ledger.test.mjs";
+import "./finops-budget.test.mjs";
 
 const config = JSON.parse(fs.readFileSync(".appfactory/ci-impact.json", "utf8"));
 
