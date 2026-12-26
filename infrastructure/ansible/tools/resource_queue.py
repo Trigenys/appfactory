@@ -146,12 +146,8 @@ def rank(queue,*,now_ms):
     return _rank_checked(_checked(queue),now_ms)
 
 
-def recommend(queue,samples,policies,*,now_ns,cost_options,budget_caps):
-    """Rank then use the existing joint planner; no queue mutation or dispatch.
-
-    Saturation guarantees preference over newer maximum-priority requests,
-    not guaranteed service when older jobs remain or resources are unavailable.
-    """
+def ranked_jobs(queue, *, now_ns):
+    """Return normalized active jobs and ranks from a single validated queue snapshot."""
     state=_checked(queue)
     if type(now_ns) is not int or now_ns<=0:
         raise ValueError("invalid clock")
@@ -160,6 +156,12 @@ def recommend(queue,samples,policies,*,now_ns,cost_options,budget_caps):
     # when the planner would otherwise break priority ties by memory size.
     jobs=[dict(state["items"][record["id"]]["job"],priority=100-index)
           for index,record in enumerate(ordered)]
+    return jobs,ordered
+
+
+def recommend(queue,samples,policies,*,now_ns,cost_options,budget_caps):
+    """Rank then use the joint planner; no queue mutation or dispatch."""
+    jobs,ordered=ranked_jobs(queue,now_ns=now_ns)
     decision=simulate_alternatives(samples,policies,jobs,now_ns=now_ns,
                                     cost_options=cost_options,budget_caps=budget_caps)
     return dict(decision,queue_order=[record["id"] for record in ordered],

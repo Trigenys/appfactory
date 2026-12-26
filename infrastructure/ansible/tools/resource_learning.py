@@ -145,7 +145,7 @@ def forecast(db, tenant, workload, profile, declared_bytes, *, now_ns,
                 minimum=minimum, quantile=quantile, execution_authorized=False)
 
 
-def plan_from_history(db, tenant, policies, jobs, *, now_ns, max_age_ns,
+def prepare_from_history(db, tenant, policies, jobs, *, now_ns, max_age_ns,
                       window=50, minimum=10, quantile=.95, allow_declared_only=False):
     """Join latest per-node telemetry to scoped learned workload predictions.
 
@@ -194,8 +194,17 @@ def plan_from_history(db, tenant, policies, jobs, *, now_ns, max_age_ns,
                 continue
             samples[node] = dict(observed_ns=observed, available_bytes=memory,
                 disk_free_bytes=disk, memory_psi=mem_psi, cpu_psi=cpu_psi, io_psi=io_psi)
-        decision = plan(samples, policies, candidates, now_ns=now_ns)
+    return dict(samples=samples, jobs=candidates, learning=learned, deferred_learning=blocked,
+                allow_declared_only=allow_declared_only)
+
+
+def plan_from_history(db, tenant, policies, jobs, *, now_ns, max_age_ns,
+                      window=50, minimum=10, quantile=.95, allow_declared_only=False):
+    """Compatibility wrapper: memory-only history recommendation."""
+    prepared=prepare_from_history(db,tenant,policies,jobs,now_ns=now_ns,max_age_ns=max_age_ns,
+        window=window,minimum=minimum,quantile=quantile,allow_declared_only=allow_declared_only)
+    decision=plan(prepared["samples"],policies,prepared["jobs"],now_ns=now_ns)
     deferred = [j["id"] for j in jobs if j["id"] not in decision["placement"]]
-    return dict(decision, deferred=deferred, learning=learned,
-                deferred_learning=blocked, allow_declared_only=allow_declared_only,
+    return dict(decision, deferred=deferred, learning=prepared["learning"],
+                deferred_learning=prepared["deferred_learning"], allow_declared_only=allow_declared_only,
                 execution_authorized=False)
