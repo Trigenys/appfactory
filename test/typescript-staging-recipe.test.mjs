@@ -928,8 +928,8 @@ test("operator gate remains disabled without explicit scoped activation and pres
     assert.throws(()=>requireStudioUploadEnabled({...e,STUDIO_FIRST_VERSION_UPLOAD_ENABLED:value}));
   assert.doesNotThrow(()=>requireStudioUploadEnabled({...e,STUDIO_FIRST_VERSION_UPLOAD_ENABLED:"true"}));
   assert.throws(()=>requireStudioUploadEnabled({...e,STUDIO_FIRST_VERSION_UPLOAD_ENABLED:"true",CLOUDFLARE_API_TOKEN:""}));
-  assert.equal(a.revision,"6f740f124fe965953d29f15029b2356b04b812d9");
-  assert.equal(a.archiveSha256,"e084ae44ad3d54edd29f343a1cee0316a2096483c1d08ae81d68a6eba5664391");
+  assert.equal(a.revision,"7745c82a6dd51c7b12ca6f3ce09355bca633f837");
+  assert.equal(a.archiveSha256,"e398d30e443b318430c99d58aaa762162944fb21e12a362b5ed7984ecf599b1e");
   assert.equal(a.configSha256,"60f83e1aa6c444a7ca68d18bc3cdb40af5a279fbe6ff427a94b04e3e54d4135c");
   assert.equal(a.activateTraffic,false);
   assert.equal(a.publicIngress,false);
