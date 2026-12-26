@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'infrastructure/ansible/**'
+      - 'scripts/finops/**'
+      - 'test/finops-*.test.mjs'
       - '.github/workflows/ansible-adoption.yml'
   workflow_dispatch:
 permissions:
@@ -94,3 +96,14 @@ jobs:
           grep -F 'cgroup2fs' "$RUNNER_TEMP/runtime-audit.log"
       - name: Test resource admission policy
         run: python3 -m unittest discover -s tools -p 'test_resource_*.py' -v
+
+  finops:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Validate offline FinOps contracts
+        run: node --test test/finops-*.test.mjs
