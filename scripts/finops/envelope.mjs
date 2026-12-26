@@ -30,6 +30,15 @@ function expiry(observed,maxAge,end){
  * Exactly one active marginal estimate per workload (bound to one node).
  */
 export function compileEnvelope(snapshot,records,now,minorUnitDigits){
+  return compile(snapshot,records,now,minorUnitDigits,false);
+}
+
+// v2 permits multiple independently verified node estimates in the same envelope.
+export function compileAlternatives(snapshot,records,now,minorUnitDigits){
+  return compile(snapshot,records,now,minorUnitDigits,true);
+}
+
+function compile(snapshot,records,now,minorUnitDigits,alternatives){
   if(!Number.isSafeInteger(now)||now<0||!Number.isInteger(minorUnitDigits)||minorUnitDigits<0||minorUnitDigits>SCALE||
      !identity(snapshot.scope)||!identity(snapshot.provenance,256)||!(/^[A-Z]{3}$/.test(snapshot.currency))||
      !validDate(snapshot.start)||!validDate(snapshot.end)||snapshot.start>=snapshot.end||
@@ -47,15 +56,25 @@ export function compileEnvelope(snapshot,records,now,minorUnitDigits){
   const costs=new Map(),rejected=new Map(),seen=new Set();
   for(const r of reconcile(records).active){
     if(r.kind!=="marginal-estimate"||!identity(r.workload)||!identity(r.resource))throw new Error("invalid workload estimate");
-    if(seen.has(r.workload))throw new Error("ambiguous workload estimate");
-    seen.add(r.workload);
+    const key=alternatives?JSON.stringify([r.workload,r.resource]):r.workload;
+    if(seen.has(key))throw new Error("ambiguous workload estimate");
+    seen.add(key);
     const verdict=assess(snapshot,r,now);
-    if(!verdict.eligible){rejected.set(r.workload,verdict.reason);continue;}
+    if(!verdict.eligible){
+      if(alternatives){if(!rejected.has(r.workload))rejected.set(r.workload,new Map());rejected.get(r.workload).set(r.resource,verdict.reason);}
+      else rejected.set(r.workload,verdict.reason);
+      continue;
+    }
     const cost=minor(decimal(r.amount),minorUnitDigits),t=timestamp(r.observed);
-    costs.set(r.workload,{budget_id:budgetId,node_id:r.resource,cost_minor:cost,evidence_id:hash(r),
-      observed_ms:Math.max(observed,t),expires_ms:Math.min(capExpires,expiry(t,maxAge,r.end))});
+    const entry={budget_id:budgetId,node_id:r.resource,cost_minor:cost,evidence_id:hash(r),
+      observed_ms:Math.max(observed,t),expires_ms:Math.min(capExpires,expiry(t,maxAge,r.end))};
+    if(alternatives){if(!costs.has(r.workload))costs.set(r.workload,[]);costs.get(r.workload).push(entry);}
+    else costs.set(r.workload,entry);
   }
-  return {version:1,mode:"shadow",execution_authorized:false,
-    costs:Object.fromEntries(costs),rejected:Object.fromEntries(rejected),
+  const entries=Object.fromEntries(costs);
+  const result=alternatives?{version:2,cost_options:entries,rejected:Object.fromEntries([...rejected].map(([job,nodes])=>[job,Object.fromEntries(nodes)]))}:
+    {version:1,costs:entries,rejected:Object.fromEntries(rejected)};
+  if(alternatives)for(const options of costs.values())options.sort((a,b)=>a.cost_minor-b.cost_minor||(a.node_id<b.node_id?-1:a.node_id>b.node_id?1:0));
+  return {...result,mode:"shadow",execution_authorized:false,
     budget_caps:{[budgetId]:{cap_minor:cap,evidence_id:budgetEvidence,observed_ms:observed,expires_ms:capExpires}}};
 }

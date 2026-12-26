@@ -45,6 +45,23 @@ def simulate(samples, policies, jobs, *, now_ns, costs, budget_caps):
     opaque canonical currency/period/scope keys from the evidence producer.
     No database or external side effects: the ledger is private and in memory.
     """
+    if not isinstance(costs, dict):
+        raise ValueError("invalid evidence mappings")
+    return _simulate(samples, policies, jobs, now_ns=now_ns,
+                     options={j:[c] for j,c in costs.items()}, budget_caps=budget_caps, alternatives=False)
+
+
+def simulate_alternatives(samples, policies, jobs, *, now_ns, cost_options, budget_caps):
+    """Compare fresh, node-bound estimates within one budget per job.
+
+    Greedy priority order; prefer lowest feasible cost, then node ID. Not a global
+    optimum. Distinct currencies/scopes are deliberately not ranked against each other.
+    """
+    return _simulate(samples, policies, jobs, now_ns=now_ns,
+                     options=cost_options, budget_caps=budget_caps, alternatives=True)
+
+
+def _simulate(samples, policies, jobs, *, now_ns, options, budget_caps, alternatives):
     if type(now_ns) is not int or not 0 < now_ns // 1_000_000 <= _MAX:
         raise ValueError("invalid evidence clock")
     if not isinstance(samples, dict) or not isinstance(policies, dict) or not isinstance(jobs, list):
@@ -55,38 +72,51 @@ def simulate(samples, policies, jobs, *, now_ns, costs, budget_caps):
     job_ids = {j["id"] for j in jobs}
     if any(not _identity(i) for i in job_ids):
         raise ValueError("invalid job identity")
-    if not isinstance(costs, dict) or not isinstance(budget_caps, dict):
+    if not isinstance(options, dict) or not isinstance(budget_caps, dict):
         raise ValueError("invalid evidence mappings")
-    if len(costs) > 500 or len(budget_caps) > 500 or not set(costs) <= job_ids:
+    if len(options) > 500 or len(budget_caps) > 500 or not set(options) <= job_ids:
         raise ValueError("invalid evidence scope")
-    for cost in costs.values():
-        _validate_evidence(cost, "cost_minor")
-        if not _identity(cost.get("budget_id")) or not _identity(cost.get("node_id")):
-            raise ValueError("invalid cost scope")
+    for choices in options.values():
+        if not isinstance(choices, list) or not 1 <= len(choices) <= 100:
+            raise ValueError("invalid cost alternatives")
+        for cost in choices:
+            _validate_evidence(cost, "cost_minor")
+            if not _identity(cost.get("budget_id")) or not _identity(cost.get("node_id")):
+                raise ValueError("invalid cost scope")
+        if len({c["node_id"] for c in choices}) != len(choices):
+            raise ValueError("ambiguous node estimate")
+        if len({c["budget_id"] for c in choices}) != 1:
+            raise ValueError("incomparable budget scopes")
     for budget_id, cap in budget_caps.items():
         if not _identity(budget_id):
             raise ValueError("invalid budget identity")
         _validate_evidence(cap, "cap_minor")
 
     now_ms = now_ns // 1_000_000
-    filtered, reasons = [], {}
+    filtered, reasons, eligible_options, diagnostics = [], {}, {}, {}
     for job in jobs:
         job_id = job["id"]
-        cost = costs.get(job_id)
-        node = None
-        if cost is None:
-            reasons[job_id] = "cost-evidence-missing"
-        elif not _current(cost, now_ms):
-            reasons[job_id] = "cost-evidence-not-current"
-        elif cost["node_id"] not in job["eligible"]:
-            reasons[job_id] = "cost-node-ineligible"
-        elif cost["budget_id"] not in budget_caps:
-            reasons[job_id] = "budget-evidence-missing"
-        elif not _current(budget_caps[cost["budget_id"]], now_ms):
-            reasons[job_id] = "budget-evidence-not-current"
-        else:
+        choices = options.get(job_id, [])
+        valid, rejected = [], {}
+        for cost in sorted(choices, key=lambda c: (c["cost_minor"], c["node_id"])):
             node = cost["node_id"]
-        filtered.append(dict(job, eligible=[node] if node is not None else []))
+            if not _current(cost, now_ms):
+                rejected[node] = "cost-evidence-not-current"
+            elif node not in job["eligible"]:
+                rejected[node] = "cost-node-ineligible"
+            elif cost["budget_id"] not in budget_caps:
+                rejected[node] = "budget-evidence-missing"
+            elif not _current(budget_caps[cost["budget_id"]], now_ms):
+                rejected[node] = "budget-evidence-not-current"
+            else:
+                valid.append(cost)
+        diagnostics[job_id] = rejected
+        if not choices:
+            reasons[job_id] = "cost-evidence-missing"
+        elif not valid:
+            reasons[job_id] = next(iter(rejected.values())) if len(choices)==1 else "alternatives-unavailable"
+        eligible_options[job_id] = valid
+        filtered.append(dict(job, eligible=[c["node_id"] for c in valid]))
 
     # Use the same admission/freshness and predicted-memory validation as the
     # existing decision engine. Its aggregate memory-only placement is not the
@@ -101,25 +131,32 @@ def simulate(samples, policies, jobs, *, now_ns, costs, budget_caps):
             job_id = job["id"]
             if job_id in reasons:
                 continue
-            cost = costs[job_id]
-            node, budget_id = cost["node_id"], cost["budget_id"]
-            cap = budget_caps[budget_id]
-            if node not in capacity:
-                reasons[job_id] = "capacity-unavailable"
-                continue
             amount = max(job["memory"], job.get("predicted_bytes") or 0)
-            outcome = reserve(db, job_id, node, amount, budget_id, cost["cost_minor"],
-                              capacity[node], cap["cap_minor"])
-            outcomes[job_id] = outcome
-            if outcome != "reserved":
-                reasons[job_id] = outcome
-                continue
-            placement[job_id] = node
-            consumed[budget_id] = consumed.get(budget_id, 0) + cost["cost_minor"]
-            evidence[job_id] = dict(budget_id=budget_id, cost_minor=cost["cost_minor"],
-                                    cost_evidence_id=cost["evidence_id"],
-                                    budget_evidence_id=cap["evidence_id"])
-    return dict(mode="shadow", execution_authorized=False, placement=placement,
+            for cost in eligible_options[job_id]:
+                node, budget_id = cost["node_id"], cost["budget_id"]
+                cap = budget_caps[budget_id]
+                if node not in capacity:
+                    diagnostics[job_id][node] = "capacity-unavailable"
+                    continue
+                outcome = reserve(db, job_id, node, amount, budget_id, cost["cost_minor"],
+                                  capacity[node], cap["cap_minor"])
+                outcomes[job_id] = outcome
+                if outcome != "reserved":
+                    diagnostics[job_id][node] = outcome
+                    continue
+                placement[job_id] = node
+                consumed[budget_id] = consumed.get(budget_id, 0) + cost["cost_minor"]
+                evidence[job_id] = dict(budget_id=budget_id, cost_minor=cost["cost_minor"],
+                                        cost_evidence_id=cost["evidence_id"],
+                                        budget_evidence_id=cap["evidence_id"])
+                break
+            if job_id not in placement:
+                failed = diagnostics[job_id]
+                reasons[job_id] = next(iter(failed.values())) if len(options[job_id])==1 else "alternatives-unavailable"
+    result = dict(mode="shadow", execution_authorized=False, placement=placement,
                 deferred=sorted(reasons), reasons=dict(sorted(reasons.items())),
                 capacity_bytes=dict(sorted(capacity.items())), simulated_reservations=outcomes,
                 evidence=evidence, reserved_cost_minor=dict(sorted(consumed.items())))
+    if alternatives:
+        result["rejected_options"] = {j:dict(sorted(d.items())) for j,d in sorted(diagnostics.items()) if d}
+    return result
