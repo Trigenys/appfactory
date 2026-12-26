@@ -23,9 +23,11 @@ export function qualifyStudioWorkerMarker(value:unknown){
     Object.entries(expectedMarker).every(([k,v])=>Object.hasOwn(marker,k)&&marker[k]===v));
   return {workerId:WORKER_ID,workerName:WORKER};
 }
-type TargetObservation={
-  worker:unknown;versions:unknown;previews:unknown;schedules:unknown;triggers:unknown;
-  domains:unknown;zoneInventoryComplete:boolean;matchingRoutes:unknown;
+type WorkerObservation={
+  worker:unknown;versions:unknown;previews:unknown;schedules:unknown;triggers:unknown;domains:unknown;
+};
+type TargetObservation=WorkerObservation&{
+  zoneInventoryComplete:boolean;matchingRoutes:unknown;
 };
 function emptyPage(v:unknown){
   const page=obj(v),info=obj(page.result_info);
@@ -35,7 +37,7 @@ function emptyEnvelope(v:unknown){
   const e=obj(v);
   return e.success===true&&empty(e.result);
 }
-function qualifyIsolatedTarget(marker:unknown,observation:TargetObservation,expectedVersionId?:string){
+function qualifyUnexposedWorker(marker:unknown,observation:WorkerObservation,expectedVersionId?:string){
   qualifyStudioWorkerMarker(marker);
   const w=obj(observation.worker),subdomain=obj(w.subdomain),refs=obj(w.references),obs=obj(w.observability);
   ensure(w.id===WORKER_ID&&w.name===WORKER&&w.created_on===CREATED&&w.deployed_on===null);
@@ -55,6 +57,9 @@ function qualifyIsolatedTarget(marker:unknown,observation:TargetObservation,expe
   const schedules=obj(observation.schedules);
   ensure(schedules.success===true&&empty(obj(schedules.result).schedules));
   ensure(emptyEnvelope(observation.triggers)&&emptyEnvelope(observation.domains));
+}
+function qualifyIsolatedTarget(marker:unknown,observation:TargetObservation,expectedVersionId?:string){
+  qualifyUnexposedWorker(marker,observation,expectedVersionId);
   ensure(observation.zoneInventoryComplete===true&&observation.matchingRoutes===0);
   return {worker:WORKER,workerId:WORKER_ID,repository:REPOSITORY,environment:"staging" as const,
     publicIngressVerifiedAbsent:true as const,deploymentAuthorized:false as const};
@@ -80,7 +85,7 @@ export class StudioTargetReadError extends Error{
     super("STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED");this.name="StudioTargetReadError";
   }
 }
-async function readTargetObservation(marker:unknown,env:StudioTargetProvider,expectedVersionId?:string){
+async function readTarget<T>(marker:unknown,env:StudioTargetProvider,routes:boolean,qualify:(observation:TargetObservation)=>T):Promise<T>{
   let stage:StudioTargetCheck="MARKER";
   try{
     qualifyStudioWorkerMarker(marker);
@@ -121,12 +126,13 @@ async function readTargetObservation(marker:unknown,env:StudioTargetProvider,exp
     const schedules=await read("SCHEDULES",account+"/workers/scripts/"+WORKER+"/schedules");
     const triggers=await read("TRIGGERS",account+"/builds/workers/"+WORKER_ID+"/triggers");
     const domains=await read("DOMAINS",account+"/workers/domains?service="+WORKER);
+    let matchingRoutes=0;
+    if(routes){
     const zones=await read("ZONES","/zones?account.id="+env.accountId+"&page=1&per_page=50");
     const zi=obj(zones.result_info);
     if(!Array.isArray(zones.result)||zones.result.length>20||
         zi.page!==1||zi.count!==zones.result.length||zi.total_count!==zones.result.length)return fail();
     const seen=new Set<string>();
-    let matchingRoutes=0;
     for(const entry of zones.result){
       const zone=obj(entry);
       if(typeof zone.id!=="string"||!/^[a-f0-9]{32}$/.test(zone.id)||seen.has(zone.id))return fail();
@@ -142,21 +148,31 @@ async function readTargetObservation(marker:unknown,env:StudioTargetProvider,exp
         if(route.script===WORKER)matchingRoutes++;
       }
     }
+    }
     const observation={worker,versions,previews,schedules,triggers,domains,
-      zoneInventoryComplete:true,matchingRoutes};
+      zoneInventoryComplete:routes,matchingRoutes};
     stage="INVENTORY";
-    qualifyIsolatedTarget(marker,observation,expectedVersionId);
+    qualify(observation);
     // Re-read Worker identity/exposure after the independent inventory reads.
     const last=(await read("RECHECK",workerPath)).result;
-    const final={...observation,worker:last};
-    qualifyIsolatedTarget(marker,final,expectedVersionId);
-    return final;
+    return qualify({...observation,worker:last});
   }catch(error){if(error instanceof StudioTargetReadError)throw error;throw new StudioTargetReadError(stage,"INVARIANT");}
 }
 
 export async function readStudioFirstVersionTarget(marker:unknown,env:StudioTargetProvider){
-  return qualifyStudioFirstVersionTarget(marker,await readTargetObservation(marker,env));
+  return readTarget(marker,env,true,observation=>qualifyStudioFirstVersionTarget(marker,observation));
+}
+/** Short second look at a target that already passed the full gate in this same
+ * upload: Worker, versions, previews, schedules, triggers and domains, without
+ * the per-zone route inventory. It therefore never states that public ingress
+ * is absent, and cannot stand in for the full gate. */
+export async function readStudioTargetRecheck(marker:unknown,env:StudioTargetProvider){
+  return readTarget(marker,env,false,observation=>{
+    qualifyUnexposedWorker(marker,observation);
+    return {status:"STUDIO_EMPTY_WORKER_RECHECKED_ONLY" as const,worker:WORKER,workerId:WORKER_ID,versions:0 as const,
+      zoneRoutesChecked:false as const,deploymentAuthorized:false as const};
+  });
 }
 export async function readStudioUploadedVersionTarget(marker:unknown,versionId:string,env:StudioTargetProvider){
-  return qualifyStudioUploadedVersionTarget(marker,await readTargetObservation(marker,env,versionId),versionId);
+  return readTarget(marker,env,true,observation=>qualifyStudioUploadedVersionTarget(marker,observation,versionId));
 }

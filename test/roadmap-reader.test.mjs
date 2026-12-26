@@ -419,8 +419,9 @@ async function freshDbReaderFixture({pending=false,foreign=false,rerun=false,sta
   const f=await studioDbReceiptFixture({receipt:{journalSha256,migrations:oldSchema?19:21,tables:oldSchema?36:37,...(stale?{checkedAt:"2026-12-04T11:40:00Z"}:{})},job:stale?{started_at:"2026-12-04T11:39:00Z",completed_at:"2026-12-04T11:41:00Z"}:{}});
   const run=f.authority.run,job=f.authority.job,artifact=f.authority.artifact;
   if(foreign)artifact.workflow_run.head_repository_id=999;
-  let detailReads=0,downloads=0,authorityRequests=0,baselineRequests=0;
+  let listings=0,downloads=0,authorityRequests=0,baselineRequests=0,mainReads=0,total=0;
   const fetcher=async(input,init)=>{
+    total++;
     const u=new URL(String(input)),p=u.pathname;
     if(u.hostname==="fixture.blob.core.windows.net"){
       assert.equal(init.headers,undefined);downloads++;
@@ -428,6 +429,7 @@ async function freshDbReaderFixture({pending=false,foreign=false,rerun=false,sta
     }
     const root="/repos/Trigenys/trigenys-studio";
     if(p==="/app/installations/7/access_tokens")authorityRequests++;
+    if(p===root+"/git/ref/heads/main")mainReads++;
     if(p===root+"/actions/runs/50013515349/attempts/1")baselineRequests++;
     if(p===root+"/contents/.github/workflows/appfactory-infrastructure-staging.yml"){
       assert.equal(u.searchParams.get("ref"),revision);
@@ -435,17 +437,18 @@ async function freshDbReaderFixture({pending=false,foreign=false,rerun=false,sta
     }
     if(p===root+"/actions/workflows/appfactory-infrastructure-staging.yml/runs"){
       assert.equal(u.searchParams.get("head_sha"),revision);
-      const runs=pending?[run,{...run,id:45,status:"in_progress",conclusion:null}]:duplicate?[run,run]:[run];
+      // A rerun started during the download is only visible in the second listing.
+      const runs=rerun&&listings++>0?[{...run,run_attempt:2}]:pending?[run,{...run,id:45,status:"in_progress",conclusion:null}]:duplicate?[run,run]:[run];
       return response({total_count:runs.length,workflow_runs:runs});
     }
-    if(p===root+"/actions/runs/44")return response({...run,run_attempt:rerun&&detailReads++>0?2:1});
+    if(p===root+"/actions/runs/44")return response(run);
     if(p===root+"/actions/runs/44/attempts/1/jobs")return response({total_count:1,jobs:[job]});
     if(p===root+"/actions/jobs/45")return response(job);
     if(p===root+"/actions/runs/44/artifacts")return response({total_count:1,artifacts:[artifact]});
     if(p===root+"/actions/artifacts/55/zip")return new Response(null,{status:302,headers:{location:"https://fixture.blob.core.windows.net/receipt"}});
     return base.fetcher(input,init);
   };
-  return {revision,fetcher,now:f.now,downloads:()=>downloads,counts:()=>({authorityRequests,baselineRequests})};
+  return {revision,fetcher,now:f.now,downloads:()=>downloads,counts:()=>({authorityRequests,baselineRequests}),requests:()=>({mainReads,total})};
 }
 test("Studio fresh DB reader checks source continuity, exact run attempt and independent pinned journal digest",async()=>{
   const f=await freshDbReaderFixture();
@@ -487,6 +490,17 @@ test("combined Studio DB evidence uses one restricted identity and checks histor
   },f.fetcher);
   assert.equal(result.status,"VERIFIED_FRESH_STAGING_DB_RECEIPT");
   assert.deepEqual(f.counts(),{authorityRequests:1,baselineRequests:1});
+  // main once before and once after the group, whatever the number of reads in it.
+  assert.equal(f.requests().mainReads,2);
+});
+test("combined Studio DB evidence still refuses when main moves during the group",async()=>{
+  const f=await freshDbReaderFixture();let heads=0;
+  const moved=async(input,init)=>String(input).endsWith("/git/ref/heads/main")&&heads++>0?
+    response({object:{sha:"d".repeat(40)}}):f.fetcher(input,init);
+  let ran=false;
+  await assert.rejects(withStudioDbEvidenceReader(f.revision,async()=>"jwt",async()=>{ran=true;return "unused";},moved));
+  assert.equal(ran,true);
+  assert.equal(heads,2);
 });
 
 test("Statecraft uses only its registered organization repository and scoped read token",async()=>{

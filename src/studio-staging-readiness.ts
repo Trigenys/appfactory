@@ -81,7 +81,7 @@ export async function prepareStudioStagingReadiness(revision:string,env:Env){
   return qualifyStudioStagingReadiness(revision,{
     build:sha=>qualifyStudioStagingBuildFromGitHub(sha,env),
     migration:sha=>readStudioMigrationContinuity(sha,jwt),
-    inputs:sha=>withStudioReadAuthority(jwt,token=>prepareStudioStagingReleaseInputs(token,env,sha))
+    inputs:sha=>withStudioReadAuthority(jwt,(token,repository)=>prepareStudioStagingReleaseInputs(token,env,sha,{repository}))
   });
 }
 
@@ -131,8 +131,8 @@ export async function prepareStudioStagingReleaseEvidence(revision:string,env:En
           return {...receipt,sourceConfigSha256:artifact.authority.sourceConfigSha256};
         },
         migration:()=>reader.continuity(),
-        inputs:ref=>reader.inputs(async token=>{
-          resources=await prepareStudioStagingReleaseInputs(token,env,ref);
+        inputs:ref=>reader.inputs(async (token,repository)=>{
+          resources=await prepareStudioStagingReleaseInputs(token,env,ref,{repository,mainPinned:true,config:artifact?.sourceConfig});
           return resources;
         })
       }),

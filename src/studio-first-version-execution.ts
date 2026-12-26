@@ -3,7 +3,7 @@ import type { StagingIdentity } from "./typescript-staging-recipe";
 import type { qualifyStudioStagingReleaseEvidence } from "./studio-staging-readiness";
 import { assembleStudioFirstVersion } from "./studio-first-version-assembly";
 import { coordinateStudioFirstVersion } from "./studio-first-version-coordinator";
-import { qualifyStudioWorkerMarker,readStudioFirstVersionTarget,readStudioUploadedVersionTarget,type StudioTargetProvider } from "./studio-staging-target";
+import { qualifyStudioWorkerMarker,readStudioFirstVersionTarget,readStudioTargetRecheck,readStudioUploadedVersionTarget,type StudioTargetProvider } from "./studio-staging-target";
 import { uploadStudioAssets } from "./studio-staging-assets";
 import { uploadStudioIsolatedVersion } from "./studio-isolated-version-provider";
 import { qualifyStudioFirstVersionApproval } from "./studio-first-version-intent";
@@ -30,7 +30,7 @@ export async function executeStudioFirstVersion(input:{
   /** Receives the exact step and the first safe failure reason. */
   trace?:StudioFirstVersionTrace;
   /** Same target reads, run elsewhere to stay within the request budget. */
-  target?:{empty(marker:unknown):Promise<unknown>;uploaded(marker:unknown,versionId:string):Promise<unknown>};
+  target?:{empty(marker:unknown):Promise<unknown>;recheck(marker:unknown):Promise<unknown>;uploaded(marker:unknown,versionId:string):Promise<unknown>};
 }){
   if(!deps.db||typeof deps.assertAuthorizedAndCurrent!=="function"||!deps.provider.routesReadToken?.trim())return fail();
   const now=deps.now??Date.now;
@@ -39,6 +39,7 @@ export async function executeStudioFirstVersion(input:{
   const marker=structuredClone(input.marker),provider={...deps.provider};
   const approval=structuredClone(input.reviewedApproval);
   const target=deps.target??{empty:(value:unknown)=>readStudioFirstVersionTarget(value,provider),
+    recheck:(value:unknown)=>readStudioTargetRecheck(value,provider),
     uploaded:(value:unknown,versionId:string)=>readStudioUploadedVersionTarget(value,versionId,provider)};
   const fixed=qualifyStudioWorkerMarker(marker);
   const assembled=await atStep(trace,"ASSEMBLY",()=>
@@ -65,7 +66,9 @@ export async function executeStudioFirstVersion(input:{
       return uploaded.assetCount!==assembled.assetCount||uploaded.bytes!==assembled.assetBytes?fail():uploaded;
     });
     // Fresh authority/current revision after the asset transfer, before version creation.
-    await atStep(trace,"TARGET_RECHECK",()=>target.empty(marker));
+    // The full target gate, zone routes included, ran before the assets and runs
+    // again on the created version; this one covers the Worker itself.
+    await atStep(trace,"TARGET_RECHECK",()=>target.recheck(marker));
     await atStep(trace,"BEFORE_VERSION",()=>current("before-version"));
     const receipt=await atStep(trace,"VERSION",()=>uploadStudioIsolatedVersion(assembled,assets.completion,provider));
     await atStep(trace,"UPLOADED_TARGET",()=>target.uploaded(marker,receipt.versionId));

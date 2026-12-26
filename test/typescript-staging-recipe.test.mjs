@@ -462,7 +462,7 @@ test("version plan rejects digest drift, production target and source config mod
 
 
 const targetUrl=data(compile(fs.readFileSync("src/studio-staging-target.ts","utf8")));
-const {qualifyStudioWorkerMarker,qualifyStudioFirstVersionTarget,readStudioFirstVersionTarget,qualifyStudioUploadedVersionTarget,readStudioUploadedVersionTarget}=await import(targetUrl);
+const {qualifyStudioWorkerMarker,qualifyStudioFirstVersionTarget,readStudioFirstVersionTarget,qualifyStudioUploadedVersionTarget,readStudioUploadedVersionTarget,readStudioTargetRecheck}=await import(targetUrl);
 const reservedMarker=()=>({
   schemaVersion:1,provider:"cloudflare-workers",repository:"Trigenys/trigenys-studio",
   environment:"staging",workerName:"trigenys-studio-staging-api",workerId:"12cc1954c77c42a6abba85783de7922a",
@@ -969,7 +969,7 @@ const uploadIntent={workerId:APPROVED.workerId,revision:APPROVED.revision,
 function fakeReads(over={}){
   const calls=[],ok=(name,value)=>async()=>{calls.push(name);return over[name]??{ok:true,value};};
   return {calls,reads:{inputs:ok("inputs",uploadInputs),head:ok("head",APPROVED.revision),
-    current:ok("current",{head:APPROVED.revision,resources}),emptyTarget:ok("emptyTarget",{}),uploadedTarget:ok("uploadedTarget",{})}};
+    current:ok("current",{head:APPROVED.revision,resources}),emptyTarget:ok("emptyTarget",{}),recheckTarget:ok("recheckTarget",{}),uploadedTarget:ok("uploadedTarget",{})}};
 }
 const claims=()=>({exp:Date.now()/1000+600});
 
@@ -981,14 +981,14 @@ test("the one-shot upload stays inside one invocation budget: heavy reads are de
     const run=await operatorWith(async(input,deps)=>{
       for(const phase of ["before-claim","after-claim"])await deps.assertAuthorizedAndCurrent(uploadIntent,phase);
       await deps.target.empty({});await deps.assertAuthorizedAndCurrent(uploadIntent,"before-assets");
-      await deps.target.empty({});await deps.assertAuthorizedAndCurrent(uploadIntent,"before-version");
+      await deps.target.recheck({});await deps.assertAuthorizedAndCurrent(uploadIntent,"before-version");
       await deps.target.uploaded({},firstVersionId);await deps.assertAuthorizedAndCurrent(uploadIntent,"after-version");
       return "done";
     });
     assert.equal(await run(claims(),uploadEnv,f.reads),"done");
   }finally{globalThis.fetch=real;}
   assert.equal(direct,0);
-  assert.deepEqual(f.calls,["inputs","current","head","emptyTarget","head","emptyTarget","current","uploadedTarget","current"]);
+  assert.deepEqual(f.calls,["inputs","emptyTarget","head","recheckTarget","current","uploadedTarget","head"]);
   // Caller authentication 1, asset session 1, version creation at most 2.
   assert.ok(1+f.calls.length+1+maxBuckets+2<50);
   assert.ok(1+f.calls.length<32);
@@ -997,17 +997,18 @@ test("the one-shot upload stays inside one invocation budget: heavy reads are de
 test("execution delegates every target read and reports the exact failing step through recovery",async()=>{
   const f=await executionFixture(),trace={step:"GATE"},seen=[];
   try{
-    const error=Object.assign(Error("STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED"),{check:"ZONES",failure:"DENIED"});
+    const error=Object.assign(Error("STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED"),{check:"VERSIONS",failure:"DENIED"});
     await assert.rejects(executeStudioFirstVersion(f.input,{...f.deps,trace,target:{
-      empty:async()=>{seen.push("empty");if(seen.length===2)throw error;},
+      empty:async()=>{seen.push("empty");},
+      recheck:async()=>{seen.push("recheck");throw error;},
       uploaded:async()=>{seen.push("uploaded");}}}),/STUDIO_VERSION_RECOVERY_REQUIRED/);
-    assert.deepEqual(seen,["empty","empty"]);
-    assert.deepEqual(trace,{step:"TARGET_RECHECK",reason:"STUDIO_TARGET_ZONES_DENIED"});
+    assert.deepEqual(seen,["empty","recheck"]);
+    assert.deepEqual(trace,{step:"TARGET_RECHECK",reason:"STUDIO_TARGET_VERSIONS_DENIED"});
   }finally{f.ledger.sqlite.close();}
 });
 
 test("refusals name step and broker constant, never free text, and stale or changed reads still block",async()=>{
-  const refuse=async(over,execute=async(_i,d)=>d.assertAuthorizedAndCurrent(uploadIntent,"before-claim"),env=uploadEnv)=>{
+  const refuse=async(over,execute=async(_i,d)=>d.assertAuthorizedAndCurrent(uploadIntent,"before-version"),env=uploadEnv)=>{
     const run=await operatorWith(execute);
     try{await run(claims(),env,fakeReads(over).reads);}catch(e){return [e.message,e.step,e.reason];}
     assert.fail("must refuse");
@@ -1015,6 +1016,9 @@ test("refusals name step and broker constant, never free text, and stale or chan
   assert.deepEqual(await refuse({inputs:{ok:false,code:"STUDIO_QUALIFICATION_DATABASE_UNAVAILABLE"}}),
     ["STUDIO_FIRST_VERSION_UPLOAD_UNQUALIFIED","INPUTS","STUDIO_QUALIFICATION_DATABASE_UNAVAILABLE"]);
   assert.equal((await refuse({current:{ok:true,value:{head:"0".repeat(40),resources}}}))[0],"STUDIO_STAGING_REVISION_STALE");
+  for(const phase of ["before-assets","after-version"])
+    assert.equal((await refuse({head:{ok:true,value:"0".repeat(40)}},async(_i,d)=>d.assertAuthorizedAndCurrent(uploadIntent,phase)))[0],
+      "STUDIO_STAGING_REVISION_STALE");
   for(const key of Object.keys(resources))
     assert.equal((await refuse({current:{ok:true,value:{head:APPROVED.revision,resources:{...resources,[key]:"changed"}}}}))[0],
       "STUDIO_FIRST_VERSION_APPROVAL_UNQUALIFIED");
@@ -1036,34 +1040,58 @@ test("internal reader is closed by default, takes no target and returns no crede
     .replace('from "./studio-staging-target"','from "'+targetUrl+'"')
     .replace('from "./studio-upload-gate"','from "'+uploadGateUrl+'"')
     .replace('from "./studio-first-version-refusal"','from "'+refusalUrl+'"')));
-  const all=r=>Promise.all([r.inputs(),r.resources(),r.head(),r.current(),r.emptyTarget({}),r.uploadedTarget({},firstVersionId)]);
+  const all=r=>Promise.all([r.inputs(),r.recheckTarget({}),r.head(),r.current(),r.emptyTarget({}),r.uploadedTarget({},firstVersionId)]);
   for(const result of await all(new StudioFirstVersionReader({},{...uploadEnv,STUDIO_FIRST_VERSION_UPLOAD_ENABLED:undefined})))
     assert.deepEqual(result,{ok:false,code:"STUDIO_FIRST_VERSION_UPLOAD_DISABLED"});
   const open=await all(new StudioFirstVersionReader({},uploadEnv));
   assert.ok(open.every(result=>result.ok===false));
   assert.doesNotMatch(JSON.stringify(open),/fixture|secret/);
   assert.equal(StudioFirstVersionReader.prototype.inputs.length,0);
-  assert.equal(StudioFirstVersionReader.prototype.resources.length,0);
   assert.equal(StudioFirstVersionReader.prototype.current.length,0);
 });
 
-test("inputs read the resource preflight in a separate invocation and keep its refusal",async()=>{
-  const stub=data("export class WorkerEntrypoint{constructor(ctx,env){this.ctx=ctx;this.env=env;}}"+
-    "export const prepareStudioFirstVersionExecutionInputs=async(_r,_a,_e,isolated)=>({resources:await isolated()});"+
-    ["createGitHubAppJwt","withStudioReadAuthority","prepareStudioStagingReleaseInputs",
-      "repositoryByFullName","getRepositoryHeadSha"].map(n=>"export const "+n+"=async()=>{throw Error('REACHED');};").join(""));
-  const {StudioFirstVersionReader}=await import(data(compile(fs.readFileSync("src/studio-first-version-reader.ts","utf8"))
-    .replace(/from "(?:cloudflare:workers|\.\/(?:github|roadmap-reader|studio-staging-release-preflight|studio-first-version-inputs|hyperdrive|idempotency))"/g,'from "'+stub+'"')
-    .replace('from "./studio-approved-first-version"','from "'+approvedUrl+'"')
-    .replace('from "./studio-staging-target"','from "'+targetUrl+'"')
-    .replace('from "./studio-upload-gate"','from "'+uploadGateUrl+'"')
-    .replace('from "./studio-first-version-refusal"','from "'+refusalUrl+'"')));
-  let calls=0;
-  const reader=result=>new StudioFirstVersionReader({exports:{StudioFirstVersionReader:{resources:async()=>{calls++;return result;}}}},uploadEnv);
-  assert.deepEqual(await reader({ok:true,value:{id:1}}).inputs(),{ok:true,value:{resources:{id:1}}});
-  assert.equal(calls,1);
-  assert.deepEqual(await reader({ok:false,code:"STUDIO_STAGING_REVISION_STALE"}).inputs(),{ok:false,code:"STUDIO_STAGING_REVISION_STALE"});
-  // Inside inputs, a supplied isolated read replaces the in-invocation one.
-  assert.match(fs.readFileSync("src/studio-first-version-inputs.ts","utf8").replace(/\s+/g," "),
-    /isolatedResources\?await isolatedResources\(\): await reader\.inputs\(token=>prepareStudioStagingReleaseInputs/);
+test("reads already done at the same revision are handed over, never requested twice",async()=>{
+  const calls=globalThis.__preflightCalls=[],config=studioConfig(),bytes=Buffer.from(JSON.stringify(config));
+  const names=(list)=>list.map(n=>"export const "+n+"=(...a)=>globalThis.__preflight."+n+"(...a);").join("");
+  const real=await import(idempotencyModule);
+  const file=value=>({encoding:"base64",content:Buffer.from(JSON.stringify(value)).toString("base64"),sha:"b".repeat(40)});
+  const repository={name:"trigenys-studio",full_name:identity.repository,html_url:"",default_branch:"main"};
+  globalThis.__preflight={sha256Hex:real.sha256Hex,
+    getRepositoryHeadSha:async()=>{calls.push("head");return releaseRevision;},
+    repositoryByFullName:async()=>{calls.push("repository");return repository;},
+    readGitHubFile:async(_t,_r,path)=>{const isConfig=path.endsWith("wrangler.staging.jsonc");calls.push(isConfig?"config":"marker");return file(isConfig?config:{});},
+    qualifyStudioStagingHyperdriveBeforeRelease:async()=>{calls.push("hyperdrive");return identity.hyperdriveId;},
+    qualifyOwnedStudioStagingR2BeforeRelease:async()=>{calls.push("r2");return identity.mediaBucket;}};
+  try{
+    const {prepareStudioStagingReleaseInputs}=await import(data(compile(preflightSource)
+      .replace('from "./idempotency"','from "'+data(names(["getRepositoryHeadSha","sha256Hex"]))+'"')
+      .replace('from "./hyperdrive"','from "'+data(names(["repositoryByFullName","readGitHubFile","qualifyStudioStagingHyperdriveBeforeRelease"]))+'"')
+      .replace('from "./r2-provisioning"','from "'+data(names(["qualifyOwnedStudioStagingR2BeforeRelease"])+'export const STUDIO_R2_MARKER_PATH="marker.json";')+'"')
+      .replace('from "./typescript-staging-recipe"','from "'+stagingRecipeModule+'"')));
+    const alone=await prepareStudioStagingReleaseInputs("t",{},releaseRevision);
+    assert.deepEqual(calls.splice(0),["repository","head","config","marker","hyperdrive","r2","head"]);
+    const known=await prepareStudioStagingReleaseInputs("t",{},releaseRevision,
+      {repository,mainPinned:true,config:{sha:"b".repeat(40),bytes:new Uint8Array(bytes)}});
+    assert.deepEqual(calls.splice(0),["marker","hyperdrive","r2"]);
+    assert.deepEqual(known,alone);
+    // A known repository alone never removes the checks of main.
+    await prepareStudioStagingReleaseInputs("t",{},releaseRevision,{repository});
+    assert.deepEqual(calls,["head","config","marker","hyperdrive","r2","head"]);
+  }finally{delete globalThis.__preflight;delete globalThis.__preflightCalls;}
+});
+test("second look at the target covers the Worker without claiming the zone inventory",async()=>{
+  const f=firstTargetProvider();
+  const r=await readStudioTargetRecheck(reservedMarker(),f.env);
+  assert.equal(r.status,"STUDIO_EMPTY_WORKER_RECHECKED_ONLY");
+  assert.equal(r.zoneRoutesChecked,false);
+  assert.equal("publicIngressVerifiedAbsent" in r,false);
+  assert.equal(f.calls.length,7);
+  assert.ok(f.calls.every(url=>!url.includes("/zones")));
+  await assert.rejects(readStudioTargetRecheck(reservedMarker(),firstTargetProvider(targetObservation(),{drift:true}).env),
+    /STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
+  for(const change of [o=>o.versions.result=[{id:firstVersionId}],o=>o.worker.subdomain.previews_enabled=true,
+    o=>o.domains.result=[{}],o=>o.schedules.result={schedules:[{}]}]){
+    const o=targetObservation();change(o);
+    await assert.rejects(readStudioTargetRecheck(reservedMarker(),firstTargetProvider(o).env),/STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED/);
+  }
 });

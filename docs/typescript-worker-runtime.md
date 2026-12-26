@@ -321,7 +321,16 @@ The cb9251c candidate above was never uploaded and is superseded: Studio main ad
 
 Upload run 52014868134 was refused before any claim or provider write. Local reproduction counted 67 outgoing requests before the claim, against 49 for the qualification that passes. The route now calls `StudioFirstVersionReader`, an entrypoint of this same Worker reached through `ctx.exports`, so each read group has its own request budget.
 
-Measured per invocation, with 20 zones: inputs 41, resources 16, current 16, head 5, target 28; main 13 plus one per asset bucket (16 at most). One upload uses 11 invocations.
+Measured per invocation, with 20 zones and 16 asset buckets: inputs 39, current 13, head 4, full target 28, target recheck 7, main 27. One upload makes 142 requests in 8 invocations, main included.
+
+| Moment | What is checked |
+| --- | --- |
+| Before the claim | complete evidence, resources and markers, with main read before and after the group |
+| Before the assets | full target gate, zone routes included, then main |
+| Before the version | Worker state again, then main, resources and config digests again |
+| After the version | full target gate, zone routes included, then main |
+
+Two checks are deliberately lighter than before. Just before the version, the per-zone route inventory is not repeated: it ran before the assets and runs again afterwards. After the version, resources are not requalified: a change could no longer be prevented.
 
 The reader has no public route, accepts no repository, revision or credential, writes nothing, returns no token and checks `STUDIO_FIRST_VERSION_UPLOAD_ENABLED` in every method. The main invocation still owns approval, comparison, claim and writes. If the budget turned out to be shared across these invocations, the reads would fail before the claim.
 
