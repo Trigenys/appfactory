@@ -94,6 +94,21 @@ jobs:
           "$ap" -i localhost, -c local playbooks/audit-runtime.yml --limit localhost -e approved_host_id=localhost --check | tee "$RUNNER_TEMP/runtime-audit.log"
           grep -E 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/runtime-audit.log"
           grep -F 'cgroup2fs' "$RUNNER_TEMP/runtime-audit.log"
+      - name: Qualify redacted security audit on disposable runner
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          "$ap" -i localhost, playbooks/audit-security.yml --syntax-check
+          args=(-i localhost, -c local playbooks/audit-security.yml --limit localhost -e approved_host_id=localhost -e security_audit_approved=true)
+          if "$ap" "${args[@]}" > "$RUNNER_TEMP/security-denied.log" 2>&1; then exit 1; fi
+          grep -F 'Require approved single host and check mode' "$RUNNER_TEMP/security-denied.log"
+          if "$ap" -i localhost, -c local playbooks/audit-security.yml --limit localhost --check -e approved_host_id=localhost > "$RUNNER_TEMP/security-unapproved.log" 2>&1; then exit 1; fi
+          grep -F 'Require approved single host and check mode' "$RUNNER_TEMP/security-unapproved.log"
+          "$ap" "${args[@]}" --check | tee "$RUNNER_TEMP/security-audit.log"
+          grep -E 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/security-audit.log"
+          grep -F 'not_qualified' "$RUNNER_TEMP/security-audit.log"
+          python3 -m unittest discover -s tools -p 'test_security_audit.py' -v
       - name: Test resource admission policy
         run: python3 -m unittest discover -s tools -p 'test_resource_*.py' -v
 

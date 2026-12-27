@@ -1,0 +1,26 @@
+---
+- name: Collect redacted security baseline without changing controls
+  hosts: all
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require approved single host and check mode
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - ansible_check_mode
+          - security_audit_approved | default(false) | bool
+    - name: Run bounded observation script (temporary transfer only)
+      ansible.builtin.script:
+        cmd: ../tools/security_audit.py
+        executable: /usr/bin/python3
+      register: security_observation
+      changed_when: false
+      check_mode: false
+      no_log: true
+    - name: Report allowlisted observation to local operator
+      ansible.builtin.debug:
+        msg: "{{ security_observation.stdout | from_json }}"

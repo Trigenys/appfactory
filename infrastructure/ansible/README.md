@@ -18,3 +18,17 @@ ANSIBLE_HOST_KEY_CHECKING=True ansible-playbook -i /path/to/local-inventory.yml 
 Acceptance: one explicitly selected host, Ubuntu 24.04, cgroups v2, no failed units; compare observed resources against registry. Output is operator-local, not a public CI artifact. This is not a security certification or permission to deploy workloads. SSH host key verification, firewall, non-root access, unattended upgrades and private networking remain separate gates.
 
 Rollback: no persistent configuration is intended; stop the audit on failure. No automatic apply or CI deployment is introduced.
+
+## SEC-01: security observation (issue #328)
+
+RAIDER: use existing Linux/Ansible inspection primitives; assess [Lynis](https://github.com/CISOfy/lynis) and [its Ansible integration](https://github.com/CISOfy/lynis-ansible) for deeper reviewed checks instead of reinventing a host scanner. No agent installed during adoption.
+
+Run locally with a reviewed inventory and verified host key. Operator explicitly selects one host; no privilege escalation is introduced. Existing root access, if used, must already be authorized. Ansible transfers a temporary script; this is not forensic acquisition.
+
+```sh
+ansible-playbook -i /path/to/local-inventory.yml playbooks/audit-security.yml \
+  --limit trg-hostbrr-01 --check \
+  -e approved_host_id=trg-hostbrr-01 -e security_audit_approved=true
+```
+
+The output contains allowlisted observations of global SSH settings, wildcard listener ports (not actual exposure), local firewall visibility, auditd kernel status, clock sync, selected service states and persistence-directory counts. Unknown is not success. No raw service logs, process arguments, keys, client data or IPs are intentionally emitted. Keep output private; do not attach real VPS output to GitHub. A compromised host may forge observations. No security compliance verdict; provider firewall, Docker exposure/privileges, account/SSH Match contexts, integrity and remote evidence remain to be reviewed. Do not change production settings based solely on this report.
