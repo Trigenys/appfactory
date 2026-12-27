@@ -32,3 +32,12 @@ ansible-playbook -i /path/to/local-inventory.yml playbooks/audit-security.yml \
 ```
 
 The output contains allowlisted observations of global SSH settings, wildcard listener ports (not actual exposure), local firewall visibility, auditd kernel status, clock sync, selected service states and persistence-directory counts. Unknown is not success. No raw service logs, process arguments, keys, client data or IPs are intentionally emitted. Keep output private; do not attach real VPS output to GitHub. A compromised host may forge observations. No security compliance verdict; provider firewall, Docker exposure/privileges, account/SSH Match contexts, integrity and remote evidence remain to be reviewed. Do not change production settings based solely on this report.
+
+### Security qualification increments (offline only)
+
+- [SEC-02 hardening review](SECURITY-HARDENING-PLAN.md)
+- [SEC-03 detector qualification](SECURITY-DETECTOR-QUALIFICATION.md)
+- [SEC-04 evidence integrity](SECURITY-EVIDENCE-OFFLINE.md) and [evidence contract](SECURITY-EVIDENCE-CONTRACT.md)
+- [SEC-07 security-first admission](SECURITY-ADMISSION.md)
+
+These are offline reference controls, not a live hardening rollout, detector deployment, authenticated evidence pipeline, or an active IRO integration. Qualification and human review remain required.
