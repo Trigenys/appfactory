@@ -11,7 +11,6 @@ import { issueDatabaseLease, DatabaseLeaseError } from "./database-lease";
 import { authenticateStudioBuildQualification,authenticateStudioFirstVersionUpload } from "./auth";
 import { executeApprovedStudioFirstVersion } from "./studio-first-version-operator";
 import { StudioFirstVersionRefusal } from "./studio-first-version-refusal";
-import type { StudioFirstVersionReads } from "./studio-first-version-reader";
 import { qualifyStudioStagingBuildFromGitHub } from "./studio-staging-build-reader";
 import { StudioQualificationPhaseError, prepareStudioStagingReadiness, prepareStudioStagingReleaseEvidence } from "./studio-staging-readiness";
 import { hasEmptyRequestBody } from "./empty-request-body";
@@ -1194,7 +1193,7 @@ async function generateOpenPage(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     let infrastructureClaims: GitHubOidcClaims | null = null;
 
@@ -1520,9 +1519,7 @@ export default {
       try{
         const claims=await authenticateStudioFirstVersionUpload(request,env);
         if(!await hasEmptyRequestBody(request))return receipt({error:"STUDIO_FIRST_VERSION_BODY_FORBIDDEN"},400);
-        // Loopback binding to this same Worker: no configuration, no credential.
-        const {StudioFirstVersionReader}=(ctx as unknown as {exports:{StudioFirstVersionReader:StudioFirstVersionReads}}).exports;
-        return receipt(await executeApprovedStudioFirstVersion(claims,env,StudioFirstVersionReader),200);
+        return receipt(await executeApprovedStudioFirstVersion(claims,env),200);
       }catch(error){
         if(error instanceof AuthenticationError)return receipt({error:error.code},error.status);
         if(error instanceof StudioFirstVersionRefusal)
@@ -1668,5 +1665,4 @@ export default {
 export { SeoGitHubBroker } from "./seo-github-broker";
 export { RoadmapBroker } from "./roadmap-broker";
 
-export { StudioFirstVersionReader } from "./studio-first-version-reader";
 export { WorkflowBroker } from "./workflow-broker";

@@ -247,11 +247,11 @@ test("unexpected trigger from workflow listing fails closed",async()=>{
 });
 
 
-function studioBuildFixture({grant=true,write=false,drift=false,foreign=false,badRedirect=false,wrongWorkflow=false,foreignRun=false,missing=false}={}){
+function studioBuildFixture({grant=true,write=false,drift=false,foreign=false,badRedirect=false,wrongWorkflow=false,foreignRun=false,missing=false,event="push",pullRequest=false}={}){
   const revision="a".repeat(40), repository={id:123,full_name:"Trigenys/trigenys-studio",default_branch:"main"};
   const path="/repos/"+repository.full_name;
   const bytes=new Uint8Array([1,2,3,4]);
-  const run={id:44,run_attempt:1,event:"push",head_sha:revision,head_branch:"main",path:".github/workflows/staging-build-evidence.yml",status:"completed",conclusion:"success",repository,head_repository:repository};
+  const run={id:44,run_attempt:1,event,head_sha:revision,head_branch:"main",path:".github/workflows/staging-build-evidence.yml",status:"completed",conclusion:"success",repository,head_repository:repository};
   const artifact={id:55,name:"studio-staging-build-44-1",size_in_bytes:bytes.length,expired:false,expires_at:"2026-12-11T00:00:00Z",digest:"sha256:"+"b".repeat(64),workflow_run:{id:44,repository_id:123,head_repository_id:foreign?999:123,head_sha:revision,head_branch:"main"}};
   let heads=0;const calls=[];
   const file=(contents,sha)=>response({type:"file",encoding:"base64",content:Buffer.from(contents).toString("base64"),sha});
@@ -281,7 +281,8 @@ function studioBuildFixture({grant=true,write=false,drift=false,foreign=false,ba
     }
     if(url.pathname===path+"/actions/workflows/staging-build-evidence.yml/runs"){
       assert.equal(url.searchParams.get("head_sha"),revision);assert.equal(url.searchParams.get("branch"),"main");assert.equal(url.searchParams.get("status"),"success");
-      const list=url.searchParams.get("event")==="push"&&!missing?[foreignRun?{...run,head_repository:{...repository,id:999}}:run]:[];
+      const list=missing?[]:[foreignRun?{...run,head_repository:{...repository,id:999}}:run];
+      if(pullRequest)list.unshift({...run,id:99,event:"pull_request"});
       return response({total_count:list.length,workflow_runs:list});
     }
     if(url.pathname===path+"/actions/runs/44/artifacts"){
@@ -304,6 +305,20 @@ test("Studio evidence reader pins source revision and shares bounded read-only a
   assert.deepEqual(result.bytes,f.bytes);
   assert.equal(f.calls.filter(c=>c.method==="POST").length,1);
   assert.equal(f.calls.filter(c=>c.host==="fixture.blob.core.windows.net").length,1);
+});
+test("Studio evidence reader lists runs once and never selects a pull request run of the same revision",async()=>{
+  const at=Date.parse("2026-12-04T00:00:00Z"),runs=c=>c.path.endsWith("/staging-build-evidence.yml/runs");
+  for(const options of [{},{event:"workflow_dispatch"},{pullRequest:true}]){
+    const f=studioBuildFixture(options);
+    const result=await readStudioBuildEvidence(f.revision,async()=>"jwt-fixture",f.fetcher,at);
+    assert.equal(result.authority.run.id,44);
+    assert.equal(f.calls.filter(runs).length,1);
+  }
+  for(const event of ["pull_request","schedule"]){
+    const f=studioBuildFixture({event});
+    await assert.rejects(readStudioBuildEvidence(f.revision,async()=>"jwt-fixture",f.fetcher,at));
+    assert.ok(f.calls.every(c=>c.host==="api.github.com"));
+  }
 });
 test("Studio evidence reader fails closed on missing grants, drift, foreign artifact, foreign run and unapproved workflow",async()=>{
   for(const options of [{grant:false},{write:true},{drift:true},{foreign:true},{badRedirect:true},{wrongWorkflow:true},{foreignRun:true},{missing:true}]){

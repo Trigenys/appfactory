@@ -34,6 +34,14 @@ function emptyEnvelope(v:unknown){
   const e=obj(v);
   return e.success===true&&empty(e.result);
 }
+function onlyVersion(v:unknown,expectedVersionId:string){
+  ensure(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(expectedVersionId));
+  const page=obj(v),info=obj(page.result_info);
+  ensure(page.success===true&&Array.isArray(page.result)&&page.result.length===1&&
+    info.page===1&&info.count===1&&info.total_count===1);
+  const version=obj((page.result as unknown[])[0]);
+  ensure(version.id===expectedVersionId&&version.number===1);
+}
 function qualifyIsolatedTarget(marker:unknown,observation:TargetObservation,expectedVersionId?:string){
   qualifyStudioWorkerMarker(marker);
   const w=obj(observation.worker),subdomain=obj(w.subdomain),refs=obj(w.references),obs=obj(w.observability);
@@ -43,14 +51,7 @@ function qualifyIsolatedTarget(marker:unknown,observation:TargetObservation,expe
   ensure(Object.keys(refs).length===referenceKinds.length&&referenceKinds.every(k=>empty(refs[k])));
   ensure(emptyPage(observation.previews));
   if(expectedVersionId===undefined)ensure(emptyPage(observation.versions));
-  else{
-    ensure(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(expectedVersionId));
-    const page=obj(observation.versions),info=obj(page.result_info);
-    ensure(page.success===true&&Array.isArray(page.result)&&page.result.length===1&&
-      info.page===1&&info.count===1&&info.total_count===1);
-    const version=obj((page.result as unknown[])[0]);
-    ensure(version.id===expectedVersionId&&version.number===1);
-  }
+  else onlyVersion(observation.versions,expectedVersionId);
   const schedules=obj(observation.schedules);
   ensure(schedules.success===true&&empty(obj(schedules.result).schedules));
   ensure(emptyEnvelope(observation.triggers)&&emptyEnvelope(observation.domains));
@@ -80,7 +81,9 @@ export class StudioTargetReadError extends Error{
     super("STUDIO_FIRST_VERSION_TARGET_UNQUALIFIED");this.name="StudioTargetReadError";
   }
 }
-async function readTarget<T>(marker:unknown,env:StudioTargetProvider,qualify:(observation:TargetObservation)=>T):Promise<T>{
+type TargetRead=(check:StudioTargetCheck,path:string)=>Promise<Record<string,unknown>>;
+const VERSIONS_PATH="/workers/workers/"+WORKER_ID+"/versions?page=1&per_page=100";
+async function withTarget<T>(marker:unknown,env:StudioTargetProvider,use:(read:TargetRead,account:string,inventory:()=>void)=>Promise<T>):Promise<T>{
   let stage:StudioTargetCheck="MARKER";
   try{
     qualifyStudioWorkerMarker(marker);
@@ -88,7 +91,7 @@ async function readTarget<T>(marker:unknown,env:StudioTargetProvider,qualify:(ob
     ensure(/^[a-f0-9]{32}$/.test(env.accountId)&&typeof env.apiToken==="string"&&env.apiToken.trim().length>0);
     const base="https://api.cloudflare.com/client/v4";
     const account="/accounts/"+env.accountId;
-    async function read(check:StudioTargetCheck,path:string){
+    const read:TargetRead=async(check,path)=>{
       stage=check;
       // No fallback or retry with another credential after a refusal.
       let res:Response;
@@ -111,17 +114,34 @@ async function readTarget<T>(marker:unknown,env:StudioTargetProvider,qualify:(ob
         const envelope=obj(JSON.parse(raw));ensure(envelope.success===true);return envelope;
       }catch{throw new StudioTargetReadError(check,"RESPONSE_INVALID");}
       finally{await reader.cancel().catch(()=>undefined);reader.releaseLock();}
-    }
+    };
+    return await use(read,account,()=>{stage="INVENTORY";});
+  }catch(error){if(error instanceof StudioTargetReadError)throw error;throw new StudioTargetReadError(stage,"INVARIANT");}
+}
+
+async function readTarget<T>(marker:unknown,env:StudioTargetProvider,qualify:(observation:TargetObservation)=>T):Promise<T>{
+  return withTarget(marker,env,async(read,account,inventory)=>{
     const workerPath=account+"/workers/workers/"+WORKER_ID;
     const worker=(await read("WORKER",workerPath)).result;
-    const versions=await read("VERSIONS",workerPath+"/versions?page=1&per_page=100");
+    const versions=await read("VERSIONS",account+VERSIONS_PATH);
     const previews=await read("PREVIEWS",workerPath+"/previews?page=1&per_page=100");
     const schedules=await read("SCHEDULES",account+"/workers/scripts/"+WORKER+"/schedules");
     const triggers=await read("TRIGGERS",account+"/builds/workers/"+WORKER_ID+"/triggers");
     const domains=await read("DOMAINS",account+"/workers/domains?service="+WORKER);
-    stage="INVENTORY";
+    inventory();
     return qualify({worker,versions,previews,schedules,triggers,domains});
-  }catch(error){if(error instanceof StudioTargetReadError)throw error;throw new StudioTargetReadError(stage,"INVARIANT");}
+  });
+}
+
+/** One read each, for the inactive upload only. A Worker without any version has
+ * nothing deployed, and creating one with deploy=false changes no route, domain,
+ * schedule or subdomain. Neither reads those settings, so neither replaces the
+ * complete readers below, which any activation must run first. */
+export async function readStudioNoVersion(marker:unknown,env:StudioTargetProvider){
+  return withTarget(marker,env,async(read,account)=>{ensure(emptyPage(await read("VERSIONS",account+VERSIONS_PATH)));});
+}
+export async function readStudioOnlyVersion(marker:unknown,versionId:string,env:StudioTargetProvider){
+  return withTarget(marker,env,async(read,account)=>onlyVersion(await read("VERSIONS",account+VERSIONS_PATH),versionId));
 }
 
 export async function readStudioFirstVersionTarget(marker:unknown,env:StudioTargetProvider){

@@ -507,18 +507,14 @@ async function readStudioBuildEvidenceWithAuthority(revision:string,authority:St
   if(workflow.sha!==STUDIO_BUILD_APPROVED_BLOB)throw new ReadError("invalid");
   const config=await readFile("services/api/wrangler.staging.jsonc",65536);
   const lock=await readFile("package-lock.json",1_000_000);
-  const runs:Record<string,unknown>[]=[];
-  const seen=new Set<number>();
-  for(const event of ["push","workflow_dispatch"]){
-    const response=await request(fetcher,token,path+"/actions/workflows/staging-build-evidence.yml/runs?branch=main&event="+event+"&head_sha="+revision+"&status=success&per_page=5");
-    const list=object(response.data);
-    if(response.next||!Array.isArray(list.workflow_runs)||list.workflow_runs.length>5||list.total_count!==list.workflow_runs.length)throw new ReadError("invalid");
-    for(const raw of list.workflow_runs){
-      const run=object(raw);
-      if(!positiveId(run.id)||seen.has(run.id)||run.event!==event||run.head_sha!==revision)throw new ReadError("invalid");
-      seen.add(run.id);runs.push(run);
-    }
-  }
+  // One list for both accepted events. A pull request run of the same revision is
+  // listed too and is never evidence: it is set aside, not selected.
+  const response=await request(fetcher,token,path+"/actions/workflows/staging-build-evidence.yml/runs?branch=main&head_sha="+revision+"&status=success&per_page=10");
+  const list=object(response.data);
+  if(response.next||!Array.isArray(list.workflow_runs)||list.workflow_runs.length>10||list.total_count!==list.workflow_runs.length)throw new ReadError("invalid");
+  const all=list.workflow_runs.map(raw=>object(raw));
+  if(all.some(r=>!positiveId(r.id)||r.head_sha!==revision)||new Set(all.map(r=>r.id)).size!==all.length)throw new ReadError("invalid");
+  const runs=all.filter(r=>r.event==="push"||r.event==="workflow_dispatch");
   runs.sort((a,b)=>Number(b.id)-Number(a.id));
   const selected=runs[0];
   if(!selected||!positiveId(selected.id)||!positiveId(selected.run_attempt))throw new ReadError("unavailable");
