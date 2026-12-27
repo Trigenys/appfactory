@@ -86,7 +86,7 @@ send() {
   printf '{"event":"%s","seq":%d,"password":"SYNTHETIC_NEVER_FORWARD"}\n' "$event" "$seq" |
     timeout --kill-after=5s 45s docker run --name "$sender" -i "${flags[@]}" \
       --network "container:$receiver" -v "$tmp/$bundle:/lab:ro" "$image" \
-      --require-healthy --config /lab/vector.toml
+      --require-healthy=true --config /lab/vector.toml
 }
 send trusted before_negative 1 > "$tmp/trusted-before.log" 2>&1 || { cat "$tmp/trusted-before.log" >&2; exit 1; }
 # Both structurally valid, locally generated client configurations must fail the
