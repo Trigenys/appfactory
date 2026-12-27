@@ -109,7 +109,9 @@ jobs:
           grep -E 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/security-audit.log"
           grep -F 'not_qualified' "$RUNNER_TEMP/security-audit.log"
           python3 -m unittest discover -s tools -p 'test_security_*.py' -v
-          python3 -m unittest discover -s tools -p 'test_evidence_manifest.py' -v
+          python3 -m unittest discover -s tools -p 'test_evidence_*.py' -v
+          python3 -m unittest discover -s tools -p 'test_custody_record.py' -v
+          python3 tools/security_exercise.py
       - name: Test resource admission policy
         run: python3 -m unittest discover -s tools -p 'test_resource_*.py' -v
 

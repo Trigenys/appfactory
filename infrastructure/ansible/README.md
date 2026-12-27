@@ -41,3 +41,12 @@ The output contains allowlisted observations of global SSH settings, wildcard li
 - [SEC-07 security-first admission](SECURITY-ADMISSION.md)
 
 These are offline reference controls, not a live hardening rollout, detector deployment, authenticated evidence pipeline, or an active IRO integration. Qualification and human review remain required.
+
+### Further SecOps offline qualification
+
+- [SEC-04 off-host transport and continuity](SECURITY-EVIDENCE-DELIVERY.md)
+- [SEC-05 isolated decoy review](SECURITY-DECOY-QUALIFICATION.md)
+- [SEC-06 incident response and custody](SECURITY-INCIDENT-RESPONSE.md)
+- [SEC-08 controlled exercises](SECURITY-EXERCISES.md)
+
+All eight SEC workstreams now have reference deliverables, not operational qualification. Next gate: reproducible isolated lab deployment of reviewed upstream tools, independent authenticated collector/storage and recovery tests; no production change before measured qualification and explicit review.
