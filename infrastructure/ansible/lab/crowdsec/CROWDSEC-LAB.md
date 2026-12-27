@@ -1,22 +1,30 @@
 # CrowdSec isolated SSH parser lab
 
-This executable is the first **real upstream engine** qualification step, not a replacement IDS. The script pulls the official CrowdSec v1.8.3 immutable multi-platform manifest, selects linux/amd64, and runs its embedded, prebuilt Linux/SSHD collection inside an ephemeral Docker container. It bypasses the normal entrypoint and does not start the LAPI, bouncer, remediation, or perform Hub updates. The actual `cscli explain` implementation executes the CrowdSec engine in replay mode with `-no-api`.
+This is a real upstream parser/routing qualification, not a replacement IDS. It pulls the official pinned v1.8.3 Linux/amd64 image, bypasses the normal entrypoint and reuses its preloaded Linux/SSH Hub items.
 
 ## Run on disposable Linux/amd64 CI
 
 ```sh
-bash infrastructure/ansible/lab/run-crowdsec.sh
+bash infrastructure/ansible/lab/crowdsec/run-crowdsec.sh
 ```
 
-A read-only image pull from GHCR is needed; the engine runs with `--network none`, no host mounts, no ports, no Linux capabilities, no-new-privileges, and CPU/RAM/PID ceilings. All fixture text is synthetic (RFC 5737 TEST-NET-1 source IP); no login attempts or live log collection. Container data is discarded. Do not use production credentials or an existing CrowdSec volume.
+Only the image pull needs network access. The runtime container has no external network, no mapped ports, no host mounts, no extra capabilities and no-new-privileges; CPU/RAM/PID ceilings apply. A temporary local API (LAPI) binds only to 127.0.0.1:8080 **inside** that isolated container, with no log-processing agent or central API (-no-cs -no-capi). Its credentials are generated in the disposable container, never exported. Metrics/profiling and CAPI configuration are disabled. Readiness requires authenticated `cscli lapi status`, and the API is terminated and the whole container discarded on exit.
 
-The positive SSH fixture must match the bundled `crowdsecurity/sshd-logs` parser and route to `crowdsecurity/ssh-bf`. The successful-auth negative fixture must not match either; output or engine failure blocks qualification. This exercises routing, not scenario threshold/overflow, real SSH acquisition, external evidence, runtime load, or remediation. It does not set SEC-07 production qualification. Before piloting, test a threshold/alert fixture, source provenance, version compatibility, false positives, collector continuity, and measured resource overhead.
+## Failure analysis and corrective design
 
-## Upstream verification
+GitHub job 161157611682 reached v1.8.3, then failed when `cscli explain` ran CrowdSec. The detailed child diagnostic was inadvertently redirected to a temporary file and lost at container removal. The exact v1.8.3 source confirms explain uses `-no-api` but CrowdSec's `InitLAPIClient` eagerly calls `AuthenticateWatcher` against its configured LAPI endpoint. A staged image without LAPI cannot authenticate. This version explicitly supplies the isolated loopback API and always emits synthetic fixture replay diagnostics on failure. CI must verify the corrected run; no unobserved success is claimed.
 
-- Registry: https://github.com/crowdsecurity/crowdsec/pkgs/container/crowdsec (official v1.8.3 multi-architecture SHA-256 `37c8e8120838a18e1e27e1cd175764018143121972f3934ae801129fcc3c3c42`)
-- Baked Linux/whitelist collection and staging paths: https://github.com/crowdsecurity/crowdsec/blob/v1.8.3/build/docker/Dockerfile
-- Actual explain no-API replay implementation: https://github.com/crowdsecurity/crowdsec/blob/v1.8.3/cmd/crowdsec-cli/cliexplain/explain.go
-- CLI flags and expected parser/scenario tree: https://docs.crowdsec.net/docs/cscli/cscli_explain/ and https://docs.crowdsec.net/u/troubleshooting/not_detecting/
+## Qualification boundary
 
-Local workspace status: shell syntax check only; no Docker daemon installed. Real upstream qualification must be run in GitHub-hosted CI; do not represent this script as a successful execution until CI reports pass.
+Synthetic RFC 5737 TEST-NET-1 SSH log lines only; no actual SSH connections or production logs. Positive fixture must match `crowdsecurity/sshd-logs` and route to `crowdsecurity/ssh-bf`. The successful-auth fixture must not route to that scenario (it may be parsed by the same SSH parser). Any readiness, replay or assertion failure blocks qualification. No bouncer, remediation, live SSH acquisition, Hub updates or external evidence collection takes place. Threshold/overflow, operational false positives and measured resource overhead remain separate qualification gates.
+
+## Upstream references
+
+- Exact pinned GHCR image index: https://github.com/crowdsecurity/crowdsec/pkgs/container/crowdsec
+- Baked Hub and configuration paths: https://github.com/crowdsecurity/crowdsec/blob/v1.8.3/build/docker/Dockerfile
+- Explain implementation and child failure output: https://github.com/crowdsecurity/crowdsec/blob/v1.8.3/cmd/crowdsec-cli/cliexplain/explain.go
+- Eager LAPI authentication: https://github.com/crowdsecurity/crowdsec/blob/v1.8.3/pkg/apiclient/client.go
+- LAPI registration and authentication: https://docs.crowdsec.net/docs/cscli/cscli_machines_add/ and https://docs.crowdsec.net/docs/cscli/cscli_lapi_status/
+- Parser replay: https://docs.crowdsec.net/docs/cscli/cscli_explain/
+
+Local verification: Bash syntax and runner guard only; no local Docker available. CI must execute this exact version.

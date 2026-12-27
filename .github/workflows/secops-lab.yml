@@ -27,6 +27,8 @@ jobs:
             script: opencanary/run.sh
           - tool: Vector
             script: vector/qualify-vector.sh
+          - tool: Vector mTLS
+            script: vector-mtls/qualify-vector-mtls.sh
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,3 +45,24 @@ jobs:
           persist-credentials: false
       - name: Test ephemeral certificate trust
         run: python3 -m unittest discover -s infrastructure/ansible/lab/tls -v
+
+  falco-runtime:
+    name: Lab / Falco syscall runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise synthetic syscalls on disposable VM
+        run: bash infrastructure/ansible/lab/falco-runtime/run.sh
+  r2-preflight:
+    name: Lab / R2 offline lock qualification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test scope and lock denial with fake S3 client
+        run: python3 -m unittest discover -s infrastructure/ansible/lab/r2 -v

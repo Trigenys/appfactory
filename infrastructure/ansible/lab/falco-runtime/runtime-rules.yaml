@@ -1,0 +1,13 @@
+- rule: Trigenys Synthetic File Read
+  desc: Match only the disposable laboratory fixture
+  condition: evt.type in (open, openat, openat2) and fd.name endswith "/trigenys-synthetic-falco-positive.txt"
+  output: "Trigenys synthetic file read (evt=%evt.type)"
+  priority: NOTICE
+  source: syscall
+
+- rule: Trigenys Synthetic Negative Control
+  desc: Confirm capture is active without matching the positive rule
+  condition: evt.type in (open, openat, openat2) and fd.name endswith "/trigenys-synthetic-falco-negative.txt"
+  output: "Trigenys negative control observed (evt=%evt.type)"
+  priority: NOTICE
+  source: syscall
