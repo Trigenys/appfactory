@@ -1,0 +1,23 @@
+data_dir = "/var/lib/vector"
+
+[sources.fixture]
+type = "stdin"
+decoding.codec = "json"
+
+[transforms.allowlist]
+type = "remap"
+inputs = ["fixture"]
+source = '''
+. = {
+  "source": "synthetic-lab",
+  "event": string!(.event),
+  "seq": int!(.seq)
+}
+'''
+drop_on_error = true
+
+[sinks.review]
+type = "console"
+inputs = ["allowlist"]
+target = "stdout"
+encoding.codec = "json"

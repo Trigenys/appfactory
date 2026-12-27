@@ -50,3 +50,7 @@ These are offline reference controls, not a live hardening rollout, detector dep
 - [SEC-08 controlled exercises](SECURITY-EXERCISES.md)
 
 All eight SEC workstreams now have reference deliverables, not operational qualification. Next gate: reproducible isolated lab deployment of reviewed upstream tools, independent authenticated collector/storage and recovery tests; no production change before measured qualification and explicit review.
+
+### Upstream laboratory qualification
+
+[Disposable testing laboratory](lab/README.md): pinned candidate upstream tools, synthetic fixtures, and independent GitHub-hosted jobs. Local TLS smoke tests pass; upstream jobs must run successfully before even limited lab qualification can be declared. No production deployment.

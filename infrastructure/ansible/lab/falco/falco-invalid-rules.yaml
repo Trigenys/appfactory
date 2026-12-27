@@ -1,0 +1,8 @@
+# Negative control: this deliberately nonexistent field must be rejected.
+- rule: Trigenys falco synthetic invalid field
+  desc: Lab negative control that must not compile
+  condition: evt.type = execve and evt.trigenys_invalid_field = true
+  output: "Trigenys synthetic invalid filter"
+  priority: NOTICE
+  source: syscall
+  tags: [trigenys_lab]

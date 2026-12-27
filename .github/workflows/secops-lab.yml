@@ -1,0 +1,45 @@
+name: SecOps isolated lab
+on:
+  pull_request:
+    paths:
+      - 'infrastructure/ansible/lab/**'
+      - '.github/workflows/secops-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: secops-lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  upstream:
+    name: Lab / ${{ matrix.tool }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tool: CrowdSec
+            script: crowdsec/run-crowdsec.sh
+          - tool: Falco static
+            script: falco/qualify-falco-static.sh
+          - tool: OpenCanary
+            script: opencanary/run.sh
+          - tool: Vector
+            script: vector/qualify-vector.sh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run isolated upstream fixture
+        run: bash "infrastructure/ansible/lab/${{ matrix.script }}"
+  mtls:
+    name: Lab / synthetic mutual TLS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test ephemeral certificate trust
+        run: python3 -m unittest discover -s infrastructure/ansible/lab/tls -v

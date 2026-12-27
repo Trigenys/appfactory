@@ -1,0 +1,8 @@
+# Lab-only fixture. Never copy these rules to production as a coverage claim.
+- rule: Trigenys falco synthetic process
+  desc: Lab-only filter matching a synthetic process name
+  condition: evt.type in (execve, execveat) and proc.name = "trigenys-lab"
+  output: "Trigenys synthetic process (process=%proc.name)"
+  priority: NOTICE
+  source: syscall
+  tags: [trigenys_lab]
