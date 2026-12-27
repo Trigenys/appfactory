@@ -66,3 +66,16 @@ jobs:
           persist-credentials: false
       - name: Test scope and lock denial with fake S3 client
         run: python3 -m unittest discover -s infrastructure/ansible/lab/r2 -v
+
+  vector-benchmark:
+    name: Lab / Vector resource benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test benchmark harness
+        run: python3 -m unittest discover -s infrastructure/ansible/lab/vector-benchmark -v
+      - name: Measure bounded synthetic workload
+        run: python3 infrastructure/ansible/lab/vector-benchmark/benchmark_vector.py

@@ -19,3 +19,10 @@ Prior run [52118492212](https://github.com/Trigenys/appfactory/actions/runs/5211
 - [R2 lock qualification](r2/README.md): mocked preflight and lock error checks in CI only. Actual isolated bucket exercise requires independent owner approval and credentials; no bucket creation or retention changes here.
 
 No production qualification or live incident actions. The real network transport between independently managed hosts, retention permissions in actual Cloudflare, signed evidence and measured production overhead remain outstanding.
+
+## Third lab increment
+
+Run [52187999151](https://github.com/Trigenys/appfactory/actions/runs/52187999151), commit `8f65d94ac2cd23731d626c801b4aa2dc6dc1a7ca`: all eight jobs succeeded; native Vector mTLS accepted two authorized synthetic events and rejected missing/unknown client identities. Falco eBPF emitted the expected syscall alert. Container snapshot 35.34 MiB RAM, 0.19% CPU, not a representative workload baseline. R2 stayed offline. Both remaining project workflows also passed.
+
+- [Vector resource benchmark](vector-benchmark/README.md): 50,000 synthetic events, output integrity and allowlist, measured wall throughput, cgroup CPU time and peak RAM. Requires successful CI execution; no extrapolation to HostBrr.
+- [HostBrr pilot runbook](../SECURITY-HOSTBRR-PILOT.md): operator-only gates, no live change or credential capture. Real access, rollback and independent R2 route still needed.
