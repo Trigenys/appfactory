@@ -39,8 +39,12 @@ jobs:
               receipt.archiveSha256!=='e398d30e443b318430c99d58aaa762162944fb21e12a362b5ed7984ecf599b1e'||
               receipt.configSha256!=='60f83e1aa6c444a7ca68d18bc3cdb40af5a279fbe6ff427a94b04e3e54d4135c'||
               !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(receipt.versionId??'')||
-              receipt.deploymentAuthorized!==false||receipt.liveBindingsVerified!==false)
-              throw Error('Isolated upload blocked or requires recovery: '+(known.has(receipt?.error)?receipt.error:'UNQUALIFIED_RECEIPT')+'. Do not retry blindly.');
+              receipt.deploymentAuthorized!==false||receipt.liveBindingsVerified!==false){
+              // Broker constants only; any other shape is not printed.
+              const constant=value=>/^[A-Z0-9_]{3,120}$/.test(value??'')?value:'UNKNOWN';
+              throw Error('Isolated upload blocked or requires recovery: '+(known.has(receipt?.error)?receipt.error:'UNQUALIFIED_RECEIPT')+
+                ' (step '+constant(receipt?.step)+', reason '+constant(receipt?.reason)+'). Do not retry blindly.');
+            }
             core.info(JSON.stringify({status:receipt.status,revision:receipt.revision,versionId:receipt.versionId,
               deploymentAuthorized:false,liveBindingsVerified:false}));
             await core.summary.addRaw('One isolated version recorded; no traffic activation or live binding qualification. Version: '+receipt.versionId+'.\n').write();

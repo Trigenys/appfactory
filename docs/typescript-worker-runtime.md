@@ -316,3 +316,30 @@ The 6f740f1 candidate was never uploaded. The operator renewed the approval on 2
 ### Candidate re-pinned to 7745c82 — 2026-12-26
 
 The cb9251c candidate above was never uploaded and is superseded: Studio main advanced before execution. Studio #206 merged at `7745c82a6dd51c7b12ca6f3ce09355bca633f837`. DB run 51983671562 (attempt 2) and full qualification 51983671627 (attempt 3, job 160821408226) succeeded on that exact revision, after #326 admitted the product logo directory: archive `e398d30e443b318430c99d58aaa762162944fb21e12a362b5ed7984ecf599b1e`, config `60f83e1aa6c444a7ca68d18bc3cdb40af5a279fbe6ff427a94b04e3e54d4135c` (unchanged), module and source map digests unchanged, 67 assets / 1,113,618 bytes, `emptyTargetVerified: true`, `ledgerClaims: 0`, `fullUploadCapacityVerified: false`, `writePermissionVerified: false`, `deploymentAuthorized: false`. Studio main must now stay at `7745c82` until the single run. The operator showed a user token holding Workers Scripts Edit, Workers Builds Configuration Edit and Hyperdrive Edit; that it is the value stored as `CLOUDFLARE_API_TOKEN` is not proven. All other rules above are unchanged.
+
+## First-version upload reduced to what creating a version needs — 2026-12-27
+
+Upload run 52014868134 was refused before any claim or provider write. Local reproduction counted 67 outgoing requests before the claim, against 49 for the qualification that passes. The upload now runs in one invocation and reads only what decides whether this version may be created.
+
+Measured in one invocation capped at 50, with provider writes and D1 simulated: 35 outgoing requests with 16 asset buckets, 24 with 5, of which 13 before the claim. Authenticating the caller adds one. The real number of buckets is chosen by Cloudflare.
+
+| Moment | What is checked |
+| --- | --- |
+| Before the claim | main equals the approved revision; build run, artifact digest, config digest and markers match the approval |
+| Before the assets | the target Worker has no version (1 read) |
+| Before the version | main SHA again; flag, expiry and approval |
+| After the version | the target holds exactly this version (1 read) |
+
+### Required before activation, no longer read by the upload
+
+- Database: migration receipt, its age and the live ledger.
+- Hyperdrive and R2: live settings and isolation.
+- Target Worker: deployments, workers.dev and preview state, references, schedules, domains and zone routes.
+
+An uploaded version serves no traffic, so these facts protect the activation, not the upload. The receipt keeps `liveBindingsVerified: false` and `deploymentAuthorized: false`.
+
+`POST /qualification/studio-staging/release-evidence` still checks the database, Hyperdrive, R2 and the target inventories except zone routes, but it expects a target without any version. No activation path exists in this code. The change that adds one must run these checks against the uploaded version; `readStudioUploadedVersionTarget` and `assembleStudioFirstVersion` are kept for it. Until then this is a documented requirement, not an enforced gate.
+
+Consequence: if a resource was changed or removed since its qualification, the upload does not detect it. If the target already had a public entry, the upload does not detect it either.
+
+A GitHub run is validated from its list record, and only `push` and `workflow_dispatch` runs are candidates. A refusal returns `error` (unchanged codes) plus `step` and `reason`. An unrecognized cause is reported as `UNCLASSIFIED`, never as provider text.

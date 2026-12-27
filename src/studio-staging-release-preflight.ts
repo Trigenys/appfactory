@@ -65,15 +65,28 @@ export async function qualifyStudioStagingReleaseInputs(revision: string, deps: 
   };
 }
 
+/** What the calling adapter already verified for this same revision, so that it
+ * is not requested twice. Only internal adapters fill it, never an HTTP caller. */
+export interface KnownStudioSource {
+  repository?: GitHubRepository;
+  /** The caller itself compares main before this preflight and right before the creation. */
+  mainPinned?: true;
+  /** CONFIG_PATH as read at `revision`. */
+  config?: {sha: string; bytes: Uint8Array};
+}
+
 /** Production adapter: all resource checks are read-only and use fixed identities.
  * Not exported as a public route; no credentials or deployment authorization returned.
  */
-export async function prepareStudioStagingReleaseInputs(token: string, env: Env, revision: string) {
-  const repository = await repositoryByFullName(token, REPOSITORY);
+export async function prepareStudioStagingReleaseInputs(token: string, env: Env, revision: string, known: KnownStudioSource = {}) {
+  const repository = known.repository ?? await repositoryByFullName(token, REPOSITORY);
+  const config = known.config;
   return qualifyStudioStagingReleaseInputs(revision, {
     repository: async () => repository,
-    head: () => getRepositoryHeadSha(token, repository),
-    read: (path, sha) => readGitHubFile(token, repository, path, sha),
+    head: async () => known.mainPinned ? revision : getRepositoryHeadSha(token, repository),
+    read: async (path, sha) => config && path === CONFIG_PATH && sha === revision
+      ? {encoding: "base64", content: btoa(Array.from(config.bytes, b => String.fromCharCode(b)).join("")), sha: config.sha}
+      : readGitHubFile(token, repository, path, sha),
     hyperdrive: sha => qualifyStudioStagingHyperdriveBeforeRelease(token, env, repository, sha),
     r2: marker => qualifyOwnedStudioStagingR2BeforeRelease(env, marker, {fetch: (input, init) => fetch(input, init)})
   });
