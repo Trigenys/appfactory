@@ -40,8 +40,9 @@ qualification without falsely attesting prior lab success. For production set
 lab flags. The controller must not be CI (the dedicated hosted VM harness scopes
 an exception to a synthetic local inventory).
 Before **any** install, inspect the kernel with the exact signed archive's
-`auditctl` extracted into a root-owned private temporary directory (no install,
-no untrusted binary or package scripts). Confirm `auditctl -s` reports PID 0,
+`auditctl` and, if missing, its matching signed `libauparse0t64` dependency
+extracted into a root-owned private temporary directory (no install, no untrusted
+binary, no package scripts; use a process-local library path only). Confirm `auditctl -s` reports PID 0,
 mutable `enabled` 0 or 1, `failure` 0 or 1, and `auditctl -l` shows no rules.
 If the binary cannot run, kernel policy cannot be checked, or existing state is
 present, stop without installation. Record the result privately and then set

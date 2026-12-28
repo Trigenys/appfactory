@@ -47,22 +47,27 @@ fi
 phase=download-probe
 sudo -n apt-get update -o Acquire::Retries=2 >"$tmp/apt-update.log" 2>&1
 mkdir "$tmp/deb" "$tmp/extract"
-(cd "$tmp/deb"; apt-get download "auditd=$version" >"$tmp/download.log" 2>&1)
+(cd "$tmp/deb"; apt-get download "auditd=$version" "libauparse0t64=$version" >"$tmp/download.log" 2>&1)
 shopt -s nullglob
 debs=("$tmp/deb/"*.deb)
-[[ ${#debs[@]} == 1 && $(dpkg-deb -f "${debs[0]}" Version) == "$version" ]]
-dpkg-deb -x "${debs[0]}" "$tmp/extract"
+[[ ${#debs[@]} == 2 ]]
+for deb in "${debs[@]}"; do
+  [[ $(dpkg-deb -f "$deb" Version) == "$version" ]]
+  case $(dpkg-deb -f "$deb" Package) in auditd|libauparse0t64) ;; *) exit 2;; esac
+  dpkg-deb -x "$deb" "$tmp/extract"
+done
 probe="$tmp/extract/usr/sbin/auditctl"
 [[ -x $probe ]] || probe="$tmp/extract/sbin/auditctl"
 [[ -x $probe ]]
 phase=kernel-preflight
-initial=$(sudo -n "$probe" -s)
+probe_run() { sudo -n env LD_LIBRARY_PATH="$tmp/extract/usr/lib/x86_64-linux-gnu:$tmp/extract/lib/x86_64-linux-gnu" "$probe" "$@"; }
+initial=$(probe_run -s)
 initial_enabled=$(awk '$1 == "enabled" {print $2}' <<<"$initial")
 initial_failure=$(awk '$1 == "failure" {print $2}' <<<"$initial")
 initial_pid=$(awk '$1 == "pid" {print $2}' <<<"$initial")
 initial_lost=$(awk '$1 == "lost" {print $2}' <<<"$initial")
 [[ $initial_enabled =~ ^[01]$ && $initial_failure =~ ^[01]$ && $initial_pid == 0 && $initial_lost =~ ^[0-9]+$ ]]
-rules=$(sudo -n "$probe" -l)
+rules=$(probe_run -l)
 [[ -z $rules || $rules == 'No rules' ]] || { echo 'BLOCKED: existing kernel audit rules' >&2; exit 2; }
 echo 'PASS: clean disposable VM, exact APT candidate and mutable empty kernel audit policy'
 
