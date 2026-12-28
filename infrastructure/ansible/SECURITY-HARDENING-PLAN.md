@@ -2,6 +2,8 @@
 
 RAIDER: evaluate the existing [devsec.hardening Ansible collection](https://github.com/dev-sec/ansible-collection-hardening) and its SSH/Linux baselines, with Ubuntu 24.04 support. Review pinned release, dependency integrity, license, OS role and SSH role defaults and effect on Docker, Caddy, runners and existing access before adopting any role. Do not execute whole upstream roles on production yet.
 
+For separate operator change preparation and per-lot check/rollback, see [SEC02-STAGED-HARDENING.md](SEC02-STAGED-HARDENING.md). The staged checks do not override this full review gate.
+
 ## Staged order
 1. Establish independently working provider console, non-root SSH and password-authenticated sudo using existing bootstrap/sudo staging; preserve the existing working session and tested recovery access.
 2. Obtain a recent privileged read-only SEC-01 observation through the reviewed inventory/identity. Store the exact JSON report privately; retain a hash and the operator's host binding. Unknown is not pass.

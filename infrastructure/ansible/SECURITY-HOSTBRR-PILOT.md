@@ -1,6 +1,6 @@
 # SEC-09 — Pilot HostBrr: operator review and gates (#328)
 
-**Status: proposed runbook, no live execution, no production qualification or deployment authorization.** AppFactory PR #325 is still the laboratory/adoption branch. The Project Registry remains the canonical host identity source; obtain a fresh reviewed entry from `EagleFox31/project-registry:registry/knowledge.json` before any operation. Do not copy its addresses, access paths, identities or credentials to Git.
+**Status: operator runbook; live status and evidence remain private. This document confers no production qualification or deployment authorization.** AppFactory PR #325 is still the laboratory/adoption branch. The Project Registry remains the canonical host identity source; obtain a fresh reviewed entry from `EagleFox31/project-registry:registry/knowledge.json` before any operation. Do not copy its addresses, access paths, identities or credentials to Git.
 
 Registry snapshot reviewed for this plan (knowledge blob `427110440f338ffaf84ae8af7fcdd2753d9d0e66`): `trg-hostbrr-01`, Ubuntu 24.04.5 LTS, 5 vCPU, 19,456 MiB reported RAM, 4,096 MiB swap, 96 GB disk. Registry reports SSH, Netdata, vps-health and two repository GitHub runners. These are historical observations, not verified current state; protect the existing runner workloads and do not assume spare capacity. The recorded encrypted SSH key requires an authorized local SSH agent. OVH is outside this pilot.
 
@@ -35,7 +35,11 @@ The two playbooks use read-only commands (the transport creates temporary module
 
 Pass: exactly one selected host, successful execution, zero persistent changes, Ubuntu 24.04, cgroup v2, no failed units and reviewed observed resources/pressure. Preserve comparison results and baseline runner/job health. If audit fails, stop; do not retry with new privileges or change infrastructure to force a pass.
 
+See [Windows/WSL compatibility](README.md#windowswsl-operator-compatibility) for local Windows OpenSSH transport.
+
 ## 2 — Access and hardening review (separate change approval)
+
+Use [SEC02-STAGED-HARDENING.md](SEC02-STAGED-HARDENING.md) for the separate operator check/rollback lots; all live evidence stays private.
 
 Review SSH Includes/Match and real listening/exposure including provider/local firewall and Docker published ports. Assess true workload/runners separation, backup restore, patch/reboot window. Current Registry notes prior UFW configuration and SSH hardening, not current enforcement proof.
 
@@ -72,7 +76,7 @@ Keep existing workloads and runners running. Pilot acceptance requires: recorded
 
 The operator submits a private decision record: reviewed commit/generation, audit SHA-256, test evidence references, versions/digests, baseline/deltas, gate statuses, verified rollback/restore, exceptions with expiry, reviewer, and explicit go/no-go. Expose only redacted status in GitHub. Missing evidence is **NO-GO**. OVH and production rollout are separate decisions; no unattended deployment or response from this PR.
 
-**Known current boundary:** no HostBrr connection, runtime deployment, live R2 write, cross-host collector, measured pilot overhead or restoration exercised by this runbook. Prepare and approve first.
+**Boundary:** this document records no live connection, runtime deployment, storage write, measured pilot overhead or restoration evidence. Keep operational results private. Prepare and approve first.
 
 ## Operator local export shortcut
 
@@ -82,6 +86,6 @@ After the baseline prerequisites are verified, on the authorized operator workst
 bash tools/run-security-audit-local.sh /private/reviewed-inventory.yml --approved-read-only-hostbrr
 ```
 
-This runs SEC-01 only; the earlier adoption audit and all other review gates still apply. It exports the strict allowlisted observation to a temporary operator-private directory (file mode 0600), prints its SHA-256 and keeps diagnostics local. No SCP of raw logs, no SSH credential export, no privilege change. No file is accepted if the playbook fails, changes a host, or returns an unexpected report. A matching hash is not proof of source integrity, and the report remains not_qualified. Move the report into approved private evidence storage before temp cleanup. The callback is a convenience, not a substitute for reviewing the result in context. CI tests the callback locally on the disposable runner; live HostBrr remains unverified.
+This runs SEC-01 only; the earlier adoption audit and all other review gates still apply. It exports the strict allowlisted observation to a temporary operator-private directory (file mode 0600), prints its SHA-256 and keeps diagnostics local. No SCP of raw logs, no SSH credential export, no privilege change. No file is accepted if the playbook fails, changes a host, or returns an unexpected report. A matching hash is not proof of source integrity, and the report remains not_qualified. Move the report into approved private evidence storage before temp cleanup. The callback is a convenience, not a substitute for reviewing the result in context. CI tests the callback locally on the disposable runner; that test does not verify a live host.
 
 Benchmark from run 52188231555: Vector 50,000 valid events in 3.221 seconds including startup/shutdown; 50,000 valid outputs, malformed rejected; 15,521.97 events/s, 2.100835 CPU seconds, 52.29 Mio peak container memory. These are isolated synthetic measurements, not the proposed live VPS capacity budget.

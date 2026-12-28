@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'infrastructure/ansible/**'
+      - '.gitattributes'
       - 'scripts/finops/**'
       - 'test/finops-*.test.mjs'
       - '.github/workflows/ansible-adoption.yml'
@@ -25,6 +26,17 @@ jobs:
       - name: Syntax validation
         run: |
           "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, playbooks/adopt-audit.yml --syntax-check
+      - name: Validate shell EOL policy and SEC-02 review-only playbooks
+        run: |
+          set -euo pipefail
+          git check-attr eol -- tools/run-security-audit-local.sh | grep -F 'eol: lf'
+          bash -n tools/run-security-audit-local.sh
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          for play in inspect-root-restriction inspect-ssh-throttle plan-auditd; do
+            "$ap" -i localhost, "playbooks/$play.yml" --syntax-check
+            if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost --check; then exit 1; fi
+            if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost; then exit 1; fi
+          done
       - name: Reject missing explicit host limit
         run: |
           set +e
@@ -52,6 +64,9 @@ jobs:
           ! getent passwd trigenys-admin
           ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/adoption-test-key"
           printf 'approved_host_id: localhost\nbootstrap_admin_approved: true\nadmin_public_key: "%s"\n' "$(cat "$RUNNER_TEMP/adoption-test-key.pub")" > "$RUNNER_TEMP/admin-vars.yml"
+          "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, -c local playbooks/bootstrap-admin.yml --limit localhost -e @"$RUNNER_TEMP/admin-vars.yml" --check
+          ! getent passwd trigenys-admin
+          sudo test ! -e /var/lib/trigenys-admin-bootstrap/managed
           for pass in 1 2; do
             "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, -c local playbooks/bootstrap-admin.yml --limit localhost -e @"$RUNNER_TEMP/admin-vars.yml" | tee "$RUNNER_TEMP/admin-pass-$pass.log"
           done
@@ -59,6 +74,14 @@ jobs:
           sudo cmp "$RUNNER_TEMP/adoption-test-key.pub" /home/trigenys-admin/.ssh/authorized_keys
           test "$(sudo stat -c '%a:%u' /var/lib/trigenys-admin-bootstrap/managed)" = 600:0
           test "$(sudo stat -c '%a' /home/trigenys-admin/.ssh/authorized_keys)" = 600
+      - name: Refuse unreviewed key rotation
+        run: |
+          set -euo pipefail
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/other-key"
+          printf 'approved_host_id: localhost\nbootstrap_admin_approved: true\nadmin_public_key: "%s"\n' "$(cat "$RUNNER_TEMP/other-key.pub")" > "$RUNNER_TEMP/other-vars.yml"
+          if "$ap" -i localhost, -c local playbooks/bootstrap-admin.yml --limit localhost -e @"$RUNNER_TEMP/other-vars.yml" --check; then exit 1; fi
+          sudo cmp "$RUNNER_TEMP/adoption-test-key.pub" /home/trigenys-admin/.ssh/authorized_keys
       - name: Qualify sudo staging on disposable runner
         run: |
           set -euo pipefail
@@ -69,6 +92,8 @@ jobs:
           if "$ap" "${args[@]}" > "$RUNNER_TEMP/locked.log" 2>&1; then exit 1; fi
           grep -F 'Set the local password interactively' "$RUNNER_TEMP/locked.log"
           printf 'trigenys-admin:%s\n' "$(openssl rand -hex 32)" | sudo chpasswd
+          "$ap" "${args[@]}" --check
+          sudo test ! -e /etc/sudoers.d/90-trigenys-admin
           "$ap" "${args[@]}"
           "$ap" "${args[@]}" | tee "$RUNNER_TEMP/sudo-second.log"
           grep -E 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/sudo-second.log"

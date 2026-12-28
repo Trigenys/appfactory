@@ -19,6 +19,28 @@ Acceptance: one explicitly selected host, Ubuntu 24.04, cgroups v2, no failed un
 
 Rollback: no persistent configuration is intended; stop the audit on failure. No automatic apply or CI deployment is introduced.
 
+## Windows/WSL operator compatibility
+
+Prefer a clean checkout on the WSL filesystem. If intentionally using the Windows
+OpenSSH client and its existing authorized agent, use locally reviewed inventory
+variables, for example:
+
+```yaml
+ansible_ssh_executable: /mnt/c/Windows/System32/OpenSSH/ssh.exe
+ansible_ssh_transfer_method: piped
+ansible_ssh_use_tty: false
+ansible_ssh_common_args: '-o StrictHostKeyChecking=yes'
+```
+
+Confirm the executable, existing key/agent and trusted host-key store from the actual
+client; do not copy keys or disable verification. Check and preserve appropriate SSH
+connection and sudo behavior separately. The piped transfer avoids relying on WSL's
+SFTP/SCP paths with a Windows SSH client. Store inventory privately. Use
+`git ls-files --eol` to inspect line endings; the root .gitattributes enforces LF
+for Unix scripts and Ansible inputs. For an older checkout with CRLF, use a fresh
+clean checkout of the reviewed commit (preserve any uncommitted changes first).
+Never run the wrapper from an unreviewed or modified checkout.
+
 ## SEC-01: security observation (issue #328)
 
 RAIDER: use existing Linux/Ansible inspection primitives; assess [Lynis](https://github.com/CISOfy/lynis) and [its Ansible integration](https://github.com/CISOfy/lynis-ansible) for deeper reviewed checks instead of reinventing a host scanner. No agent installed during adoption.
@@ -35,7 +57,7 @@ The output contains allowlisted observations of global SSH settings, wildcard li
 
 ### Security qualification increments (offline only)
 
-- [SEC-02 hardening review](SECURITY-HARDENING-PLAN.md)
+- [SEC-02 hardening review](SECURITY-HARDENING-PLAN.md) and [staged operator change preparation](SEC02-STAGED-HARDENING.md)
 - [SEC-03 detector qualification](SECURITY-DETECTOR-QUALIFICATION.md)
 - [SEC-04 evidence integrity](SECURITY-EVIDENCE-OFFLINE.md) and [evidence contract](SECURITY-EVIDENCE-CONTRACT.md)
 - [SEC-07 security-first admission](SECURITY-ADMISSION.md)

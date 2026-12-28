@@ -1,0 +1,102 @@
+---
+- name: SEC-02C inspect candidate native SSH throttling without mutation
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require approved single-host check and reviewed connection context
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - ansible_limit | length > 0
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - ssh_throttle_review_approved | default(false) | bool
+          - ansible_check_mode
+          - ssh_admin_context is defined
+          - ssh_admin_context is string
+          - ssh_admin_context is match('^user=trigenys-admin,')
+          - "'addr=' in ssh_admin_context"
+          - "'host=' in ssh_admin_context"
+          - "'laddr=' in ssh_admin_context"
+          - "'lport=' in ssh_admin_context"
+          - ssh_throttle_max_auth_tries is defined
+          - (ssh_throttle_max_auth_tries | string) in ['4', '5', '6']
+          - ssh_throttle_login_grace_time is defined
+          - (ssh_throttle_login_grace_time | string) in ['60', '90', '120']
+          - ssh_throttle_per_source_max_startups is defined
+          - (ssh_throttle_per_source_max_startups | string) in ['none', '6', '8', '10']
+        fail_msg: Require explicit single-host check, private SSH context and reviewed limits.
+      no_log: true
+    - name: Inspect current SSH configuration and test candidate options
+      become: true
+      block:
+        - name: Validate complete currently installed SSH configuration
+          ansible.builtin.command:
+            argv: [/usr/sbin/sshd, -t]
+          check_mode: false
+          changed_when: false
+          no_log: true
+        - name: Read currently effective global SSH configuration
+          ansible.builtin.command:
+            argv: [/usr/sbin/sshd, -T]
+          register: ssh_global_current
+          check_mode: false
+          changed_when: false
+          no_log: true
+        - name: Read effective SSH configuration for administrator context
+          ansible.builtin.command:
+            argv:
+              - /usr/sbin/sshd
+              - -T
+              - -C
+              - "{{ ssh_admin_context }}"
+          register: ssh_admin_current
+          check_mode: false
+          changed_when: false
+          no_log: true
+        - name: Test candidate command-line settings without writing a file or reloading
+          ansible.builtin.command:
+            argv:
+              - /usr/sbin/sshd
+              - -T
+              - -C
+              - "{{ ssh_admin_context }}"
+              - -o
+              - "MaxAuthTries={{ ssh_throttle_max_auth_tries }}"
+              - -o
+              - "LoginGraceTime={{ ssh_throttle_login_grace_time }}"
+              - -o
+              - "PerSourceMaxStartups={{ ssh_throttle_per_source_max_startups }}"
+          register: ssh_candidate
+          check_mode: false
+          changed_when: false
+          no_log: true
+        - name: Read existing limit values without exposing them in output
+          ansible.builtin.set_fact:
+            ssh_current_auth_tries: "{{ (ssh_admin_current.stdout_lines | select('match', '^maxauthtries ') | first).split()[1] }}"
+            ssh_current_grace: "{{ (ssh_global_current.stdout_lines | select('match', '^logingracetime ') | first).split()[1] }}"
+            ssh_current_per_source: "{{ (ssh_global_current.stdout_lines | select('match', '^persourcemaxstartups ') | first).split()[1] }}"
+          no_log: true
+        - name: Verify proposed command-line settings and preserve key-only access policy
+          ansible.builtin.assert:
+            that:
+              - (ssh_throttle_max_auth_tries | int) <= (ssh_current_auth_tries | int)
+              - (ssh_current_grace | int) == 0 or (ssh_throttle_login_grace_time | int) <= (ssh_current_grace | int)
+              - ssh_current_per_source == 'none' or ((ssh_throttle_per_source_max_startups | string) != 'none' and (ssh_throttle_per_source_max_startups | int) <= (ssh_current_per_source | int))
+              - "'pubkeyauthentication yes' in ssh_admin_current.stdout_lines"
+              - "'passwordauthentication no' in ssh_admin_current.stdout_lines"
+              - "'kbdinteractiveauthentication no' in ssh_admin_current.stdout_lines"
+              - "'permitrootlogin no' in ssh_global_current.stdout_lines"
+              - "'permitrootlogin no' in ssh_candidate.stdout_lines"
+              - "('maxauthtries ' ~ (ssh_throttle_max_auth_tries | string)) in ssh_candidate.stdout_lines"
+              - "('logingracetime ' ~ (ssh_throttle_login_grace_time | string)) in ssh_candidate.stdout_lines"
+              - "('persourcemaxstartups ' ~ (ssh_throttle_per_source_max_startups | string)) in ssh_candidate.stdout_lines"
+              - "'pubkeyauthentication yes' in ssh_candidate.stdout_lines"
+              - "'passwordauthentication no' in ssh_candidate.stdout_lines"
+              - "'kbdinteractiveauthentication no' in ssh_candidate.stdout_lines"
+            fail_msg: Effective SSH policy or candidate mismatched; do not proceed.
+          no_log: true
+        - name: Report only an operator review checkpoint
+          ansible.builtin.debug:
+            msg: "Candidate options accepted by sshd CLI for one context; full drop-in ordering, other Match contexts, shared NAT and independent access must still be reviewed. No file installed, no reload, no blocking."
