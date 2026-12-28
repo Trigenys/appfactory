@@ -73,3 +73,15 @@ Keep existing workloads and runners running. Pilot acceptance requires: recorded
 The operator submits a private decision record: reviewed commit/generation, audit SHA-256, test evidence references, versions/digests, baseline/deltas, gate statuses, verified rollback/restore, exceptions with expiry, reviewer, and explicit go/no-go. Expose only redacted status in GitHub. Missing evidence is **NO-GO**. OVH and production rollout are separate decisions; no unattended deployment or response from this PR.
 
 **Known current boundary:** no HostBrr connection, runtime deployment, live R2 write, cross-host collector, measured pilot overhead or restoration exercised by this runbook. Prepare and approve first.
+
+## Operator local export shortcut
+
+After the baseline prerequisites are verified, on the authorized operator workstation (not CI), configure the reviewed local inventory and existing SSH identity. From infrastructure/ansible in the reviewed checkout with Ansible installed:
+
+```bash
+bash tools/run-security-audit-local.sh /private/reviewed-inventory.yml --approved-read-only-hostbrr
+```
+
+This runs SEC-01 only; the earlier adoption audit and all other review gates still apply. It exports the strict allowlisted observation to a temporary operator-private directory (file mode 0600), prints its SHA-256 and keeps diagnostics local. No SCP of raw logs, no SSH credential export, no privilege change. No file is accepted if the playbook fails, changes a host, or returns an unexpected report. A matching hash is not proof of source integrity, and the report remains not_qualified. Move the report into approved private evidence storage before temp cleanup. The callback is a convenience, not a substitute for reviewing the result in context. CI tests the callback locally on the disposable runner; live HostBrr remains unverified.
+
+Benchmark from run 52188231555: Vector 50,000 valid events in 3.221 seconds including startup/shutdown; 50,000 valid outputs, malformed rejected; 15,521.97 events/s, 2.100835 CPU seconds, 52.29 Mio peak container memory. These are isolated synthetic measurements, not the proposed live VPS capacity budget.

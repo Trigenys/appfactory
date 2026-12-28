@@ -112,6 +112,21 @@ jobs:
           python3 -m unittest discover -s tools -p 'test_evidence_*.py' -v
           python3 -m unittest discover -s tools -p 'test_custody_record.py' -v
           python3 tools/security_exercise.py
+      - name: Verify private operator observation export on disposable runner
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          export ANSIBLE_CALLBACK_PLUGINS="$PWD/callback_plugins"
+          export ANSIBLE_STDOUT_CALLBACK=trigenys_security_export
+          export TRIGENYS_EXPORT_HOST=localhost
+          export TRIGENYS_EXPORT_FILE="$RUNNER_TEMP/security-private-observation.json"
+          if "$ap" -i localhost, -c local playbooks/audit-security.yml --limit localhost --check -e approved_host_id=localhost; then exit 1; fi
+          test ! -e "$TRIGENYS_EXPORT_FILE"
+          "$ap" -i localhost, -c local playbooks/audit-security.yml --limit localhost --check -e approved_host_id=localhost -e security_audit_approved=true
+          test "$(stat -c '%a' "$TRIGENYS_EXPORT_FILE")" = 600
+          python3 -c 'import json,os; r=json.load(open(os.environ["TRIGENYS_EXPORT_FILE"])); assert r["schema"]=="trigenys.security.observation.v1" and r["verdict"]=="not_qualified"'
+          rm -f "$TRIGENYS_EXPORT_FILE"
       - name: Test resource admission policy
         run: python3 -m unittest discover -s tools -p 'test_resource_*.py' -v
 
