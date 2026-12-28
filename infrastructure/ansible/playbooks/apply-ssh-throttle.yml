@@ -1,0 +1,332 @@
+---
+- name: SEC-02C native SSH throttling with no new connection-volume limits
+  hosts: all
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Require reviewed single admin host and separate action approval
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined and ansible_limit | length > 0
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - ansible_user | default('') == 'trigenys-admin'
+          - sec02c_action | default('') in ['apply', 'rollback']
+          - sec02c_review_approved | default(false) | bool
+          - sec02c_console_verified | default(false) | bool
+          - sec02c_recovery_session_open | default(false) | bool
+          - ansible_check_mode or (sec02c_apply_approved | default(false) | bool)
+          - sec02c_action == 'rollback' or (sec02c_lot_b_verified | default(false) | bool and sec02c_interactive_sudo_verified | default(false) | bool and sec02c_operator_identity_verified | default(false) | bool and sec02c_baseline_burst_verified | default(false) | bool and sec02c_lab_rollback_verified | default(false) | bool)
+          - ssh_admin_context | default('') is match('^user=trigenys-admin,')
+          - ssh_root_context | default('') is match('^user=root,')
+          - "'addr=' in ssh_admin_context and 'host=' in ssh_admin_context and 'laddr=' in ssh_admin_context and 'lport=' in ssh_admin_context"
+          - "'addr=' in ssh_root_context and 'host=' in ssh_root_context and 'laddr=' in ssh_root_context and 'lport=' in ssh_root_context"
+          - ssh_throttle_max_auth_tries | default('') | string in ['4', '5', '6']
+          - ssh_throttle_login_grace_time | default('') | string in ['60', '90', '120']
+          - ssh_throttle_per_source_max_startups is not defined
+        fail_msg: Require local review, verified recovery, explicit action and no per-source setting.
+      no_log: true
+    - name: Gather facts
+      ansible.builtin.setup:
+    - name: Require Ubuntu 24.04
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+    - name: Require active reloadable SSH service
+      ansible.builtin.command:
+        argv: [systemctl, show, ssh.service, --property=ActiveState, --property=CanReload]
+      register: ssh_service
+      changed_when: false
+      check_mode: false
+    - ansible.builtin.assert:
+        that:
+          - "'ActiveState=active' in ssh_service.stdout_lines"
+          - "'CanReload=yes' in ssh_service.stdout_lines"
+    - name: Check safe parent directories
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop: [/etc/ssh, /etc/ssh/sshd_config.d, /var/lib]
+      register: sec02c_parents
+    - ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isdir | default(false)
+          - item.stat.uid == 0
+          - item.stat.mode is match('^0[57][05][05]$')
+      loop: "{{ sec02c_parents.results }}"
+      no_log: true
+    - name: Build exact candidate with no address, ban or concurrent-connection controls
+      ansible.builtin.set_fact:
+        sec02c_candidate: "MaxAuthTries {{ ssh_throttle_max_auth_tries }}\nLoginGraceTime {{ ssh_throttle_login_grace_time }}\n"
+    - name: Inspect dedicated drop-in and transaction directory
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+        checksum_algorithm: sha256
+      loop:
+        - /etc/ssh/sshd_config.d/00-trigenys-ssh-throttle.conf
+        - /var/lib/trigenys-sec02c
+      register: sec02c_paths
+    - name: Require fresh transaction or exact owned candidate
+      ansible.builtin.assert:
+        that:
+          - not sec02c_paths.results[0].stat.exists or (sec02c_paths.results[0].stat.isreg | default(false) and sec02c_paths.results[0].stat.uid == 0 and sec02c_paths.results[0].stat.gid == 0 and sec02c_paths.results[0].stat.mode == '0644' and sec02c_paths.results[0].stat.nlink == 1 and sec02c_paths.results[0].stat.checksum == (sec02c_candidate | hash('sha256')))
+          - not sec02c_paths.results[0].stat.exists or sec02c_paths.results[1].stat.exists
+          - sec02c_action != 'rollback' or sec02c_paths.results[1].stat.exists
+          - sec02c_action != 'apply' or not sec02c_paths.results[1].stat.exists or sec02c_paths.results[0].stat.exists
+    - name: Collect live effective policy before changing anything
+      ansible.builtin.include_tasks: tasks/collect-sec02c-policy.yml
+    - name: Keep current policy for comparison
+      ansible.builtin.set_fact:
+        sec02c_initial: "{{ sec02c_observed }}"
+    - name: Load exact private transaction record for replay or rollback
+      when: sec02c_paths.results[1].stat.exists
+      block:
+        - ansible.builtin.assert:
+            that:
+              - sec02c_paths.results[1].stat.isdir | default(false)
+              - sec02c_paths.results[1].stat.uid == 0
+              - sec02c_paths.results[1].stat.gid == 0
+              - sec02c_paths.results[1].stat.mode == '0700'
+              - sec02c_record_sha256 | default('') is match('^[a-f0-9]{64}$')
+        - ansible.builtin.stat:
+            path: /var/lib/trigenys-sec02c/baseline.json
+            follow: false
+            checksum_algorithm: sha256
+          register: sec02c_record_stat
+        - ansible.builtin.assert:
+            that:
+              - sec02c_record_stat.stat.exists
+              - sec02c_record_stat.stat.isreg | default(false)
+              - sec02c_record_stat.stat.uid == 0
+              - sec02c_record_stat.stat.gid == 0
+              - sec02c_record_stat.stat.mode == '0600'
+              - sec02c_record_stat.stat.nlink == 1
+              - sec02c_record_stat.stat.checksum == sec02c_record_sha256
+        - ansible.builtin.slurp:
+            src: /var/lib/trigenys-sec02c/baseline.json
+          register: sec02c_record_raw
+          no_log: true
+        - ansible.builtin.set_fact:
+            sec02c_record: "{{ sec02c_record_raw.content | b64decode | from_json }}"
+          no_log: true
+        - ansible.builtin.assert:
+            that:
+              - sec02c_record.schema == 'trigenys.sec02c.baseline.v1'
+              - sec02c_record.candidate_sha256 == (sec02c_candidate | hash('sha256'))
+              - sec02c_record.before.unchanged == sec02c_initial.unchanged
+              - sec02c_paths.results[0].stat.exists or sec02c_record.before.full == sec02c_initial.full
+          no_log: true
+    - name: Preview new candidate in all contexts before any write
+      when: sec02c_action == 'apply' and not sec02c_paths.results[1].stat.exists
+      block:
+        - name: Refuse weakened limits or unsupported existing values
+          ansible.builtin.assert:
+            that:
+              - (item.stdout_lines | select('match', '^maxauthtries ') | first).split()[1] is match('^[0-9]+$')
+              - (item.stdout_lines | select('match', '^logingracetime ') | first).split()[1] is match('^[0-9]+$')
+              - (ssh_throttle_max_auth_tries | int) <= ((item.stdout_lines | select('match', '^maxauthtries ') | first).split()[1] | int)
+              - ((item.stdout_lines | select('match', '^logingracetime ') | first).split()[1] | int) == 0 or (ssh_throttle_login_grace_time | int) <= ((item.stdout_lines | select('match', '^logingracetime ') | first).split()[1] | int)
+          loop: "{{ sec02c_probes.results }}"
+          no_log: true
+        - name: Preview flags without installing drop-in
+          ansible.builtin.command:
+            argv: "{{ item + ['-o', 'MaxAuthTries=' ~ (ssh_throttle_max_auth_tries | string), '-o', 'LoginGraceTime=' ~ (ssh_throttle_login_grace_time | string)] }}"
+          loop:
+            - [/usr/sbin/sshd, -T]
+            - [/usr/sbin/sshd, -T, -C, "{{ ssh_root_context }}"]
+            - [/usr/sbin/sshd, -T, -C, "{{ ssh_admin_context }}"]
+          register: sec02c_preview
+          changed_when: false
+          check_mode: false
+          no_log: true
+        - name: Confirm all candidate options in CLI preview
+          ansible.builtin.assert:
+            that:
+              - "('maxauthtries ' ~ (ssh_throttle_max_auth_tries | string)) in item.stdout_lines"
+              - "('logingracetime ' ~ (ssh_throttle_login_grace_time | string)) in item.stdout_lines"
+          loop: "{{ sec02c_preview.results }}"
+          no_log: true
+        - name: Verify command-line preview leaves unrelated effective settings identical
+          ansible.builtin.assert:
+            that:
+              - (sec02c_preview.results[0].stdout_lines | reject('match', '^(maxauthtries|logingracetime) ') | sort | join('\n') | hash('sha256')) == sec02c_initial.unchanged.global
+              - (sec02c_preview.results[1].stdout_lines | reject('match', '^(maxauthtries|logingracetime) ') | sort | join('\n') | hash('sha256')) == sec02c_initial.unchanged.root
+              - (sec02c_preview.results[2].stdout_lines | reject('match', '^(maxauthtries|logingracetime) ') | sort | join('\n') | hash('sha256')) == sec02c_initial.unchanged.admin
+          no_log: true
+        - name: Avoid writing an ineffective duplicate policy
+          ansible.builtin.set_fact:
+            sec02c_no_change: "{{ (sec02c_preview.results[0].stdout_lines | sort) == (sec02c_probes.results[0].stdout_lines | sort) and (sec02c_preview.results[1].stdout_lines | sort) == (sec02c_probes.results[1].stdout_lines | sort) and (sec02c_preview.results[2].stdout_lines | sort) == (sec02c_probes.results[2].stdout_lines | sort) }}"
+        - name: Report already equivalent policy
+          ansible.builtin.debug:
+            msg: Existing policy already matches candidate; no drop-in or reload needed.
+          when: sec02c_no_change
+        - name: Report planned action
+          ansible.builtin.debug:
+            msg: Would save private effective-policy hashes, install only two per-connection settings, validate full policy and reload. No addresses, firewall, ban or concurrency changes.
+          when: not sec02c_no_change and ansible_check_mode
+    - name: Apply new policy and preserve all unrelated effective options
+      when: sec02c_action == 'apply' and not sec02c_paths.results[1].stat.exists and not (sec02c_no_change | default(false)) and not ansible_check_mode
+      block:
+        - name: Create private transaction directory
+          ansible.builtin.file:
+            path: /var/lib/trigenys-sec02c
+            state: directory
+            owner: root
+            group: root
+            mode: '0700'
+        - name: Save baseline policy hashes before write
+          ansible.builtin.copy:
+            content: "{{ {'schema': 'trigenys.sec02c.baseline.v1', 'candidate_sha256': sec02c_candidate | hash('sha256'), 'before': sec02c_initial} | to_nice_json }}\n"
+            dest: /var/lib/trigenys-sec02c/baseline.json
+            owner: root
+            group: root
+            mode: '0600'
+            force: false
+          register: sec02c_saved
+          no_log: true
+          diff: false
+        - ansible.builtin.assert:
+            that: sec02c_saved.changed
+        - name: Obtain private transaction digest
+          ansible.builtin.stat:
+            path: /var/lib/trigenys-sec02c/baseline.json
+            checksum_algorithm: sha256
+            follow: false
+          register: sec02c_new_record
+        - ansible.builtin.debug:
+            msg: "Private SEC-02C transaction SHA-256: {{ sec02c_new_record.stat.checksum }}"
+        - name: Install candidate and validate before reload
+          block:
+            - ansible.builtin.copy:
+                content: "{{ sec02c_candidate }}"
+                dest: /etc/ssh/sshd_config.d/00-trigenys-ssh-throttle.conf
+                owner: root
+                group: root
+                mode: '0644'
+                force: false
+              register: sec02c_installed
+            - ansible.builtin.assert:
+                that: sec02c_installed.changed
+            - ansible.builtin.include_tasks: tasks/collect-sec02c-policy.yml
+            - name: Refuse any change other than the two approved settings
+              ansible.builtin.assert:
+                that: sec02c_observed.unchanged == sec02c_initial.unchanged
+            - name: Verify candidate across effective contexts
+              ansible.builtin.assert:
+                that:
+                  - "('maxauthtries ' ~ (ssh_throttle_max_auth_tries | string)) in item.stdout_lines"
+                  - "('logingracetime ' ~ (ssh_throttle_login_grace_time | string)) in item.stdout_lines"
+              loop: "{{ sec02c_probes.results }}"
+              no_log: true
+            - name: Reload validated SSH configuration
+              ansible.builtin.systemd_service:
+                name: ssh.service
+                state: reloaded
+            - ansible.builtin.copy:
+                content: "sec02c-policy:v1\n"
+                dest: /var/lib/trigenys-sec02c/applied
+                owner: root
+                group: root
+                mode: '0600'
+                force: false
+          rescue:
+            - name: Inspect failed candidate without trusting pathname alone
+              ansible.builtin.stat:
+                path: /etc/ssh/sshd_config.d/00-trigenys-ssh-throttle.conf
+                follow: false
+                checksum_algorithm: sha256
+              register: sec02c_failed
+            - ansible.builtin.assert:
+                that:
+                  - not sec02c_failed.stat.exists or (sec02c_installed is defined and sec02c_installed.changed | default(false) and sec02c_failed.stat.isreg | default(false) and sec02c_failed.stat.uid == 0 and sec02c_failed.stat.checksum == (sec02c_candidate | hash('sha256')))
+            - ansible.builtin.file:
+                path: /etc/ssh/sshd_config.d/00-trigenys-ssh-throttle.conf
+                state: absent
+            - ansible.builtin.include_tasks: tasks/collect-sec02c-policy.yml
+            - ansible.builtin.assert:
+                that: sec02c_observed.full == sec02c_initial.full
+            - ansible.builtin.systemd_service:
+                name: ssh.service
+                state: reloaded
+            - ansible.builtin.fail:
+                msg: SEC-02C apply failed; validated original policy reloaded. Preserve transaction and verify access; no automatic retry.
+    - name: Verify replay without change or reload
+      when: sec02c_action == 'apply' and sec02c_paths.results[1].stat.exists
+      block:
+        - ansible.builtin.stat:
+            path: /var/lib/trigenys-sec02c/applied
+            follow: false
+            checksum_algorithm: sha256
+          register: sec02c_applied_marker
+        - ansible.builtin.assert:
+            that:
+              - sec02c_applied_marker.stat.exists
+              - sec02c_applied_marker.stat.isreg | default(false)
+              - sec02c_applied_marker.stat.uid == 0
+              - sec02c_applied_marker.stat.mode == '0600'
+              - sec02c_applied_marker.stat.checksum == ('sec02c-policy:v1\n' | hash('sha256'))
+        - ansible.builtin.assert:
+            that:
+              - "('maxauthtries ' ~ (ssh_throttle_max_auth_tries | string)) in item.stdout_lines"
+              - "('logingracetime ' ~ (ssh_throttle_login_grace_time | string)) in item.stdout_lines"
+          loop: "{{ sec02c_probes.results }}"
+          no_log: true
+    - name: Preview or roll back only verified owned drop-in
+      when: sec02c_action == 'rollback'
+      block:
+        - name: Confirm exact owned candidate immediately before removal
+          ansible.builtin.stat:
+            path: /etc/ssh/sshd_config.d/00-trigenys-ssh-throttle.conf
+            follow: false
+            checksum_algorithm: sha256
+          register: sec02c_rollback_path
+        - ansible.builtin.assert:
+            that:
+              - sec02c_rollback_path.stat.exists == sec02c_paths.results[0].stat.exists
+              - not sec02c_rollback_path.stat.exists or (sec02c_rollback_path.stat.isreg | default(false) and sec02c_rollback_path.stat.uid == 0 and sec02c_rollback_path.stat.checksum == (sec02c_candidate | hash('sha256')))
+        - name: Refuse drift of effective limits if candidate is present
+          ansible.builtin.assert:
+            that:
+              - "('maxauthtries ' ~ (ssh_throttle_max_auth_tries | string)) in item.stdout_lines"
+              - "('logingracetime ' ~ (ssh_throttle_login_grace_time | string)) in item.stdout_lines"
+          loop: "{{ sec02c_probes.results }}"
+          when: sec02c_rollback_path.stat.exists
+          no_log: true
+        - name: Remove only lot C drop-in
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/00-trigenys-ssh-throttle.conf
+            state: absent
+        - name: Verify restored complete policy and reload
+          when: not ansible_check_mode
+          block:
+            - ansible.builtin.include_tasks: tasks/collect-sec02c-policy.yml
+            - ansible.builtin.assert:
+                that: sec02c_observed.full == sec02c_record.before.full
+            - ansible.builtin.systemd_service:
+                name: ssh.service
+                state: reloaded
+          rescue:
+            - name: Restore exact previously owned candidate on failed rollback validation
+              ansible.builtin.copy:
+                content: "{{ sec02c_candidate }}"
+                dest: /etc/ssh/sshd_config.d/00-trigenys-ssh-throttle.conf
+                owner: root
+                group: root
+                mode: '0644'
+                force: false
+              when: sec02c_rollback_path.stat.exists
+            - ansible.builtin.include_tasks: tasks/collect-sec02c-policy.yml
+            - ansible.builtin.assert:
+                that: sec02c_observed.full == sec02c_initial.full
+            - ansible.builtin.systemd_service:
+                name: ssh.service
+                state: reloaded
+            - ansible.builtin.fail:
+                msg: Rollback failed; restored validated pre-rollback policy. Stay on console and investigate.
+    - name: Require operator to verify independent access and legitimate burst
+      ansible.builtin.debug:
+        msg: "SEC-02C {{ sec02c_action }}; check={{ ansible_check_mode }}. Keep recovery console/session open. Test fresh SSH/sudo, representative authorized burst and workload health. No automatic progression."

@@ -148,26 +148,14 @@ policy is uncertain, stop before reload. Verify effective `x11forwarding no` in 
 
 ## C — native SSH anti-bruteforce mitigation, then CrowdSec
 
-Start with native throttling (not IP bans). Review lower `LoginGraceTime` and
-`MaxAuthTries` (candidate examples 60 seconds / 4 attempts); preserve existing
-`MaxStartups`. Optional `PerSourceMaxStartups` is a concurrent unauthenticated
-connection limit, not rate-window blocking; shared NAT and workloads must be evaluated.
-Verify approved SSH clients use the intended key with `IdentitiesOnly=yes`, and do
-not weaken an existing stricter setting. Private variables: `approved_host_id`,
-`ssh_throttle_review_approved: true`, reviewed `ssh_admin_context`,
-`ssh_throttle_max_auth_tries`, `ssh_throttle_login_grace_time`,
-`ssh_throttle_per_source_max_startups` (keep existing value if supported).
-Review only after B is verified:
-
-```bash
-ansible-playbook -i "$PRIVATE_INVENTORY" playbooks/inspect-ssh-throttle.yml --limit "$HOST_ID" --check -e @"$PRIVATE_THROTTLE_VARS" --ask-become-pass
-```
-
-The preview does not install or reload. Use the same independent SSH transaction and
-lab/approval gates as B, but a distinct reviewed drop-in (e.g.
-`00-trigenys-ssh-throttle.conf`) and no change to root policy. Rollback removes only
-that drop-in, validates full config, reloads and tests access and workload health; do
-not remove B's restriction. Actual limits must derive from representative measurements.
+See [SEC02-C-APPLY.md](SEC02-C-APPLY.md) for separate check, apply, replay and rollback,
+including authenticated representative connection-burst qualification and console
+recovery. C1 modifies only MaxAuthTries and LoginGraceTime, never introduces per-IP
+bans or changes concurrent connection limits. The application playbook's --check is
+the canonical staged preview; the old inspect helper is read-only and no longer
+accepts any per-source limit input. Existing concurrent limits and network
+conditions can still deny connections, so require measured zero failures before
+and after and rollback on regression. No active remediation in C1.
 
 CrowdSec repeated-attempt detection is a separate C2 gate. The existing isolated parser
 qualification is not an Ubuntu package install qualification. Pin and review host package

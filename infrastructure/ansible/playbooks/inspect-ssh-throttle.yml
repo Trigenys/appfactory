@@ -24,8 +24,7 @@
           - (ssh_throttle_max_auth_tries | string) in ['4', '5', '6']
           - ssh_throttle_login_grace_time is defined
           - (ssh_throttle_login_grace_time | string) in ['60', '90', '120']
-          - ssh_throttle_per_source_max_startups is defined
-          - (ssh_throttle_per_source_max_startups | string) in ['none', '6', '8', '10']
+          - ssh_throttle_per_source_max_startups is not defined
         fail_msg: Require explicit single-host check, private SSH context and reviewed limits.
       no_log: true
     - name: Inspect current SSH configuration and test candidate options
@@ -66,8 +65,6 @@
               - "MaxAuthTries={{ ssh_throttle_max_auth_tries }}"
               - -o
               - "LoginGraceTime={{ ssh_throttle_login_grace_time }}"
-              - -o
-              - "PerSourceMaxStartups={{ ssh_throttle_per_source_max_startups }}"
           register: ssh_candidate
           check_mode: false
           changed_when: false
@@ -76,22 +73,21 @@
           ansible.builtin.set_fact:
             ssh_current_auth_tries: "{{ (ssh_admin_current.stdout_lines | select('match', '^maxauthtries ') | first).split()[1] }}"
             ssh_current_grace: "{{ (ssh_global_current.stdout_lines | select('match', '^logingracetime ') | first).split()[1] }}"
-            ssh_current_per_source: "{{ (ssh_global_current.stdout_lines | select('match', '^persourcemaxstartups ') | first).split()[1] }}"
           no_log: true
         - name: Verify proposed command-line settings and preserve key-only access policy
           ansible.builtin.assert:
             that:
               - (ssh_throttle_max_auth_tries | int) <= (ssh_current_auth_tries | int)
               - (ssh_current_grace | int) == 0 or (ssh_throttle_login_grace_time | int) <= (ssh_current_grace | int)
-              - ssh_current_per_source == 'none' or ((ssh_throttle_per_source_max_startups | string) != 'none' and (ssh_throttle_per_source_max_startups | int) <= (ssh_current_per_source | int))
               - "'pubkeyauthentication yes' in ssh_admin_current.stdout_lines"
               - "'passwordauthentication no' in ssh_admin_current.stdout_lines"
               - "'kbdinteractiveauthentication no' in ssh_admin_current.stdout_lines"
               - "'permitrootlogin no' in ssh_global_current.stdout_lines"
               - "'permitrootlogin no' in ssh_candidate.stdout_lines"
+              - "'x11forwarding no' in ssh_candidate.stdout_lines"
               - "('maxauthtries ' ~ (ssh_throttle_max_auth_tries | string)) in ssh_candidate.stdout_lines"
               - "('logingracetime ' ~ (ssh_throttle_login_grace_time | string)) in ssh_candidate.stdout_lines"
-              - "('persourcemaxstartups ' ~ (ssh_throttle_per_source_max_startups | string)) in ssh_candidate.stdout_lines"
+              - ssh_candidate.stdout_lines | reject('match', '^(maxauthtries|logingracetime) ') | sort == ssh_admin_current.stdout_lines | reject('match', '^(maxauthtries|logingracetime) ') | sort
               - "'pubkeyauthentication yes' in ssh_candidate.stdout_lines"
               - "'passwordauthentication no' in ssh_candidate.stdout_lines"
               - "'kbdinteractiveauthentication no' in ssh_candidate.stdout_lines"
