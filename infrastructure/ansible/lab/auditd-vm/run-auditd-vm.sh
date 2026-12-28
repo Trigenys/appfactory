@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# Real Linux audit kernel lifecycle, only on an isolated GitHub-hosted VM.
+# No production inventory, SSH, global audit reset, raw log output or artifacts.
+set -Eeuo pipefail
+umask 077
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted \
+   && ${RUNNER_OS:-} == Linux && $(uname -m) == x86_64 ]]
+[[ $(cat /proc/1/comm) == systemd ]]
+if systemd-detect-virt --container --quiet; then
+  echo 'BLOCKED: Linux audit policy is not container-isolated' >&2; exit 2
+fi
+systemd-detect-virt --vm --quiet || { echo 'BLOCKED: disposable VM required' >&2; exit 2; }
+grep -qx 'VERSION_ID="24.04"' /etc/os-release
+sudo -n true
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ansible_root=$(cd -- "$here/../.." && pwd)
+cd "$ansible_root"
+version='1:3.1.2-2.1ubuntu0.1'
+tmp=$(mktemp -d "${RUNNER_TEMP:?}/sec02d-vm.XXXXXXXX")
+fixture=''
+phase=preflight
+cleanup() {
+  local rc=$?
+  trap - EXIT
+  if [[ -n $fixture ]]; then sudo -n rm -- "$fixture" >/dev/null 2>&1 || true; fi
+  rm -rf -- "$tmp"
+  if ((rc)); then printf 'FAIL: SEC-02D disposable VM phase %s (no raw output exported)\n' "$phase" >&2; fi
+  exit "$rc"
+}
+trap cleanup EXIT
+
+# Never adopt/reset existing policy. APT update downloads signed package indices
+# only; extract the exact package to inspect the running kernel *before* installation.
+status=$(dpkg-query -W -f='${db:Status-Abbrev}' auditd 2>/dev/null || true)
+[[ -z $status || $status == 'un ' || $status == un ]] || { echo 'BLOCKED: existing auditd package record' >&2; exit 2; }
+for p in /etc/audit /var/log/audit /etc/systemd/system/auditd.service \
+         /etc/systemd/system/auditd.service.d /var/lib/trigenys-sec02d \
+         /usr/local/libexec/trigenys-auditd-rules.py; do
+  if sudo -n test -e "$p" || sudo -n test -L "$p"; then
+    echo "BLOCKED: existing system or managed audit state" >&2; exit 2
+  fi
+done
+if command -v auditctl >/dev/null || sudo -n pgrep -x auditd >/dev/null; then
+  echo "BLOCKED: existing auditctl or auditd process" >&2; exit 2
+fi
+[[ -z $(sudo -n dpkg --audit) ]]
+phase=download-probe
+sudo -n apt-get update -o Acquire::Retries=2 >"$tmp/apt-update.log" 2>&1
+mkdir "$tmp/deb" "$tmp/extract"
+(cd "$tmp/deb"; apt-get download "auditd=$version" >"$tmp/download.log" 2>&1)
+shopt -s nullglob
+debs=("$tmp/deb/"*.deb)
+[[ ${#debs[@]} == 1 && $(dpkg-deb -f "${debs[0]}" Version) == "$version" ]]
+dpkg-deb -x "${debs[0]}" "$tmp/extract"
+probe="$tmp/extract/usr/sbin/auditctl"
+[[ -x $probe ]] || probe="$tmp/extract/sbin/auditctl"
+[[ -x $probe ]]
+phase=kernel-preflight
+initial=$(sudo -n "$probe" -s)
+initial_enabled=$(awk '$1 == "enabled" {print $2}' <<<"$initial")
+initial_failure=$(awk '$1 == "failure" {print $2}' <<<"$initial")
+initial_pid=$(awk '$1 == "pid" {print $2}' <<<"$initial")
+initial_lost=$(awk '$1 == "lost" {print $2}' <<<"$initial")
+[[ $initial_enabled =~ ^[01]$ && $initial_failure =~ ^[01]$ && $initial_pid == 0 && $initial_lost =~ ^[0-9]+$ ]]
+rules=$(sudo -n "$probe" -l)
+[[ -z $rules || $rules == 'No rules' ]] || { echo 'BLOCKED: existing kernel audit rules' >&2; exit 2; }
+echo 'PASS: clean disposable VM, exact APT candidate and mutable empty kernel audit policy'
+
+phase=controller
+python3 -m venv "$tmp/venv"
+"$tmp/venv/bin/pip" install -r requirements.txt >"$tmp/pip.log" 2>&1
+ap="$tmp/venv/bin/ansible-playbook"
+# This is synthetic local inventory. No network connection/identity test is claimed.
+cat >"$tmp/inventory.yml" <<'INVENTORY'
+all:
+  hosts:
+    auditd-ci-local:
+      ansible_host: 127.0.0.1
+      ansible_connection: local
+      ansible_user: trigenys-admin
+      ansible_python_interpreter: /usr/bin/python3
+      ansible_become_method: sudo
+INVENTORY
+cat >"$tmp/install.yml" <<'VARS'
+approved_host_id: auditd-ci-local
+auditd_target_kind: disposable_lab
+auditd_package_version: '1:3.1.2-2.1ubuntu0.1'
+auditd_review_approved: true
+auditd_install_approved: true
+auditd_kernel_preflight_verified: true
+auditd_lab_qualified: false
+auditd_console_verified: true
+auditd_maintenance_verified: true
+VARS
+cat >"$tmp/rules.yml" <<'VARS'
+approved_host_id: auditd-ci-local
+auditd_target_kind: disposable_lab
+auditd_rules_review_approved: true
+auditd_rules_apply_approved: true
+auditd_console_verified: true
+auditd_lab_qualified: false
+auditd_maintenance_verified: true
+VARS
+# Scope the anti-CI environment removal to this invocation only; the outer
+# script has already hard-gated the hosted VM and generated local inventory.
+play() {
+  local name=$1; shift
+  if ! env -u CI -u GITHUB_ACTIONS ANSIBLE_NOCOLOR=True "$ap" \
+       -i "$tmp/inventory.yml" -c local --limit auditd-ci-local \
+       "playbooks/$name.yml" "$@" >"$tmp/ansible.log" 2>&1; then
+    # Only task names, not module output, audit paths, journal or error payload.
+    grep -E '^(TASK \[|PLAY RECAP)' "$tmp/ansible.log" | tail -n 8 >&2 || true
+    return 1
+  fi
+}
+phase=install-check
+play install-auditd --check -e @"$tmp/install.yml"
+digest=$(python3 - "$tmp/ansible.log" <<'PY'
+import pathlib, re, sys
+s = pathlib.Path(sys.argv[1]).read_text()
+hashes = set(re.findall(r'transaction_sha256["\x27]?\s*:\s*["\x27]?([0-9a-f]{64})', s))
+if len(hashes) != 1:
+    raise SystemExit("BLOCKED: expected one plan digest")
+print(hashes.pop())
+PY
+)
+[[ $digest =~ ^[0-9a-f]{64}$ ]]
+sudo -n test ! -e /var/lib/trigenys-sec02d
+sudo -n test ! -L /etc/systemd/system/auditd.service
+phase=install-apply
+play install-auditd -e @"$tmp/install.yml" -e "auditd_transaction_sha256=$digest"
+[[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
+[[ $(sudo -n /usr/sbin/auditctl -s | awk '$1=="pid"{print $2}') == 0 ]]
+after_install_rules=$(sudo -n /usr/sbin/auditctl -l)
+[[ -z $after_install_rules || $after_install_rules == 'No rules' ]]
+sudo -n test -s /var/lib/trigenys-sec02d/installed.json
+echo 'PASS: actual install check/apply, masked daemon and empty kernel policy'
+
+phase=activation-check
+play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=activate
+[[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
+phase=activation-apply
+play manage-auditd-rules -e @"$tmp/rules.yml" -e auditd_rules_action=activate
+sudo -n systemctl is-active --quiet auditd.service
+pid=$(sudo -n /usr/sbin/auditctl -s | awk '$1=="pid"{print $2}')
+[[ $pid =~ ^[1-9][0-9]*$ && $pid == "$(sudo -n systemctl show -p MainPID --value auditd.service)" ]]
+# Canonical policy source is the exact checked-out helper, not a duplicate rule list.
+expected=$(PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+import importlib.util
+spec = importlib.util.spec_from_file_location("rules", "tools/auditd-owned-rules.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print("\n".join(sorted(mod.expected())))
+PY
+)
+[[ -n $expected && $(sudo -n /usr/sbin/auditctl -l | sort) == "$expected" ]]
+echo 'PASS: actual activation and exactly the owned kernel watches'
+
+phase=benign-event
+# A hidden, empty, mode-0600 fixture is never a runnable cron entry. O_EXCL
+# creation in the watched directory, then verify only the matching event exists.
+fixture=$(sudo -n mktemp /etc/cron.d/.trigenys-sec02d-ci.XXXXXXXX)
+sudo -n chmod 0600 -- "$fixture"
+sudo -n test ! -x "$fixture"
+found=false
+for _ in $(seq 1 20); do
+  if sudo -n /usr/sbin/ausearch --input-logs -k trigenys_persistence -f "$fixture" >"$tmp/event.log" 2>&1; then
+    found=true; break
+  fi
+  sleep 1
+done
+[[ $found == true ]]
+sudo -n rm -- "$fixture"
+fixture=''
+lost=$(sudo -n /usr/sbin/auditctl -s | awk '$1=="lost"{print $2}')
+[[ $lost =~ ^[0-9]+$ && $lost == "$initial_lost" ]]
+# Root-only directory and audit log. Never read/display the event or UID names.
+for p in /var/log/audit /var/log/audit/audit.log; do
+  read -r owner group mode <<<"$(sudo -n stat -c '%u %g %a' "$p")"
+  [[ $owner == 0 && $group == 0 && $mode =~ ^[0-7]{3,4}$ ]]
+  (( (8#$mode & 8#077) == 0 ))
+done
+echo 'PASS: harmless metadata event recorded locally, private log permissions and no increase in kernel lost counter'
+
+phase=rollback-check
+play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
+[[ $(sudo -n /usr/sbin/auditctl -l | sort) == "$expected" ]]
+phase=rollback-apply
+play manage-auditd-rules -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
+[[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
+[[ $(sudo -n systemctl is-active auditd.service || true) == inactive ]]
+final=$(sudo -n /usr/sbin/auditctl -s)
+[[ $(awk '$1=="pid"{print $2}' <<<"$final") == 0 ]]
+[[ $(awk '$1=="enabled"{print $2}' <<<"$final") == "$initial_enabled" ]]
+[[ $(awk '$1=="failure"{print $2}' <<<"$final") == "$initial_failure" ]]
+final_rules=$(sudo -n /usr/sbin/auditctl -l)
+[[ -z $final_rules || $final_rules == 'No rules' ]]
+sudo -n test -s /var/log/audit/audit.log
+sudo -n test -s /var/lib/trigenys-sec02d/rules.json
+echo 'PASS: actual rollback restored baseline kernel policy, masked service and retained evidence'
+phase=rollback-replay
+saved_state_hash=$(sudo -n sha256sum /var/lib/trigenys-sec02d/rules.json)
+play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
+play manage-auditd-rules -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
+[[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
+[[ $(sudo -n systemctl is-active auditd.service || true) == inactive ]]
+[[ $(sudo -n /usr/sbin/auditctl -s | awk '$1=="pid"{print $2}') == 0 ]]
+[[ $(sudo -n /usr/sbin/auditctl -s | awk '$1=="enabled"{print $2}') == "$initial_enabled" ]]
+final_rules=$(sudo -n /usr/sbin/auditctl -l)
+[[ -z $final_rules || $final_rules == 'No rules' ]]
+[[ $(sudo -n sha256sum /var/lib/trigenys-sec02d/rules.json) == "$saved_state_hash" ]]
+echo 'PASS: rollback replay maintained exact terminal baseline and transaction record'

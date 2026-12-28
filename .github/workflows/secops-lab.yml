@@ -5,6 +5,9 @@ on:
       - 'infrastructure/ansible/lab/**'
       - 'infrastructure/ansible/playbooks/files/crowdsec-native-transaction.sh'
       - 'infrastructure/ansible/playbooks/deploy-crowdsec.yml'
+      - 'infrastructure/ansible/playbooks/install-auditd.yml'
+      - 'infrastructure/ansible/playbooks/manage-auditd-rules.yml'
+      - 'infrastructure/ansible/tools/auditd-owned-rules.py'
       - 'infrastructure/ansible/evidence/vector/**'
       - '.github/workflows/secops-lab.yml'
   workflow_dispatch:
@@ -58,6 +61,16 @@ jobs:
           persist-credentials: false
       - name: Run exact operator helper in disposable systemd container
         run: bash infrastructure/ansible/lab/crowdsec-native/run-native-transaction.sh
+  auditd-vm:
+    name: Lab / Auditd actual independent-kernel VM transaction
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise exact Auditd operator playbooks on disposable hosted VM
+        run: bash infrastructure/ansible/lab/auditd-vm/run-auditd-vm.sh
   mtls:
     name: Lab / synthetic mutual TLS
     runs-on: ubuntu-24.04
