@@ -32,9 +32,23 @@
           {{ ('check' if ansible_check_mode else 'apply') | quote }}
           {{ crowdsec_manifest_sha256 | default('not-staged', true) | quote }}
       check_mode: false
-      changed_when: not ansible_check_mode
+      changed_when: not ansible_check_mode and crowdsec_transaction.rc | default(1) == 0
+      failed_when: false
       register: crowdsec_transaction
       no_log: true
+    - name: Collect only bounded transaction rejection messages
+      ansible.builtin.set_fact:
+        crowdsec_blocked: >-
+          {{ ((crowdsec_transaction.stdout | default('')) ~ '\n' ~
+              (crowdsec_transaction.stderr | default(''))).splitlines()
+             | select('match', '^BLOCKED: [A-Za-z0-9 ;,./_-]{1,160}$') | unique | list }}
+      no_log: true
+      when: crowdsec_transaction.rc | default(1) != 0
+    - name: Reject unsuccessful transaction without exposing raw output
+      ansible.builtin.fail:
+        msg: "{{ crowdsec_blocked | default([]) | join('; ') or 'BLOCKED: transaction failed; inspect private console diagnostics' }}"
+      when: crowdsec_transaction.rc | default(1) != 0
     - name: Display only operator transaction status or private manifest digest
       ansible.builtin.debug:
         msg: "{{ crowdsec_transaction.stdout | default('') | trim }}"
+      when: crowdsec_transaction.rc | default(1) == 0

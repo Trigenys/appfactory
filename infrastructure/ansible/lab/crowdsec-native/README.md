@@ -33,3 +33,16 @@ threshold/overflow, privacy on a connected host, workload overhead, or evidence 
 A package install or replay failure blocks qualification and must not be worked around
 by allowing network egress. No test uses production resources or data. A separate
 disposable VM and owner approval are still needed before any native host installation.
+
+## Actual staged systemd transaction
+
+The separate `run-native-transaction.sh` CI harness runs the real deployment
+helper, not a parallel reimplementation. It bootstraps systemd in a pinned Ubuntu
+container, checks/applies stage, checks archive tamper refusal, disconnects the
+container network, checks/applies install, checks/applies activation and exercises
+synthetic SSH journal acquisition, then checks/applies rollback and replay.
+Reactivation after terminal rollback must be refused. Only the explicitly created
+disposable container receives privileges needed for systemd and private namespaces;
+no host mounts, host network, forwarded ports, remote inventory or credentials.
+The hosted CI guard stays in place. This is a container regression test, not VM
+console recovery, real workloads or any production authorization.

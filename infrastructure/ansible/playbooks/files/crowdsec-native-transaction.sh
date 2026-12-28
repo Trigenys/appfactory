@@ -30,8 +30,9 @@ safe_file() {
   [[ -f $1 && ! -L $1 && $(stat -c '%u:%a:%h' "$1") == "$2" ]] || fail "unexpected private file metadata"
 }
 no_existing() {
-  local found
-  found=$(dpkg-query -W -f='${Package} ${db:Status-Abbrev}\n' 'crowdsec*' 2>/dev/null || true)
+  local found p
+  # dpkg can know a never-installed package from another package's Breaks.
+  found=$(dpkg-query -W -f='${Package} ${db:Status-Abbrev}\n' 'crowdsec*' 2>/dev/null | awk '$2 != "un"' || true)
   [[ -z $found ]] || fail 'existing CrowdSec package state'
   for p in /etc/crowdsec /var/lib/crowdsec /var/log/crowdsec.log "$unit" "$dropdir" /etc/systemd/system/crowdsec.service.wants; do absent "$p"; done
   [[ -z $(systemctl list-unit-files --no-legend --no-pager 'crowdsec*') ]] || fail 'existing CrowdSec units'
@@ -53,7 +54,7 @@ validate_plan() {
   while IFS=$'\t' read -r package version; do
     [[ $package =~ ^[a-z0-9][a-z0-9+.-]*(:amd64)?$ && $version =~ ^[0-9][A-Za-z0-9.+:~_-]*$ ]] || fail 'unrecognized package simulation'
     [[ $package != *bouncer* && ! $package =~ ^crowdsec[-:] ]] || fail 'remediation or additional CrowdSec component'
-    [[ -z $(dpkg-query -W -f='${db:Status-Abbrev}' "$package" 2>/dev/null || true) ]] || fail 'existing package or residual state in transaction'
+    [[ $(dpkg-query -W -f='${db:Status-Abbrev}' "$package" 2>/dev/null || true) =~ ^(un\ ?)?$ ]] || fail 'existing package or residual state in transaction'
   done <<<"$plan_text"
 }
 validate_tx() {
@@ -162,7 +163,7 @@ install)
     if [[ ! -L /usr/sbin/policy-rc.d ]] && cmp -s /usr/sbin/policy-rc.d <(printf '%s\n' '#!/bin/sh' '# trigenys sec02c2 temporary guard' 'exit 101'); then rm -- /usr/sbin/policy-rc.d; fi
   }
   trap remove_policy EXIT
-  unshare --net -- apt-get -o Dir::Cache::archives="$cache/" --no-download --no-install-recommends --no-remove --no-upgrade -y install "crowdsec=$ver" python3-yaml >"$tx/install.log" 2>&1 || fail 'offline configure failed; keep service masked, review local diagnostics'
+  NEEDRESTART_SUSPEND=1 unshare --net -- apt-get -o Dir::Cache::archives="$cache/" --no-download --no-install-recommends --no-remove --no-upgrade -y install "crowdsec=$ver" python3-yaml >"$tx/install.log" 2>&1 || fail 'offline configure failed; keep service masked, review local diagnostics'
   installed_exact
   [[ $(readlink "$unit") == /dev/null ]] || fail 'service mask replaced'
   [[ $(systemctl is-active crowdsec.service || true) != active ]] || fail 'unexpected active service'
@@ -177,9 +178,9 @@ activate)
   validate_tx
   installed_marker; installed_exact
   [[ $(readlink "$unit") == /dev/null && $(systemctl is-active crowdsec.service || true) != active ]] || fail 'service not fresh masked/stopped'
-  absent "$dropdir"
-  absent /etc/crowdsec/trigenys-ssh-acquis.yaml; absent /etc/crowdsec/trigenys-empty-acquis.d
-  absent "$tx/config.before.yaml"
+  if [[ -e $dropdir || -L $dropdir || -e /etc/crowdsec/trigenys-ssh-acquis.yaml || -L /etc/crowdsec/trigenys-ssh-acquis.yaml || -e /etc/crowdsec/trigenys-empty-acquis.d || -L /etc/crowdsec/trigenys-empty-acquis.d || -e $tx/config.before.yaml || -L $tx/config.before.yaml ]]; then
+    fail 'activation already attempted; retained state requires reviewed recovery'
+  fi
   [[ -f /etc/crowdsec/config.yaml && ! -L /etc/crowdsec/config.yaml ]] || fail 'unexpected configuration'
   [[ -s /etc/crowdsec/local_api_credentials.yaml ]] || fail 'local-only credentials missing'
   [[ -n $(journalctl -q -n 1 --no-pager -o cat _SYSTEMD_UNIT=ssh.service) ]] || fail 'no SSH journald source; review source instead of widening it'
@@ -191,7 +192,8 @@ from pathlib import Path
 import yaml
 p = Path('/etc/crowdsec/config.yaml')
 cfg = yaml.safe_load(p.read_text())
-cfg['common']['daemonize'] = False
+# Native Ubuntu unit is Type=notify; daemonize enables its READY notification.
+cfg['common']['daemonize'] = True
 cfg['common']['log_media'] = 'stdout'
 cfg['api']['server']['listen_uri'] = '127.0.0.1:8080'
 cfg['api']['server'].pop('online_client', None)
@@ -235,7 +237,8 @@ PY
   rm -- "$unit"; systemctl daemon-reload
   [[ $(systemctl show -p DropInPaths --value crowdsec.service) == "$drop" ]] || fail 'unexpected effective systemd drop-ins'
   [[ $(systemctl show -p PrivateNetwork --value crowdsec.service) == yes ]] || fail 'service egress isolation missing'
-  systemctl start crowdsec.service
+  [[ $(systemctl show -p Type --value crowdsec.service) == notify ]] || fail 'unexpected native systemd service type'
+  systemctl start crowdsec.service >"$tx/service-start.log" 2>&1 || fail 'systemd start failed; review private service-start log'
   pid=$(systemctl show -p MainPID --value crowdsec.service)
   [[ $pid =~ ^[1-9][0-9]*$ && $(readlink "/proc/$pid/ns/net") != "$(readlink /proc/self/ns/net)" ]] || fail 'service network namespace isolation missing'
   [[ $(nsenter -t "$pid" -n -- ip -o link show | wc -l) == 1 ]] || fail 'unexpected interface in private namespace'
@@ -270,8 +273,11 @@ rollback)
     systemctl disable crowdsec.service || fail 'disable failed; inspect owned service from console'
     systemctl mask crowdsec.service
   fi
-  [[ $(systemctl is-active crowdsec.service || true) == inactive || $(systemctl is-active crowdsec.service || true) == failed ]] || fail 'detector not verified stopped'
-  [[ -z $(find /etc/systemd/system /run/systemd/system -type l -name crowdsec.service -path '*/*.wants/*' -print) ]] || fail 'enablement link remains; console review'
+  if systemctl is-failed --quiet crowdsec.service; then
+    systemctl reset-failed crowdsec.service || fail 'failed-state reset refused; console review'
+  fi
+  [[ $(systemctl is-active crowdsec.service || true) == inactive ]] || fail 'detector not verified stopped and inactive'
+  [[ -z $(find /etc/systemd/system /run/systemd/system -type l -name crowdsec.service \( -path '*/*.wants/*' -o -path '*/*.requires/*' \) -print) ]] || fail 'enablement link remains; console review'
   [[ $(readlink "$unit") == /dev/null ]] || fail 'rollback mask missing'
   printf 'ROLLED BACK: CrowdSec stopped/masked; evidence and installed package retained\n'
   ;;

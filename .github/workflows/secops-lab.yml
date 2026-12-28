@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'infrastructure/ansible/lab/**'
+      - 'infrastructure/ansible/playbooks/files/crowdsec-native-transaction.sh'
+      - 'infrastructure/ansible/playbooks/deploy-crowdsec.yml'
       - 'infrastructure/ansible/evidence/vector/**'
       - '.github/workflows/secops-lab.yml'
   workflow_dispatch:
@@ -46,6 +48,16 @@ jobs:
           persist-credentials: false
       - name: Acquire and qualify native package in isolated containers
         run: bash infrastructure/ansible/lab/crowdsec-native/run-native-package.sh
+  crowdsec-transaction:
+    name: Lab / CrowdSec actual staged systemd transaction
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run exact operator helper in disposable systemd container
+        run: bash infrastructure/ansible/lab/crowdsec-native/run-native-transaction.sh
   mtls:
     name: Lab / synthetic mutual TLS
     runs-on: ubuntu-24.04
