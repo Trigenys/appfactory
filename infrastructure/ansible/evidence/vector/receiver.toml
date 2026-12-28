@@ -1,0 +1,58 @@
+# One private listener/issuance CA for one reviewed sender. Do not multiplex
+# independent host identities using a shared CA and untrusted source_id.
+data_dir = "/var/lib/trigenys-vector-receiver"
+timezone = "UTC"
+api.enabled = false
+
+[sources.inbound]
+type = "vector"
+address = "${SECOPS_BIND_ADDRESS:?private collector listener required}"
+version = "2"
+tls.enabled = true
+tls.verify_certificate = true
+tls.ca_file = "/etc/trigenys-vector-receiver/ca.pem"
+tls.crt_file = "/etc/trigenys-vector-receiver/collector.pem"
+tls.key_file = "/etc/trigenys-vector-receiver/collector.key"
+
+[transforms.receiver_allowlist]
+type = "remap"
+inputs = ["inbound"]
+drop_on_error = true
+drop_on_abort = true
+source = '''
+source_id = get_env_var!("SECOPS_EXPECTED_SOURCE_ID")
+if !match(source_id, r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') { abort }
+if string!(.source_id) != source_id { abort }
+event_id = string!(.event_id)
+if !match(event_id, r'^[0-9a-f]{64}$') { abort }
+event_type = string!(.event_type)
+if !includes(["ssh_auth_failure", "ssh_auth_success", "ssh_other", "heartbeat"], event_type) { abort }
+observed_ip = string!(.observed_ip)
+if observed_ip != "" && !is_ipv4(observed_ip) && !is_ipv6(observed_ip) { abort }
+if includes(["ssh_other", "heartbeat"], event_type) && observed_ip != "" { abort }
+source_timestamp = to_timestamp!(.source_timestamp)
+received_at = now()
+. = {
+  "schema": "trigenys.secops.ssh.redacted.v1",
+  "source_id": source_id,
+  "source_timestamp": source_timestamp,
+  "received_at": received_at,
+  "timestamp": received_at,
+  "event_id": event_id,
+  "event_type": event_type,
+  "observed_ip": observed_ip
+}
+'''
+
+# Transport acknowledgement is not evidence acceptance. Local disk/file
+# writes are not immutable R2 receipt, signature or verified custody.
+[sinks.incoming]
+type = "file"
+inputs = ["receiver_allowlist"]
+path = "/var/lib/trigenys-vector-receiver/incoming/ssh-%Y-%m-%d-%H.jsonl"
+encoding.codec = "json"
+idle_timeout_secs = 30
+acknowledgements.enabled = true
+buffer.type = "disk"
+buffer.max_size = 536870912
+buffer.when_full = "block"

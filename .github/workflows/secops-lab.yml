@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'infrastructure/ansible/lab/**'
+      - 'infrastructure/ansible/evidence/vector/**'
       - '.github/workflows/secops-lab.yml'
   workflow_dispatch:
 permissions:
@@ -89,3 +90,17 @@ jobs:
         run: python3 -m unittest discover -s infrastructure/ansible/lab/vector-benchmark -v
       - name: Measure bounded synthetic workload
         run: python3 infrastructure/ansible/lab/vector-benchmark/benchmark_vector.py
+
+  vector-evidence:
+    name: Lab / Vector evidence config and transforms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate candidate with pinned upstream executable
+        run: |
+          image='timberio/vector:0.64.0-debian@sha256:7082f74b3b403057f75fdde4233a61e91c665b3c94106cd1792b86c2a5042a63'
+          docker pull --platform linux/amd64 "$image"
+          bash infrastructure/ansible/evidence/vector/validate-vector.sh "$image"

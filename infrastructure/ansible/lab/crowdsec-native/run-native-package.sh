@@ -7,9 +7,8 @@ test "$(uname -m)" = x86_64
 command -v docker >/dev/null || { echo 'BLOCKED: Docker unavailable' >&2; exit 2; }
 
 version='1.4.6-6ubuntu0.24.04.2'
-base_tag='ubuntu:24.04'
-docker pull --platform linux/amd64 "$base_tag"
-base=$(docker image inspect --format '{{index .RepoDigests 0}}' "$base_tag")
+base='ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09'
+docker pull --platform linux/amd64 "$base"
 [[ "$base" == *@sha256:* ]]
 echo "Resolved base: $base"
 name="sec02c2-fetch-${GITHUB_RUN_ID:-0}-$$"
@@ -38,6 +37,7 @@ shopt -s nullglob
 deb=(/var/cache/apt/archives/crowdsec_*.deb)
 test "${#deb[@]}" = 1
 test "$(dpkg-deb -f "${deb[0]}" Version)" = "$CROWDSEC_VERSION"
+test "$(sha256sum "${deb[0]}" | awk '{print $1}')" = 22d6bd7acd9fa13157b1caa2450a713a7b18d0724d05a5c5ad9b8713ba29846b
 sha256sum /var/cache/apt/archives/*.deb
 if dpkg-query -W -f='${db:Status-Status}' crowdsec 2>/dev/null | grep -qx installed; then
   echo 'FAIL: package executed in download stage' >&2

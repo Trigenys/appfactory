@@ -1,0 +1,193 @@
+---
+- name: SEC-02D install reviewed Ubuntu auditd package without starting it
+  hosts: all
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  environment:
+    LC_ALL: C
+  tasks:
+    - name: Require reviewed host and exact candidate
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined and ansible_limit | length > 0
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - ansible_user | default('') == 'trigenys-admin'
+          - auditd_review_approved | default(false) | bool
+          - auditd_package_version | default('') == '1:3.1.2-2.1ubuntu0.1'
+          - ansible_check_mode or (auditd_install_approved | default(false) | bool and auditd_lab_qualified | default(false) | bool and auditd_console_verified | default(false) | bool and auditd_maintenance_verified | default(false) | bool)
+        fail_msg: Review target, version, console, maintenance and disposable package test first.
+      no_log: true
+    - ansible.builtin.setup:
+      no_log: true
+    - ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+    - name: Verify package database clean
+      ansible.builtin.command:
+        argv: [dpkg, --audit]
+      register: auditd_dpkg
+      changed_when: false
+      check_mode: false
+      no_log: true
+    - ansible.builtin.assert:
+        that: auditd_dpkg.stdout | trim == ''
+    - name: Refuse installation over existing package records
+      ansible.builtin.command:
+        argv: [dpkg-query, -W, '-f=${db:Status-Abbrev}', auditd]
+      register: auditd_existing
+      failed_when: auditd_existing.rc not in [0, 1]
+      changed_when: false
+      check_mode: false
+      no_log: true
+    - ansible.builtin.assert:
+        that:
+          - auditd_existing.rc == 1
+          - auditd_existing.stdout | trim == ''
+          - "'no packages found matching auditd' in auditd_existing.stderr"
+    - name: Verify no previous configuration, logs, ownership record or custom service
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - /etc/audit
+        - /var/log/audit
+        - /etc/systemd/system/auditd.service
+        - /etc/systemd/system/auditd.service.d
+        - /var/lib/trigenys-sec02d
+        - /usr/local/libexec/trigenys-auditd-rules.py
+      register: auditd_paths
+    - ansible.builtin.assert:
+        that: not item.stat.exists
+      loop: "{{ auditd_paths.results }}"
+      no_log: true
+    - name: Require exact locally cached candidate
+      ansible.builtin.command:
+        argv: [apt-cache, policy, auditd]
+      register: auditd_policy
+      changed_when: false
+      check_mode: false
+      no_log: true
+    - ansible.builtin.assert:
+        that: "auditd_policy.stdout is regex('(?m)^ +Candidate: ' ~ (auditd_package_version | regex_escape) ~ '$', match_type='search')"
+    - name: Simulate exact package transaction
+      ansible.builtin.command:
+        argv: [apt-get, -s, --no-install-recommends, --no-remove, install, "auditd={{ auditd_package_version }}"]
+      register: auditd_sim
+      changed_when: false
+      check_mode: false
+      no_log: true
+    - name: Reject upgrades and removals
+      ansible.builtin.assert:
+        that:
+          - auditd_sim.stdout_lines | select('match', '^(Remv|Purg) ') | list | length == 0
+          - auditd_sim.stdout_lines | select('match', '^Inst \\S+ \\[') | list | length == 0
+          - auditd_sim.stdout_lines | select('match', '^Inst auditd ') | list | length == 1
+    - name: Freeze exact additions from simulation
+      ansible.builtin.set_fact:
+        auditd_inst_lines: "{{ auditd_sim.stdout_lines | select('match', '^Inst ') | list }}"
+      no_log: true
+    - ansible.builtin.assert:
+        that:
+          - auditd_inst_lines | reject('match', '^Inst [a-z0-9][a-z0-9+.:~-]* \\([^ ]+ ') | list | length == 0
+      no_log: true
+    - ansible.builtin.set_fact:
+        auditd_inst_packages: []
+        auditd_plan_hash: "{{ auditd_inst_lines | sort | join('\n') | hash('sha256') }}"
+      no_log: true
+    - ansible.builtin.set_fact:
+        auditd_inst_packages: "{{ auditd_inst_packages + [item.split()[1] ~ '=' ~ item.split()[2][1:]] }}"
+      loop: "{{ auditd_inst_lines }}"
+      no_log: true
+    - name: Show private plan hash and aggregate package count
+      ansible.builtin.debug:
+        msg:
+          status: "review_only unless approved apply"
+          transaction_sha256: "{{ auditd_plan_hash }}"
+          package_count: "{{ auditd_inst_packages | length }}"
+    - name: Require independently reviewed exact transaction digest
+      ansible.builtin.assert:
+        that: auditd_transaction_sha256 | default('') == auditd_plan_hash
+      when: not ansible_check_mode
+    - name: Install package with startup inhibited, leave masked for rule review
+      when: not ansible_check_mode
+      block:
+        - name: Create root-owned private evidence directory
+          ansible.builtin.file:
+            path: /var/lib/trigenys-sec02d
+            owner: root
+            group: root
+            mode: '0700'
+            state: directory
+        - name: Record package transaction before mutation
+          ansible.builtin.copy:
+            dest: /var/lib/trigenys-sec02d/install-plan.json
+            content: "{{ {'version': auditd_package_version, 'transaction_sha256': auditd_plan_hash, 'packages': auditd_inst_packages} | to_nice_json }}\n"
+            owner: root
+            group: root
+            mode: '0600'
+            force: false
+          no_log: true
+        - name: Mask auditd before installing
+          ansible.builtin.file:
+            path: /etc/systemd/system/auditd.service
+            src: /dev/null
+            state: link
+            force: false
+        - ansible.builtin.systemd_service:
+            daemon_reload: true
+        - name: Install exact package set without service activation
+          ansible.builtin.apt:
+            name: "{{ auditd_inst_packages }}"
+            state: present
+            update_cache: false
+            install_recommends: false
+            fail_on_autoremove: true
+            force_apt_get: true
+            allow_downgrade: false
+            auto_install_module_deps: false
+            policy_rc_d: 101
+          no_log: true
+        - ansible.builtin.command:
+            argv: [dpkg-query, -W, '-f=${Version}', auditd]
+          register: auditd_installed
+          changed_when: false
+        - ansible.builtin.command:
+            argv: [/usr/sbin/auditctl, -s]
+          register: auditd_kernel_before
+          changed_when: false
+          no_log: true
+        - ansible.builtin.command:
+            argv: [/usr/sbin/auditctl, -l]
+          register: auditd_rules_before
+          changed_when: false
+          no_log: true
+        - ansible.builtin.stat:
+            path: /etc/systemd/system/auditd.service
+            follow: false
+          register: auditd_mask
+        - name: Verify startup was inhibited and no existing kernel policy
+          ansible.builtin.assert:
+            that:
+              - auditd_installed.stdout == auditd_package_version
+              - auditd_mask.stat.islnk
+              - auditd_mask.stat.lnk_source == '/dev/null'
+              - auditd_kernel_before.stdout is regex('(?m)^pid 0$', match_type='search')
+              - auditd_kernel_before.stdout is regex('(?m)^enabled [01]$', match_type='search')
+              - auditd_rules_before.stdout | trim in ['', 'No rules']
+        - name: Write ownership marker for separately approved activation
+          ansible.builtin.copy:
+            dest: /var/lib/trigenys-sec02d/installed.json
+            content: "{{ {'version': auditd_package_version, 'initial_enabled': (auditd_kernel_before.stdout_lines | select('match', '^enabled ') | first).split()[1] | int} | to_nice_json }}\n"
+            owner: root
+            group: root
+            mode: '0600'
+            force: false
+          no_log: true
+        - ansible.builtin.debug:
+            msg: Package installed but masked and no auditd process started. Activation and rollback are separate.
+      rescue:
+        - ansible.builtin.fail:
+            msg: Installation did not complete cleanly. Keep service masked and retain transaction; review from console, do not retry or purge.

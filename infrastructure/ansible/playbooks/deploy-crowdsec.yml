@@ -1,0 +1,35 @@
+---
+- name: SEC-02C2 native CrowdSec staged transaction (no remediation)
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Require exact one-host local operator and separate authorization
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined and ansible_limit | length > 0
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - ansible_user | default('') == 'trigenys-admin'
+          - crowdsec_action | default('') in ['stage', 'install', 'activate', 'rollback']
+          - crowdsec_review_approved | default(false) | bool
+          - ansible_check_mode or (crowdsec_apply_approved | default(false) | bool)
+          - crowdsec_action == 'rollback' or (crowdsec_console_verified | default(false) | bool and crowdsec_vm_rollback_verified | default(false) | bool and crowdsec_package_sources_reviewed | default(false) | bool and crowdsec_maintenance_window_reviewed | default(false) | bool)
+          - (crowdsec_manifest_sha256 | default('') is match('^[0-9a-f]{64}$')) or (crowdsec_action == 'stage' and (crowdsec_manifest_sha256 | default('') | length == 0))
+        fail_msg: Requires private explicit stage approval, console and disposable VM qualification.
+      no_log: true
+    - name: Invoke exact reviewed operator action (script check path is read-only)
+      ansible.builtin.script:
+        cmd: >-
+          files/crowdsec-native-transaction.sh
+          {{ crowdsec_action | quote }}
+          {{ ('check' if ansible_check_mode else 'apply') | quote }}
+          {{ crowdsec_manifest_sha256 | default('not-staged', true) | quote }}
+      check_mode: false
+      changed_when: not ansible_check_mode
+      register: crowdsec_transaction
+      no_log: true
+    - name: Display only operator transaction status or private manifest digest
+      ansible.builtin.debug:
+        msg: "{{ crowdsec_transaction.stdout | default('') | trim }}"

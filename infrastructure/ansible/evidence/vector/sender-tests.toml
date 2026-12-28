@@ -1,0 +1,79 @@
+# Synthetic, documentation-reserved IP, no real logs.
+[[tests]]
+name = "successful key authentication is redacted and cursor-derived"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-cursor-A"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Accepted publickey for SYNTHETIC_USER from 192.0.2.10 port 44222 ssh2: SYNTHETIC_SECRET"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.source_id, "synthetic-ci")
+assert_eq!(.event_type, "ssh_auth_success")
+assert_eq!(.observed_ip, "192.0.2.10")
+assert_eq!(.event_id, sha2("synthetic-cursor-A", variant: "SHA-256"))
+assert!(!exists(.message))
+assert!(!exists(.__CURSOR))
+'''
+
+[[tests]]
+name = "failed authentication with IPv6 is redacted"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-cursor-B"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Failed publickey for invalid user SYNTHETIC_USER from 2001:db8::44 port 44222 ssh2"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "ssh_auth_failure")
+assert_eq!(.observed_ip, "2001:db8::44")
+assert!(!exists(.message))
+'''
+
+[[tests]]
+name = "unrecognized line never exports raw contents"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-cursor-C"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Unrecognized SYNTHETIC_PASSWORD"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "ssh_other")
+assert_eq!(.observed_ip, "")
+assert!(!exists(.message))
+'''
+
+[[tests]]
+name = "heartbeat exposes no exec metadata"
+[[tests.inputs]]
+insert_at = "heartbeat_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+message = "synthetic"
+[[tests.outputs]]
+extract_from = "heartbeat_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.source_id, "synthetic-ci")
+assert_eq!(.event_type, "heartbeat")
+assert_eq!(.observed_ip, "")
+assert!(match(string!(.event_id), r'^[0-9a-f]{64}$'))
+assert!(!exists(.message))
+'''

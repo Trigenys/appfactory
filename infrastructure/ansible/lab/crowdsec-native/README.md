@@ -13,9 +13,7 @@ Run only in disposable hosted CI:
 bash infrastructure/ansible/lab/crowdsec-native/run-native-package.sh
 ```
 
-1. Pull Ubuntu 24.04 for amd64, resolve and record immutable base image digest for
-   that run. Tag resolution can change between runs; compare recorded base, exact
-   package version and dependency hashes before reusing a result.
+1. Pull the Ubuntu 24.04 amd64 base digest from successful run 52330265299, now pinned. Verify the exact package hash and record dependency hashes on every run; dependency updates still require review.
 2. Download only via authenticated Ubuntu APT indices, pinned CrowdSec version,
    no package execution in network-connected acquisition. Record package hashes.
 3. Configure package in a network-none container: preseed disabled external API

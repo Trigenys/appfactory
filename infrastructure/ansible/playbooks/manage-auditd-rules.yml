@@ -1,0 +1,35 @@
+---
+- name: SEC-02D activate or roll back only owned auditd metadata watches
+  hosts: all
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Require reviewed target and distinct operator approval
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined and ansible_limit | length > 0
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - ansible_user | default('') == 'trigenys-admin'
+          - auditd_rules_action | default('') in ['activate', 'rollback']
+          - auditd_rules_review_approved | default(false) | bool
+          - auditd_console_verified | default(false) | bool
+          - ansible_check_mode or (auditd_rules_apply_approved | default(false) | bool and auditd_lab_qualified | default(false) | bool and auditd_maintenance_verified | default(false) | bool)
+      no_log: true
+    - ansible.builtin.setup:
+      no_log: true
+    - ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+    - name: Execute guarded owned-rule helper in selected mode
+      ansible.builtin.script:
+        cmd: "../tools/auditd-owned-rules.py {{ auditd_rules_action }} {{ '--check' if ansible_check_mode else '' }}"
+        executable: /usr/bin/python3
+      check_mode: false
+      register: auditd_rules_result
+      changed_when: not ansible_check_mode and auditd_rules_result.rc == 0
+      no_log: true
+    - ansible.builtin.debug:
+        msg: "SEC-02D {{ auditd_rules_action }} completed; review runtime state, benign event and workload independently. Check mode did not alter host."

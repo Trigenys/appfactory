@@ -1,0 +1,87 @@
+# Candidate: one monitored Ubuntu host, one independent collector. Private env
+# required; no raw journal message, usernames, credentials or application payloads.
+data_dir = "/var/lib/trigenys-vector-sender"
+timezone = "UTC"
+api.enabled = false
+
+[sources.ssh]
+type = "journald"
+include_units = ["ssh.service", "sshd.service"]
+current_boot_only = true
+emit_cursor = true
+
+[sources.heartbeat]
+type = "exec"
+mode = "scheduled"
+command = ["/usr/bin/printf", "heartbeat\n"]
+scheduled.exec_interval_secs = 60
+clear_environment = true
+include_stderr = false
+
+[transforms.ssh_allowlist]
+type = "remap"
+inputs = ["ssh"]
+drop_on_error = true
+drop_on_abort = true
+source = '''
+source_id = get_env_var!("SECOPS_SOURCE_ID")
+if !match(source_id, r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') { abort }
+cursor = string!(.__CURSOR)
+source_timestamp = to_timestamp!(.timestamp)
+message = string!(.message)
+event_type = "ssh_other"
+if starts_with(message, "Accepted publickey ") {
+  event_type = "ssh_auth_success"
+} else if starts_with(message, "Failed ") || starts_with(message, "Invalid user ") {
+  event_type = "ssh_auth_failure"
+}
+observed_ip = ""
+if event_type != "ssh_other" {
+  parsed, err = parse_regex(message, r' from (?P<ip>[A-Fa-f0-9:.]{1,45}) port [0-9]{1,5}(?: |$)')
+  if err == null {
+    candidate = string!(parsed.ip)
+    if is_ipv4(candidate) || is_ipv6(candidate) { observed_ip = candidate }
+  }
+}
+. = {
+  "source_id": source_id,
+  "source_timestamp": source_timestamp,
+  "event_id": sha2(cursor, variant: "SHA-256"),
+  "event_type": event_type,
+  "observed_ip": observed_ip
+}
+'''
+
+[transforms.heartbeat_allowlist]
+type = "remap"
+inputs = ["heartbeat"]
+drop_on_error = true
+drop_on_abort = true
+source = '''
+source_id = get_env_var!("SECOPS_SOURCE_ID")
+if !match(source_id, r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') { abort }
+. = {
+  "source_id": source_id,
+  "source_timestamp": now(),
+  "event_id": sha2(uuid_v4(), variant: "SHA-256"),
+  "event_type": "heartbeat",
+  "observed_ip": ""
+}
+'''
+
+[sinks.forward]
+type = "vector"
+inputs = ["ssh_allowlist", "heartbeat_allowlist"]
+address = "${SECOPS_COLLECTOR_URL:?private collector HTTPS URL required}"
+batch.max_events = 100
+healthcheck.enabled = true
+acknowledgements.enabled = true
+buffer.type = "disk"
+buffer.max_size = 536870912
+buffer.when_full = "block"
+tls.enabled = true
+tls.verify_certificate = true
+tls.verify_hostname = true
+tls.ca_file = "/etc/trigenys-vector-sender/ca.pem"
+tls.crt_file = "/etc/trigenys-vector-sender/source.pem"
+tls.key_file = "/etc/trigenys-vector-sender/source.key"

@@ -1,0 +1,24 @@
+[[tests]]
+name = "collector adds receipt timestamp and strips additional fields"
+[[tests.inputs]]
+insert_at = "receiver_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+source_id = "synthetic-ci"
+source_timestamp = "2026-01-01T00:00:00Z"
+event_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+event_type = "ssh_auth_failure"
+observed_ip = "192.0.2.8"
+unrequested_secret = "synthetic-secret"
+[[tests.outputs]]
+extract_from = "receiver_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.source_id, "synthetic-ci")
+assert_eq!(.schema, "trigenys.secops.ssh.redacted.v1")
+assert_eq!(.observed_ip, "192.0.2.8")
+assert_eq!(.event_type, "ssh_auth_failure")
+assert!(is_timestamp(.received_at))
+assert!(!exists(.unrequested_secret))
+'''

@@ -56,6 +56,17 @@ jobs:
             if "$ap" -i localhost, -c local playbooks/apply-ssh-throttle.yml --limit localhost -e "sec02c_action=$action"; then exit 1; fi
           done
           python3 -m unittest discover -s tools -p 'test_ssh_burst.py' -v
+      - name: Validate staged CrowdSec, Auditd and private overhead candidates
+        run: |
+          set -euo pipefail
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          bash -n playbooks/files/crowdsec-native-transaction.sh
+          python3 -m py_compile tools/auditd-owned-rules.py
+          for play in deploy-crowdsec install-auditd manage-auditd-rules audit-secops-overhead; do
+            "$ap" -i localhost, "playbooks/$play.yml" --syntax-check
+            if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost --check; then exit 1; fi
+            if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost; then exit 1; fi
+          done
       - name: Reject missing explicit host limit
         run: |
           set +e
