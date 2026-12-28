@@ -37,6 +37,15 @@ jobs:
             if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost --check; then exit 1; fi
             if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost; then exit 1; fi
           done
+      - name: Validate SEC-02B staged apply syntax and denied gates
+        run: |
+          set -euo pipefail
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          "$ap" -i localhost, playbooks/apply-root-restriction.yml --syntax-check
+          for action in policy retire_key rollback; do
+            if "$ap" -i localhost, -c local playbooks/apply-root-restriction.yml --limit localhost --check -e "sec02b_action=$action"; then exit 1; fi
+            if "$ap" -i localhost, -c local playbooks/apply-root-restriction.yml --limit localhost -e "sec02b_action=$action"; then exit 1; fi
+          done
       - name: Reject missing explicit host limit
         run: |
           set +e

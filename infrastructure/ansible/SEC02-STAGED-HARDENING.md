@@ -115,6 +115,8 @@ selected recovery path on disposable Ubuntu before production.
 
 ## B — deny direct SSH root access and X11 forwarding
 
+See [SEC02-B-APPLY.md](SEC02-B-APPLY.md) for the separate approved policy, key retirement and rollback actions. The application playbook requires tested console and interactive sudo, and retires the exact root key only after fresh post-reload admin validation.
+
 After A has passed, run the full SEC-02 offline review in
 [SECURITY-HARDENING-PLAN.md](SECURITY-HARDENING-PLAN.md). An independent root session
 and tested provider console must remain available. The private variables include
