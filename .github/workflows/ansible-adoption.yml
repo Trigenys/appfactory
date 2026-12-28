@@ -74,6 +74,23 @@ jobs:
           sudo cmp "$RUNNER_TEMP/adoption-test-key.pub" /home/trigenys-admin/.ssh/authorized_keys
           test "$(sudo stat -c '%a:%u' /var/lib/trigenys-admin-bootstrap/managed)" = 600:0
           test "$(sudo stat -c '%a' /home/trigenys-admin/.ssh/authorized_keys)" = 600
+      - name: Refuse interrupted bootstrap without a committed marker
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          marker=/var/lib/trigenys-admin-bootstrap/managed
+          sudo mv "$marker" "$marker.ci-interrupted"
+          trap 'sudo mv "$marker.ci-interrupted" "$marker"' EXIT
+          if "$ap" -i localhost, -c local playbooks/bootstrap-admin.yml --limit localhost -e @"$RUNNER_TEMP/admin-vars.yml" --check > "$RUNNER_TEMP/interrupted-check.log" 2>&1; then exit 1; fi
+          grep -F 'Unmanaged or inconsistent account requires reviewed adoption' "$RUNNER_TEMP/interrupted-check.log"
+          if "$ap" -i localhost, -c local playbooks/bootstrap-admin.yml --limit localhost -e @"$RUNNER_TEMP/admin-vars.yml" > "$RUNNER_TEMP/interrupted-apply.log" 2>&1; then exit 1; fi
+          grep -F 'Unmanaged or inconsistent account requires reviewed adoption' "$RUNNER_TEMP/interrupted-apply.log"
+          if "$ap" -i localhost, -c local playbooks/stage-admin-sudo.yml --limit localhost --check -e approved_host_id=localhost -e sudo_stage_approved=true; then exit 1; fi
+          sudo test ! -e "$marker"
+          sudo test ! -e /etc/sudoers.d/90-trigenys-admin
+          sudo cmp "$RUNNER_TEMP/adoption-test-key.pub" /home/trigenys-admin/.ssh/authorized_keys
+          test "$(sudo passwd -S trigenys-admin | awk '{print $2}')" = L
       - name: Refuse unreviewed key rotation
         run: |
           set -euo pipefail

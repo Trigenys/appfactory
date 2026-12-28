@@ -35,7 +35,18 @@ ansible_ssh_common_args: '-o StrictHostKeyChecking=yes'
 Confirm the executable, existing key/agent and trusted host-key store from the actual
 client; do not copy keys or disable verification. Check and preserve appropriate SSH
 connection and sudo behavior separately. The piped transfer avoids relying on WSL's
-SFTP/SCP paths with a Windows SSH client. Store inventory privately. Use
+SFTP/SCP paths with a Windows SSH client. For compatible operator sessions, enable
+Ansible pipelining per invocation to reduce SSH round trips:
+
+```bash
+ANSIBLE_PIPELINING=True ANSIBLE_HOST_KEY_CHECKING=True ansible-playbook -i "$PRIVATE_INVENTORY" playbooks/adopt-audit.yml --limit "$HOST_ID" --check
+```
+
+Pipelining is optional; keep host-key verification and the approved identity. Validate
+`become` and interactive sudo independently before applying any change; if a privilege
+escalation or TTY policy is incompatible, disable pipelining for that invocation rather
+than weakening sudo/SSH policy. See the [Ansible SSH connection documentation](https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/ssh_connection.html).
+Store inventory privately. Use
 `git ls-files --eol` to inspect line endings; the root .gitattributes enforces LF
 for Unix scripts and Ansible inputs. For an older checkout with CRLF, use a fresh
 clean checkout of the reviewed commit (preserve any uncommitted changes first).

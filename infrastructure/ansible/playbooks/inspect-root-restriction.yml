@@ -1,5 +1,5 @@
 ---
-- name: SEC-02B inspect candidate root SSH restriction without mutation
+- name: SEC-02B inspect candidate root SSH restriction and X11 forwarding without mutation
   hosts: all
   gather_facts: false
   any_errors_fatal: true
@@ -42,23 +42,25 @@
           no_log: true
         - name: Preview root policy in root context
           ansible.builtin.command:
-            argv: [/usr/sbin/sshd, -T, -C, "{{ ssh_root_context }}", -o, PermitRootLogin=no]
+            argv: [/usr/sbin/sshd, -T, -C, "{{ ssh_root_context }}", -o, PermitRootLogin=no, -o, X11Forwarding=no]
           check_mode: false
           changed_when: false
           register: root_candidate
           no_log: true
         - name: Preview root policy in administrator context
           ansible.builtin.command:
-            argv: [/usr/sbin/sshd, -T, -C, "{{ ssh_admin_context }}", -o, PermitRootLogin=no]
+            argv: [/usr/sbin/sshd, -T, -C, "{{ ssh_admin_context }}", -o, PermitRootLogin=no, -o, X11Forwarding=no]
           check_mode: false
           changed_when: false
           register: admin_candidate
           no_log: true
-        - name: Require candidate root denial and preserve administrator key-only policy
+        - name: Require candidate root and X11 denial and preserve administrator key-only policy
           ansible.builtin.assert:
             that:
               - "'permitrootlogin no' in root_candidate.stdout_lines"
               - "'permitrootlogin no' in admin_candidate.stdout_lines"
+              - "'x11forwarding no' in root_candidate.stdout_lines"
+              - "'x11forwarding no' in admin_candidate.stdout_lines"
               - "'pubkeyauthentication yes' in admin_current.stdout_lines"
               - "'passwordauthentication no' in admin_current.stdout_lines"
               - "'kbdinteractiveauthentication no' in admin_current.stdout_lines"

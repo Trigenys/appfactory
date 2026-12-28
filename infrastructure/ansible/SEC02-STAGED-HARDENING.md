@@ -61,9 +61,59 @@ snapshot and validate with `visudo -c`; revoke the staged key and lock the stage
 For a new account, optional deletion requires separately reviewed ownership, no sessions or
 workload dependencies, and retained home/evidence. Do not blindly delete home or other
 accounts. For preexisting state, restore exact prior files; no automatic account deletion.
-Stop on partial bootstrap and review, rather than forcing re-adoption.
+### Interrupted bootstrap: controlled recovery (A only)
 
-## B — deny direct SSH root access
+The managed marker is deliberately committed last. A failed SSH transport or controller
+can leave a newly created account, home, key or ownership directory without its final
+marker. This state must fail closed; do not bypass assertions, use `--start-at-task`,
+change the approved key, delete the account blindly, or manufacture an ownership marker.
+
+1. Stop the failed play and keep the existing root session and console. Check that the
+   previous invocation has ended; no concurrent bootstrap, sudo stage or root restriction.
+   Collect private output, exact reviewed commit, pre-change account/group/path snapshot,
+   approved public-key fingerprint and task success/failure record. No logs, keys or
+   local state in Git. If the pre-change snapshot does not prove the account and paths
+   were absent, stop for incident/adoption review; name equality is insufficient.
+2. Inspect read-only through root: `getent passwd trigenys-admin`, `id trigenys-admin`,
+   `passwd -S trigenys-admin`, account/group membership and sudo policy, sessions and
+   running processes by UID. Compare home/shell, UID/GID, lock state, exact key contents
+   (compare privately), ownership, permissions, symlinks and marker directory/file
+   with the reviewed playbook. Verify any files outside the home, jobs and services
+   owned by the UID/GID. Use the snapshot and task log to establish provenance of every
+   partial artifact; stop on intervening login, unknown ownership, unexpected access,
+   or mismatch. Preserve evidence before any change. Password lock alone does not
+   revoke SSH key access.
+3. **Preferred recovery: restore the proven pre-change state.** Under a separate owner
+   approval and protected console, revoke only the newly staged authorized key (preserve
+   a private evidence copy), ensure no active sessions or workload dependencies, and
+   undo only the new sudo policy if it exists and is independently proven to belong to
+   this attempt; validate sudoers. Archive rather than delete the new home and preserve
+   numeric UID/GID, ownership and modes. Remove only the proven new account (no recursive
+   home deletion), review any newly created group and residual paths separately, and
+   remove only the proven empty ownership directory. If there is any uncertainty, stop.
+   A password lock or home move alone is not a complete rollback. Recheck that the
+   exact pre-change state is restored, including no residual account or reserved paths.
+   Rerun the original bootstrap with `--check`; a new apply requires separate approval.
+4. **Alternative if only the final marker is missing:** require independently verified
+   provenance for every artifact, exact reviewed identity, locked password, exact
+   authorized key, home and .ssh ownership/modes, no extra access, no unexpected
+   sudo policy and a root-owned regular 0700 marker directory with no unexpected
+   content. Missing/mismatching intermediate artifacts must use rollback or a distinct
+   reviewed reconstruction, not this alternative. After explicit owner approval,
+   the operator may complete only the final marker in the existing safe directory
+   using the exact bytes `trigenys-admin:v1` plus newline, root:root mode 0600,
+   no symlink or replacement; verify it immediately. Re-run bootstrap in check mode
+   against the same approved key and require zero changes; independently exercise
+   the new SSH login, then proceed to sudo only after a new approval.
+5. Capture a private recovery record, retained evidence, exact restored/verified
+   state, successful fresh access and rollback result. If recovery is incomplete,
+   leave SEC-02A blocked; do not restrict root.
+
+The CI interrupted-state fixture only proves that a missing marker cannot silently
+adopt an account or grant sudo; it is not a live recovery exercise. Rehearse the
+selected recovery path on disposable Ubuntu before production.
+
+## B — deny direct SSH root access and X11 forwarding
 
 After A has passed, run the full SEC-02 offline review in
 [SECURITY-HARDENING-PLAN.md](SECURITY-HARDENING-PLAN.md). An independent root session
@@ -80,7 +130,7 @@ Use the newly verified admin inventory; `--ask-become-pass` prompts locally.
 Check validates current SSH syntax and a command-line candidate in two contexts; it
 does not test the merged configuration or prove a fresh session. Review all Include
 and Match precedence, SSH socket/service configuration and any root SSH automation.
-Candidate is only `PermitRootLogin no`. Use a separate reviewed drop-in, for example
+Candidate contains only `PermitRootLogin no` and `X11Forwarding no`. Confirm no approved X11-dependent workflow before applying. Use a separate reviewed drop-in, for example
 `/etc/ssh/sshd_config.d/00-trigenys-root-restriction.conf` **only if** confirmed
 effective and path absent, root-owned 0644. Never overwrite another policy. Save original
 config/ownership/hash privately. In isolated lab test full merged `sshd -t` and
@@ -92,7 +142,7 @@ multiplexing for these tests.
 Rollback: from surviving root session or provider console remove only the newly
 created drop-in, or restore exact saved state if a separate reviewed change used another
 path; validate full `sshd -t`, reload, and verify access independently. If effective
-policy is uncertain, stop before reload. No closed-root test before admin success.
+policy is uncertain, stop before reload. Verify effective `x11forwarding no` in every applicable context before and after reload. No closed-root test before admin success.
 
 ## C — native SSH anti-bruteforce mitigation, then CrowdSec
 
@@ -169,7 +219,7 @@ Reference: [Ubuntu auditd manual](https://manpages.ubuntu.com/manpages/noble/man
 
 ## Separate follow-ups
 
-Review unnecessary listeners/services, X11 forwarding, scheduled patches/reboot and
+Review unnecessary listeners/services, scheduled patches/reboot and
 credential rotation as separate changes when applicable. Keep runner access isolation,
 remote evidence collection and restoration gates independent. No live results, credentials
 or sensitive incident details in PRs/CI, even when a stage passes.
