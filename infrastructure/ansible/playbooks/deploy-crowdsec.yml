@@ -15,9 +15,14 @@
           - crowdsec_action | default('') in ['stage', 'install', 'activate', 'rollback']
           - crowdsec_review_approved | default(false) | bool
           - ansible_check_mode or (crowdsec_apply_approved | default(false) | bool)
-          - crowdsec_action == 'rollback' or (crowdsec_console_verified | default(false) | bool and crowdsec_vm_rollback_verified | default(false) | bool and crowdsec_package_sources_reviewed | default(false) | bool and crowdsec_maintenance_window_reviewed | default(false) | bool)
+          - crowdsec_target_kind | default('') in ['disposable_lab', 'production']
+          - crowdsec_console_verified | default(false) | bool
+          - crowdsec_target_kind == 'disposable_lab' or crowdsec_vm_rollback_verified | default(false) | bool
+          - crowdsec_action == 'rollback' or (crowdsec_package_sources_reviewed | default(false) | bool and crowdsec_maintenance_window_reviewed | default(false) | bool)
+          - lookup('env', 'GITHUB_ACTIONS') | length == 0
+          - lookup('env', 'CI') | length == 0
           - (crowdsec_manifest_sha256 | default('') is match('^[0-9a-f]{64}$')) or (crowdsec_action == 'stage' and (crowdsec_manifest_sha256 | default('') | length == 0))
-        fail_msg: Requires private explicit stage approval, console and disposable VM qualification.
+        fail_msg: Requires private explicit action approval, console and target-kind qualification.
       no_log: true
     - name: Invoke exact reviewed operator action (script check path is read-only)
       ansible.builtin.script:

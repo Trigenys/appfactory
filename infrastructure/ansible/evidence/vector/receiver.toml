@@ -30,7 +30,7 @@ if !includes(["ssh_auth_failure", "ssh_auth_success", "ssh_other", "heartbeat"],
 observed_ip = string!(.observed_ip)
 if observed_ip != "" && !is_ipv4(observed_ip) && !is_ipv6(observed_ip) { abort }
 if includes(["ssh_other", "heartbeat"], event_type) && observed_ip != "" { abort }
-source_timestamp = to_timestamp!(.source_timestamp)
+source_timestamp = parse_timestamp!(.source_timestamp, format: "%+")
 received_at = now()
 . = {
   "schema": "trigenys.secops.ssh.redacted.v1",

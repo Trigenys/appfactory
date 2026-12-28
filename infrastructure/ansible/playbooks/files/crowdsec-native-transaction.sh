@@ -112,7 +112,7 @@ stage)
   no_existing
   absent "$tx"; absent "$cache"
   p=$(plan); validate_plan "$p"
-  [[ $mode == apply ]] || { echo 'CHECK: fresh exact package download-only transaction'; exit 0; }
+  [[ $mode == apply ]] || { printf 'CHECK: fresh exact package download-only transaction\n%s\n' "$p"; exit 0; }
   mkdir -m 0700 -- "$tx"
   mkdir -m 0755 -- "$cache"
   install -d -m 0700 -o _apt -g root "$cache/partial"
@@ -221,11 +221,19 @@ PY
   unshare --net -- /usr/bin/crowdsec -c /etc/crowdsec/config.yaml -t -no-capi >"$tx/config-test.log" 2>&1 || fail 'offline configuration test failed; service remains masked'
   rescue_activation() {
     local rc=$?
-    if (( rc != 0 )); then systemctl stop crowdsec.service >/dev/null 2>&1 || true; systemctl disable crowdsec.service >/dev/null 2>&1 || true; systemctl mask crowdsec.service >/dev/null 2>&1 || true; fi
+    if (( rc != 0 )); then
+      systemctl stop crowdsec.service >/dev/null 2>&1 || true
+      systemctl disable crowdsec.service >/dev/null 2>&1 || true
+      systemctl mask crowdsec.service >/dev/null 2>&1 || true
+      if [[ $(systemctl is-active crowdsec.service || true) == active || $(readlink "$unit" || true) != /dev/null ]]; then
+        printf 'BLOCKED: automatic isolation not verified; use retained console immediately\n' >&2
+      fi
+    fi
   }
   trap rescue_activation EXIT
   [[ $(readlink "$unit") == /dev/null ]] || fail 'service mask changed'
   rm -- "$unit"; systemctl daemon-reload
+  [[ $(systemctl show -p DropInPaths --value crowdsec.service) == "$drop" ]] || fail 'unexpected effective systemd drop-ins'
   [[ $(systemctl show -p PrivateNetwork --value crowdsec.service) == yes ]] || fail 'service egress isolation missing'
   systemctl start crowdsec.service
   pid=$(systemctl show -p MainPID --value crowdsec.service)
@@ -254,9 +262,16 @@ rollback)
   [[ $mode == apply ]] || { echo 'CHECK: stop/disable/mask only managed CrowdSec; preserve evidence'; exit 0; }
   [[ -f $manifest ]] || fail 'managed transaction missing'
   systemctl stop crowdsec.service
-  systemctl disable crowdsec.service || true
-  if [[ -L $unit && $(readlink "$unit") == /dev/null ]]; then :; else absent "$unit"; systemctl mask crowdsec.service; fi
-  [[ $(systemctl is-active crowdsec.service || true) != active ]] || fail 'failed to stop detector'
+  if [[ -L $unit && $(readlink "$unit") == /dev/null ]]; then
+    # A previously masked partial/complete transaction must not be unmasked to disable it.
+    systemctl disable crowdsec.service || true
+  else
+    absent "$unit"
+    systemctl disable crowdsec.service || fail 'disable failed; inspect owned service from console'
+    systemctl mask crowdsec.service
+  fi
+  [[ $(systemctl is-active crowdsec.service || true) == inactive || $(systemctl is-active crowdsec.service || true) == failed ]] || fail 'detector not verified stopped'
+  [[ -z $(find /etc/systemd/system /run/systemd/system -type l -name crowdsec.service -path '*/*.wants/*' -print) ]] || fail 'enablement link remains; console review'
   [[ $(readlink "$unit") == /dev/null ]] || fail 'rollback mask missing'
   printf 'ROLLED BACK: CrowdSec stopped/masked; evidence and installed package retained\n'
   ;;

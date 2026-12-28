@@ -67,7 +67,11 @@ operator attestation flags itself.
 
 Use the actual authorized local client and a reviewed private SSH config alias
 pointing to the owned host. Confirm strict known-hosts, existing approved agent,
-explicit identity and that `ssh -G` reports one identity. Do not pass an address,
+explicit identity and that `ssh -G` reports one identity. The alias must not set
+`IdentityFile` in addition to `--identity`; also check inherited matching `Host *`,
+`Include` and other matching rules. OpenSSH accumulates identity entries, so `-i`
+does not replace them. Use an isolated reviewed alias/config with no additional
+`IdentityFile` and let `--identity` supply the single path. Do not pass an address,
 password or private key contents to this script; the identity path is local,
 prefer the public key path for agent selection where supported. For the Windows
 client use its actual executable and client-native identity path. For baseline,

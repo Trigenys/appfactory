@@ -21,6 +21,7 @@ Private vars:
 ```yaml
 approved_host_id: "<single reviewed host>"
 crowdsec_action: stage
+crowdsec_target_kind: disposable_lab  # production only for separately approved real host
 crowdsec_review_approved: false
 crowdsec_apply_approved: false
 crowdsec_console_verified: false
@@ -29,7 +30,10 @@ crowdsec_package_sources_reviewed: false
 crowdsec_maintenance_window_reviewed: false
 crowdsec_manifest_sha256: ""
 ```
+The `disposable_lab` target-kind is expressly for an independently identified, disposable VM with its own private inventory, host key and console. It permits the first qualification without falsely attesting that the rollback already passed. For a real server set `production` and require `crowdsec_vm_rollback_verified: true` even for check mode. Target kind is an operator attestation, not an automatic proof of virtualization. Never reuse lab approvals or inventory for a real host. The local controller must not be CI.
+
 - **stage** only downloads exact new package transaction into a dedicated APT cache
+  after `--check` privately displays the exact proposed package/version additions,
   using already-reviewed signed local indices (no apt update and no package
   maintainer scripts). Inspect private `/var/lib/trigenys-sec02c2/packages.tsv` and
   its SHA256, exact packages/versions and authenticated APT repositories; operator
@@ -64,6 +68,10 @@ threshold qualification on disposable VM. Do not generate failed logins on VPS.
 Observe CPU/memory/disk and bounded retention; verify alert handling privately.
 No upgrades of CrowdSec without renewed package, maintainer script and systemd
 review; exact pilot package held pending security-update review.
+
+## Disposable VM qualification (before production)
+
+Use a fresh Ubuntu 24.04 amd64 VM with systemd, journald and the approved admin identity; verify strict SSH, sudo and console. Review the candidate exact version and APT sources, then run each action with `--check`, separately authorize and run without it: stage → install → activate → rollback. Record the manifest hash privately after stage and supply it for all subsequent actions. Check that stage changed no installed packages; install leaves CrowdSec masked and stopped with no unexpected package upgrades; activation exposes no host listener, uses one private network namespace and detects synthetic SSH inputs on that VM only; rollback stops, disables and masks the exact service, retains evidence and changes neither SSH nor firewall. Replay rollback and compare baseline service/SSH health. Test an interrupted/failed activation on a second disposable snapshot and verify it remains masked or is recovered from the console. Record actual results locally, including any failure, before marking the production qualification flag. No automatic production action follows this test.
 
 ## Rollback
 Action rollback, separately approved and digest-bound, stops/disables/masks the

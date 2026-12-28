@@ -27,7 +27,7 @@ source = '''
 source_id = get_env_var!("SECOPS_SOURCE_ID")
 if !match(source_id, r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') { abort }
 cursor = string!(.__CURSOR)
-source_timestamp = to_timestamp!(.timestamp)
+source_timestamp = parse_timestamp!(.timestamp, format: "%+")
 message = string!(.message)
 event_type = "ssh_other"
 if starts_with(message, "Accepted publickey ") {
