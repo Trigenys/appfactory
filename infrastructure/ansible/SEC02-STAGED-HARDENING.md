@@ -157,7 +157,7 @@ accepts any per-source limit input. Existing concurrent limits and network
 conditions can still deny connections, so require measured zero failures before
 and after and rollback on regression. No active remediation in C1.
 
-CrowdSec repeated-attempt detection is a separate C2 gate. The existing isolated parser
+CrowdSec repeated-attempt detection is a separate C2 gate. See [SEC02-C2-CROWDSEC.md](SEC02-C2-CROWDSEC.md) for the native package qualification and private check-only preflight. The existing isolated parser
 qualification is not an Ubuntu package install qualification. Pin and review host package
 and Hub sources, verify no bouncer, inspect package auto-start behavior in disposable
 Ubuntu, configure local-only API and disable external signal sharing before first start.

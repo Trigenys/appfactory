@@ -26,3 +26,7 @@ Run [52187999151](https://github.com/Trigenys/appfactory/actions/runs/5218799915
 
 - [Vector resource benchmark](vector-benchmark/README.md): 50,000 synthetic events, output integrity and allowlist, measured wall throughput, cgroup CPU time and peak RAM. Requires successful CI execution; no extrapolation to HostBrr.
 - [HostBrr pilot runbook](../SECURITY-HOSTBRR-PILOT.md): operator-only gates, no live change or credential capture. Real access, rollback and independent R2 route still needed.
+
+## Native Ubuntu CrowdSec package qualification
+
+[SEC-02C2 native package lab](crowdsec-native/README.md): separate from the v1.8.3 parser image. Exact archive candidate, disposable acquisition then isolated package configuration, no bouncer or external API. This does not authorize any VPS install.

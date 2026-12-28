@@ -35,6 +35,16 @@ jobs:
           persist-credentials: false
       - name: Run isolated upstream fixture
         run: bash "infrastructure/ansible/lab/${{ matrix.script }}"
+  crowdsec-native:
+    name: Lab / CrowdSec native Ubuntu package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Acquire and qualify native package in isolated containers
+        run: bash infrastructure/ansible/lab/crowdsec-native/run-native-package.sh
   mtls:
     name: Lab / synthetic mutual TLS
     runs-on: ubuntu-24.04

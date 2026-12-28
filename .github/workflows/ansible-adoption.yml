@@ -32,7 +32,7 @@ jobs:
           git check-attr eol -- tools/run-security-audit-local.sh | grep -F 'eol: lf'
           bash -n tools/run-security-audit-local.sh
           ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
-          for play in inspect-root-restriction inspect-ssh-throttle plan-auditd; do
+          for play in inspect-root-restriction inspect-ssh-throttle plan-auditd plan-crowdsec; do
             "$ap" -i localhost, "playbooks/$play.yml" --syntax-check
             if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost --check; then exit 1; fi
             if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost; then exit 1; fi

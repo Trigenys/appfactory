@@ -1,0 +1,145 @@
+---
+- name: Review a fresh CrowdSec native installation without changing host state
+  hosts: all
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  environment:
+    LC_ALL: C
+  tasks:
+    - name: Require approved single-host check and reviewed package identity
+      ansible.builtin.assert:
+        that:
+          - ansible_check_mode
+          - ansible_limit is defined and ansible_limit | length > 0
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - ansible_user | default('') == 'trigenys-admin'
+          - crowdsec_plan_approved | default(false) | bool
+          - crowdsec_package_version | default('') == '1.4.6-6ubuntu0.24.04.2'
+          - crowdsec_package_architecture | default('') == 'amd64'
+        fail_msg: CrowdSec preflight is check-only and requires a reviewed package version, architecture and host.
+      no_log: true
+    - name: Gather host facts after authorization
+      ansible.builtin.setup:
+      no_log: true
+    - name: Require Ubuntu 24.04
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+    - name: Read native Debian architecture
+      ansible.builtin.command:
+        argv: [dpkg, --print-architecture]
+      check_mode: false
+      changed_when: false
+      register: crowdsec_architecture
+    - name: Require reviewed native package architecture
+      ansible.builtin.assert:
+        that: crowdsec_architecture.stdout | trim == crowdsec_package_architecture
+    - name: Check local package database for pending repairs
+      ansible.builtin.command:
+        argv: [dpkg, --audit]
+      check_mode: false
+      changed_when: false
+      register: dpkg_audit
+      no_log: true
+    - name: Refuse pending package state
+      ansible.builtin.assert:
+        that: dpkg_audit.stdout | trim == ""
+        fail_msg: Pending package state requires separate review.
+      no_log: true
+    - name: Check for CrowdSec component package records
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - '-f=${Package}\t${db:Status-Abbrev}\n'
+          - 'crowdsec*'
+      check_mode: false
+      changed_when: false
+      register: crowdsec_before
+      failed_when: crowdsec_before.rc not in [0, 1]
+      no_log: true
+    - name: Refuse existing CrowdSec records, including bouncers or residual configuration
+      ansible.builtin.assert:
+        that:
+          - crowdsec_before.rc == 1
+          - crowdsec_before.stdout | trim == ""
+          - "'no packages found matching crowdsec' in crowdsec_before.stderr"
+        fail_msg: Existing CrowdSec package records require separate review.
+      no_log: true
+    - name: Inspect typical CrowdSec-owned paths without following symlinks
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+        get_checksum: false
+      loop:
+        - /etc/crowdsec
+        - /var/lib/crowdsec
+        - /var/log/crowdsec.log
+        - /etc/systemd/system/crowdsec.service
+        - /etc/systemd/system/crowdsec.service.d
+        - /etc/systemd/system/crowdsec-firewall-bouncer.service
+        - /etc/systemd/system/crowdsec-firewall-bouncer.service.d
+      register: crowdsec_paths
+      no_log: true
+    - name: Require reviewed clean paths, never overwrite an existing configuration
+      ansible.builtin.assert:
+        that: not item.stat.exists
+      loop: "{{ crowdsec_paths.results }}"
+      no_log: true
+    - name: Inspect systemd units without loading or starting services
+      ansible.builtin.command:
+        argv: [systemctl, list-unit-files, --no-legend, --no-pager, 'crowdsec*']
+      changed_when: false
+      check_mode: false
+      register: crowdsec_units
+      no_log: true
+    - name: Refuse existing CrowdSec service unit definitions
+      ansible.builtin.assert:
+        that: crowdsec_units.stdout | trim == ""
+      no_log: true
+    - name: Read candidate from locally cached APT indices only
+      ansible.builtin.command:
+        argv: [apt-cache, policy, crowdsec]
+      changed_when: false
+      check_mode: false
+      register: crowdsec_policy
+      no_log: true
+    - name: Require candidate equal to reviewed native package version
+      ansible.builtin.assert:
+        that:
+          - "crowdsec_policy.stdout is regex('(?m)^ +Candidate: ' ~ (crowdsec_package_version | regex_escape) ~ '$', match_type='search')"
+        fail_msg: Cached CrowdSec candidate differs from reviewed version; stop.
+      no_log: true
+    - name: Simulate exact package transaction with no downloads or cache update
+      ansible.builtin.command:
+        argv:
+          - apt-get
+          - -s
+          - --no-install-recommends
+          - --no-remove
+          - install
+          - "crowdsec={{ crowdsec_package_version }}"
+      changed_when: false
+      check_mode: false
+      register: crowdsec_simulation
+      no_log: true
+    - name: Refuse removals, upgrades, downgrades, bouncers or other CrowdSec components
+      ansible.builtin.assert:
+        that:
+          - crowdsec_simulation.stdout_lines | select('match', '^(Remv|Purg) ') | list | length == 0
+          - crowdsec_simulation.stdout_lines | select('match', '^Inst \\S+ \\[') | list | length == 0
+          - crowdsec_simulation.stdout_lines | select('match', '^Inst crowdsec ') | list | length == 1
+          - "crowdsec_simulation.stdout_lines | select('match', '^Inst crowdsec \\(' ~ (crowdsec_package_version | regex_escape) ~ ' ') | list | length == 1"
+          - crowdsec_simulation.stdout_lines | select('match', '^Inst crowdsec[-:]') | list | length == 0
+          - crowdsec_simulation.stdout_lines | select('match', '(?i)^Inst \\S*bouncer\\S* ') | list | length == 0
+        fail_msg: Unexpected native package transaction; inspect privately.
+      no_log: true
+    - name: Emit only an aggregate review result
+      ansible.builtin.debug:
+        msg:
+          status: review_only
+          proposed_new_package_count: "{{ crowdsec_simulation.stdout_lines | select('match', '^Inst ') | list | length }}"
+          reminder: No package installed, service started, cache refreshed or network sharing configured. Review package provenance and exact dependency transaction locally.
