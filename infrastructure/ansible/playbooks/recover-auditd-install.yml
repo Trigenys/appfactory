@@ -14,7 +14,11 @@
           - ansible_user | default('') == 'trigenys-admin'
           - auditd_target_kind | default('') in ['disposable_lab', 'production']
           - auditd_target_kind == 'disposable_lab' or auditd_lab_qualified | default(false) | bool
-          - auditd_console_verified | default(false) | bool
+          - >-
+            (auditd_console_verified | default(false) | bool) or
+            (auditd_target_kind == 'production' and
+             (auditd_d1_console_exception_approved | default(false) | bool) and
+             (auditd_d1_owner_risk_accepted | default(false) | bool))
           - auditd_maintenance_verified | default(false) | bool
           - auditd_recovery_review_approved | default(false) | bool
           - ansible_check_mode or auditd_recovery_approved | default(false) | bool

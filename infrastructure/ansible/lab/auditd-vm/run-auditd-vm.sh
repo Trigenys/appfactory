@@ -123,15 +123,15 @@ phase=d1-console-exception-check
 # Production admission flags are tested here on the disposable local inventory
 # only. Check mode must neither create the transaction nor install packages.
 for flags in \
-  '{"auditd_d1_console_exception_approved":false,"auditd_d1_provider_recovery_confirmed":false}' \
-  '{"auditd_d1_console_exception_approved":true,"auditd_d1_provider_recovery_confirmed":false}' \
-  '{"auditd_d1_console_exception_approved":false,"auditd_d1_provider_recovery_confirmed":true}'; do
+  '{"auditd_d1_console_exception_approved":false,"auditd_d1_owner_risk_accepted":false}' \
+  '{"auditd_d1_console_exception_approved":true,"auditd_d1_owner_risk_accepted":false}' \
+  '{"auditd_d1_console_exception_approved":false,"auditd_d1_owner_risk_accepted":true}'; do
   if play install-auditd --check -e @"$tmp/install.yml" \
       -e '{"auditd_target_kind":"production","auditd_lab_qualified":true,"auditd_console_verified":false,"auditd_install_approved":false}' \
       -e "$flags"; then exit 1; fi
 done
 play install-auditd --check -e @"$tmp/install.yml" \
-  -e '{"auditd_target_kind":"production","auditd_lab_qualified":true,"auditd_console_verified":false,"auditd_install_approved":false,"auditd_d1_console_exception_approved":true,"auditd_d1_provider_recovery_confirmed":true}'
+  -e '{"auditd_target_kind":"production","auditd_lab_qualified":true,"auditd_console_verified":false,"auditd_install_approved":false,"auditd_d1_console_exception_approved":true,"auditd_d1_owner_risk_accepted":true}'
 sudo -n test ! -e /var/lib/trigenys-sec02d
 sudo -n test ! -L /etc/systemd/system/auditd.service
 echo 'PASS: D1-only production exception admission in check mode, no writes'
@@ -157,6 +157,11 @@ after_install_rules=$(sudo -n /usr/sbin/auditctl -l)
 [[ -z $after_install_rules || $after_install_rules == 'No rules' ]]
 sudo -n test -s /var/lib/trigenys-sec02d/installed.json
 echo 'PASS: actual install check/apply, masked daemon and empty kernel policy'
+# D1 exception cannot satisfy the separate D2 admission gate, even with
+# an otherwise valid activation plan.
+if play manage-auditd-rules --check -e @"$tmp/rules.yml" \
+    -e '{"auditd_target_kind":"production","auditd_lab_qualified":true,"auditd_console_verified":false,"auditd_d1_console_exception_approved":true,"auditd_d1_owner_risk_accepted":true,"auditd_rules_action":"activate"}'; then exit 1; fi
+
 
 # Run the regression unit tests without touching kernel state.
 python3 tools/test_auditd_owned_rules.py
@@ -177,9 +182,16 @@ VARS
     if [[ $damage == missing ]]; then sudo -n rm -- "$marker"; else sudo -n truncate -s 0 "$marker"; fi
     if play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=activate; then exit 1; fi
     grep -Fq 'invalid package ownership marker' "$tmp/ansible.log"
-    play recover-auditd-install --check -e @"$tmp/recovery.yml" -e "auditd_transaction_sha256=$digest"
+    recovery_exception='{"auditd_target_kind":"production","auditd_lab_qualified":true,"auditd_console_verified":false,"auditd_d1_console_exception_approved":true,"auditd_d1_owner_risk_accepted":true}'
+    for flags in \
+      '{"auditd_d1_console_exception_approved":true,"auditd_d1_owner_risk_accepted":false}' \
+      '{"auditd_d1_console_exception_approved":false,"auditd_d1_owner_risk_accepted":true}'; do
+      if play recover-auditd-install --check -e @"$tmp/recovery.yml" -e "$recovery_exception" \
+          -e "$flags" -e "auditd_transaction_sha256=$digest"; then exit 1; fi
+    done
+    play recover-auditd-install --check -e @"$tmp/recovery.yml" -e "$recovery_exception" -e "auditd_transaction_sha256=$digest"
     if [[ $damage == missing ]]; then sudo -n test ! -e "$marker"; else sudo -n test ! -s "$marker"; fi
-    play recover-auditd-install -e @"$tmp/recovery.yml" -e "auditd_transaction_sha256=$digest"
+    play recover-auditd-install -e @"$tmp/recovery.yml" -e "$recovery_exception" -e "auditd_transaction_sha256=$digest"
     [[ $(sudo -n sha256sum "$marker") == "$original_hash" ]]
     [[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
     [[ $(sudo -n /usr/sbin/auditctl -s | awk '$1=="pid"{print $2}') == 0 ]]

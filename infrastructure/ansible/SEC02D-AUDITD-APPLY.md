@@ -27,7 +27,7 @@ auditd_install_approved: false
 auditd_lab_qualified: false
 auditd_console_verified: false
 auditd_d1_console_exception_approved: false
-auditd_d1_provider_recovery_confirmed: false
+auditd_d1_owner_risk_accepted: false
 auditd_maintenance_verified: false
 auditd_transaction_sha256: ""
 ```
@@ -140,7 +140,8 @@ production and retain this limitation even after lab qualification.
 If installation completed but the marker is missing or empty, use the separate
 `playbooks/recover-auditd-install.yml` with the same private inventory and exact
 original `auditd_transaction_sha256`; require review
-(`auditd_recovery_review_approved: true`), console and maintenance approval, then
+(`auditd_recovery_review_approved: true`), console or the D1-only owner risk
+exception, and maintenance approval, then
 `--check` before granting `auditd_recovery_approved: true` for the separate apply.
 Use the same target-kind and lab qualification rules as D1. Recovery never
 installs or configures packages, changes kernel rules, starts a service, or
@@ -150,7 +151,8 @@ artifacts or policy guard. A legacy unsealed plan cannot be adopted by this
 helper; preserve evidence and rebuild the disposable VM or obtain a separately
 reviewed legacy recovery plan. Do not fabricate a seal/marker.
 
-If power was lost during dpkg, use the tested console, keep the auditd mask, and
+If power was lost during dpkg, use the tested console or an available authorized
+administrative session if the owner accepted the D1-only risk, keep the auditd mask, and
 inspect dpkg state plus private sealed plan. Do not run unattended repair or
 blindly remove `/usr/sbin/policy-rc.d`. Confirm there is no ongoing APT/dpkg
 operation, that every unfinished package belongs to the sealed exact transaction,
@@ -298,34 +300,36 @@ A persistent, independently executed confirmed-commit watchdog is a candidate
 alternative recovery control for D2 only. Until its source, unit/timer lifecycle,
 confirmation authorization, locking and reboot/expiry tests are reviewed and
 qualified with the exact helper, the existing console gate is unchanged. Do not
-set console verification true merely because a timer exists. D1 may use the narrowly scoped provider-recovery exception below; D1 recovery
-retains its existing separate console and approval requirements. A timer
+set console verification true merely because a timer exists. D1 and its sealed
+install-ownership recovery may use the owner risk exception below. A timer
 cannot restore network/firewall reachability or repair a damaged package database.
 
 ### D1-only exception to prior console login
 
-The default remains a verified independent console. If a production operator
-cannot safely test the console login, D1 alone may use an explicit exception:
-`auditd_console_verified: false`, `auditd_d1_console_exception_approved: true`
-and `auditd_d1_provider_recovery_confirmed: true`. These flags are not
-interchangeable with a tested console. Before setting the provider flag,
-privately obtain confirmation of an applicable, independent rescue/access
-procedure for this service, including expected response time and any reboot or
-data-loss implications; mere access to a support form is insufficient. Before
-setting the exception flag, record a specific owner decision accepting possible
-downtime if SSH becomes unavailable, with date, host, exact transaction, maintenance
-window and provider recovery route in private records only.
+The default remains a verified independent console. For production D1 and
+D1-only install ownership recovery, the owner can explicitly accept the risk
+of having neither a tested console nor a confirmed provider recovery path.
+Set `auditd_console_verified: false`,
+`auditd_d1_console_exception_approved: true` and
+`auditd_d1_owner_risk_accepted: true` only after that specific owner decision.
+Record privately the host, reviewed transaction, date, maintenance window,
+and acceptance of potentially prolonged downtime or complete reinstall/data
+loss if SSH becomes unavailable. This is risk acceptance, not a claim that a
+recovery mechanism has been verified. No provider confirmation is required.
+The exception is not itself permission to reinstall or destroy anything.
 
 All other admission controls and the distinct install approval remain required.
 Run a fresh D1 check against the exact code and actual host with no install
-approval, then confirm the current package plan and no active or imminent package
-operation immediately before apply. Keep SSH open; no forced reboot. Verify
-mask, inactive daemon, empty policy, exact held package, sealed marker, healthy
-SSH and existing services afterward. If installation is interrupted, stop and
-use separately reviewed recovery; this exception does not authorize the
-recovery playbook without its own verified console requirement. Neither these
-flags nor D1 approval authorize D2. D2's console requirement is unchanged
-pending independent review and qualification of its watchdog.
+approval, then confirm the current package plan and no active package operation
+immediately before apply. Keep SSH open; no forced reboot. Verify mask, inactive
+daemon, empty policy, exact held package, sealed marker, healthy SSH and existing
+services afterward. If installation is interrupted and a working authorized
+administrative connection remains, the same exception may be used in
+`recover-auditd-install.yml` with its separate review, check and recovery apply
+approval. It does not create access if SSH is lost and does not authorize
+package repair automatically. Neither these flags nor D1 approval authorize D2
+or D2 rollback. D2's console gate remains unchanged pending independent
+qualification of its timed recovery.
 
 ### Configuration drift during rollback
 

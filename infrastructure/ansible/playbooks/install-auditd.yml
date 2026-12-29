@@ -22,7 +22,7 @@
             (auditd_console_verified | default(false) | bool) or
             (auditd_target_kind == 'production' and
              (auditd_d1_console_exception_approved | default(false) | bool) and
-             (auditd_d1_provider_recovery_confirmed | default(false) | bool))
+             (auditd_d1_owner_risk_accepted | default(false) | bool))
           - auditd_maintenance_verified | default(false) | bool
           - auditd_kernel_preflight_verified | default(false) | bool
           - auditd_initial_enabled | default(-1) | string in ['0', '1']
@@ -30,7 +30,7 @@
           - ansible_check_mode or auditd_install_approved | default(false) | bool
           - lookup('env', 'GITHUB_ACTIONS') | length == 0
           - lookup('env', 'CI') | length == 0
-        fail_msg: Review target, version, console or explicit D1-only provider recovery exception, maintenance and disposable package test first.
+        fail_msg: Review target, version, console or explicit D1-only owner risk exception, maintenance and disposable package test first.
       no_log: true
     - ansible.builtin.setup:
       no_log: true
