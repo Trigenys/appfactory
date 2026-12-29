@@ -13,3 +13,14 @@ Studio may call the named private RoadmapBroker.authorizeRoadmapRefresh RPC with
 
 ## Statecraft onboarding (proposed)
 Register exact Trigenys/statecraft main using existing organization App identity and the same per-repository contents/issues read-only token. No permission grants, arbitrary sources, token fallback or new endpoint. Source manifest in Statecraft PR #2. Merge only after source manifest on main, tests and review. Verify deployed broker and Studio cache before claiming synchronized. Existing hourly refresh and shared workflow remain unchanged.
+
+## Pull request CI state (candidate)
+`RoadmapBroker.readPullRequestCi(repository, number)` answers `{ status: "ok", repository, number, headSha, ci }` or `{ status: "denied" | "unavailable" | "invalid" }`. First consumer: Trigenys Studio deliverables, which treats any answer other than `ok` as unverified.
+
+- `ci` describes the current head commit, from the latest check runs and the combined commit status. `failure`: one of them failed, was cancelled or timed out. `success`: at least one succeeded and none is failed, running, unknown or unread (more than 300 check runs). Otherwise `pending`. Skipped and neutral checks do not block.
+- Repositories are the fixed list in `src/pull-request-ci.ts`. SchoolOS is excluded: its separate App has no pull request access.
+- The token is limited to that repository and to `metadata` plus those of `checks`, `pull_requests` and `statuses` the App already holds, always read-only. On 2026-12-29 the App holds none of the three; the listed repositories are public, and GitHub documents these reads as needing no permission on public resources. If one becomes private, its reads are refused until the owner grants them.
+- A workflow GitHub has not created yet is invisible, so a read made seconds after a push can miss it.
+- Failures log the listed repository, fixed stage, typed status and HTTP status only (`pull_request_ci_upstream_failure`).
+
+Not deployed and not tried with the App's real token. After deployment, compare one answer per state with the pull request page before relying on it.
