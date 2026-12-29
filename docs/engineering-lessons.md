@@ -2,6 +2,18 @@
 
 This file is the AppFactory-level RAIDER failure-memory log. Significant failures and near misses must produce a reusable prevention rule.
 
+## 2026-12-29 — Asset upload refused: an intermediate success status treated as a failure
+
+**Context:** the single approved Studio staging upload (run 52489569685) stopped at step `ASSETS` with `STUDIO_RELEASE_ASSETS_UNQUALIFIED`. No version was created, no traffic moved, and the D1 claim stayed in `recovery_required`.
+
+**Root cause (very likely, not proven):** Cloudflare answers 202 without a token to every asset batch except the last one, which answers 201 with the completion token. The uploader required 200 for the intermediate batches. The test fixture repeated the same wrong assumption, so the tests were green. The refusal carried one generic reason, so the run itself cannot tell this case from a refused session or an unexpected batch count.
+
+**Fix:** intermediate batches accept 200 or 202 and the last batch still requires 201 with its token. Each refusal now names the exchange that stopped (`SESSION_HTTP_403`, `BUCKET_1_OF_2_HTTP_500`, `BUCKETS_17`), with fixed names and numbers only, never provider content.
+
+**Prevention rule:** a fixture that simulates a provider takes its statuses and bodies from the provider specification, not from the code under test. A one-shot remote operation names the exchange that failed before it is allowed to run.
+
+**Generalized lesson:** a mock written from the implementation proves only that the code agrees with itself.
+
 ## 2026-12-26 — One-shot Studio version refused without a cause: request budget, again
 
 **Context:** the single approved upload (run 52014868134) returned `STUDIO_FIRST_VERSION_UPLOAD_UNQUALIFIED` about 30 seconds after dispatch. No version, deployment or D1 claim was created. The read-only qualification of the same revision had just passed.
