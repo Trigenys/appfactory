@@ -366,7 +366,8 @@ def finish_masked_cleanup(data, state, check):
             "foreign auditd override")
     if os.path.lexists(HELPER):
         require(sha(owned_file(HELPER, 0o755)) == state["helper_sha256"], "owned helper drift")
-    require(sha(CONFIG.read_bytes()) == state["config_sha256"], "audit config drift")
+    # Configuration is not a rollback-owned artifact: preserve it verbatim,
+    # even if missing or changed. Ownership of rules and unit is checked above.
     if check:
         print(json.dumps({"changed": False, "plan": "rollback_cleanup", "owned_rules": 0}))
         return
@@ -408,7 +409,6 @@ def rollback(check):
     require(current <= expected(), "external rules present; cannot stop shared daemon")
     status = kernel()
     require(status["failure"] == data["initial_failure"], "kernel failure baseline changed")
-    require(sha(CONFIG.read_bytes()) == state["config_sha256"], "audit config drift")
     if masked:
         require(status["pid"] == 0, "masked service has an audit daemon; console review")
         require(run("systemctl", "show", "auditd.service", "-p", "ActiveState", "--value") in ("inactive", "failed"),

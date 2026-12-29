@@ -119,6 +119,22 @@ play() {
     return 1
   fi
 }
+phase=d1-console-exception-check
+# Production admission flags are tested here on the disposable local inventory
+# only. Check mode must neither create the transaction nor install packages.
+for flags in \
+  '{"auditd_d1_console_exception_approved":false,"auditd_d1_provider_recovery_confirmed":false}' \
+  '{"auditd_d1_console_exception_approved":true,"auditd_d1_provider_recovery_confirmed":false}' \
+  '{"auditd_d1_console_exception_approved":false,"auditd_d1_provider_recovery_confirmed":true}'; do
+  if play install-auditd --check -e @"$tmp/install.yml" \
+      -e '{"auditd_target_kind":"production","auditd_lab_qualified":true,"auditd_console_verified":false,"auditd_install_approved":false}' \
+      -e "$flags"; then exit 1; fi
+done
+play install-auditd --check -e @"$tmp/install.yml" \
+  -e '{"auditd_target_kind":"production","auditd_lab_qualified":true,"auditd_console_verified":false,"auditd_install_approved":false,"auditd_d1_console_exception_approved":true,"auditd_d1_provider_recovery_confirmed":true}'
+sudo -n test ! -e /var/lib/trigenys-sec02d
+sudo -n test ! -L /etc/systemd/system/auditd.service
+echo 'PASS: D1-only production exception admission in check mode, no writes'
 phase=install-check
 play install-auditd --check -e @"$tmp/install.yml"
 digest=$(python3 - "$tmp/ansible.log" <<'PY'
@@ -216,6 +232,8 @@ PY
   [[ $rc == 78 ]]
   sudo -n test -d /etc/systemd/system/auditd.service.d
   sudo -n test ! -e /etc/systemd/system/auditd.service.d/60-trigenys-sec02d.conf
+  printf '\n# disposable VM interrupted cleanup drift fixture\n' | sudo -n tee -a /etc/audit/auditd.conf >/dev/null
+  drift_hash=$(sudo -n sha256sum /etc/audit/auditd.conf)
   sudo -n test -s /usr/local/libexec/trigenys-auditd-rules.py
   play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
   sudo -n test -d /etc/systemd/system/auditd.service.d
@@ -230,6 +248,7 @@ PY
   empty_rules=$(sudo -n /usr/sbin/auditctl -l)
   [[ -z $empty_rules || $empty_rules == 'No rules' ]]
   [[ $(sudo -n /usr/sbin/auditctl -s | awk '$1=="enabled"{print $2}') == "$initial_enabled" ]]
+  [[ $(sudo -n sha256sum /etc/audit/auditd.conf) == "$drift_hash" ]]
   echo 'PASS: rollback check/apply/replay after activation mask and rollback drop-in unlink interruptions'
   exit 0
 fi
@@ -281,6 +300,9 @@ done
 echo 'PASS: harmless metadata event recorded locally, private log permissions and no increase in kernel lost counter'
 
 phase=rollback-check
+# Benign configuration drift is not ownership drift; preserve exact bytes.
+printf '\n# disposable VM rollback drift fixture\n' | sudo -n tee -a /etc/audit/auditd.conf >/dev/null
+drift_hash=$(sudo -n sha256sum /etc/audit/auditd.conf)
 play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
 [[ $(sudo -n /usr/sbin/auditctl -l | sort) == "$expected" ]]
 phase=rollback-apply
@@ -295,7 +317,8 @@ final_rules=$(sudo -n /usr/sbin/auditctl -l)
 [[ -z $final_rules || $final_rules == 'No rules' ]]
 sudo -n test -s /var/log/audit/audit.log
 sudo -n test -s /var/lib/trigenys-sec02d/rules.json
-echo 'PASS: actual rollback restored baseline kernel policy, masked service and retained evidence'
+[[ $(sudo -n sha256sum /etc/audit/auditd.conf) == "$drift_hash" ]]
+echo 'PASS: actual rollback restored baseline kernel policy, masked service and preserved changed configuration and evidence'
 phase=rollback-replay
 saved_state_hash=$(sudo -n sha256sum /var/lib/trigenys-sec02d/rules.json)
 play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=rollback

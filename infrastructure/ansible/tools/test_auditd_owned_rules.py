@@ -188,18 +188,39 @@ class InterruptedRollback(unittest.TestCase):
         self.assertTrue(self.helper.exists())
         self.assertTrue(self.dropin.parent.exists())
 
-    def test_cleanup_refuses_missing_mask_or_changed_config(self):
+    def test_cleanup_refuses_missing_mask(self):
         self.dropin.unlink()
         for check in (True, False):
             with self.assertRaisesRegex(RuntimeError, "requires exact mask"):
                 self._rollback(check)
-        self.mask.symlink_to("/dev/null")
-        self.config.write_text("changed")
-        for check in (True, False):
-            with self.assertRaisesRegex(RuntimeError, "audit config drift"):
-                self._rollback(check)
         self.assertTrue(self.helper.exists())
         self.assertTrue(self.dropin.parent.exists())
+
+    def test_rollback_preserves_changed_config(self):
+        self.mask.symlink_to("/dev/null")
+        self.config.write_bytes(b"changed config\n")
+        before = self.config.stat()
+        self.assertEqual(self._rollback(True)["plan"], "rollback")
+        self.assertTrue(self._rollback(False)["changed"])
+        self.assertEqual(self.config.read_bytes(), b"changed config\n")
+        self.assertEqual(self.config.stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertFalse(self._rollback(False)["changed"])
+
+    def test_interrupted_cleanup_preserves_changed_config(self):
+        self.mask.symlink_to("/dev/null")
+        self.dropin.unlink()
+        self.config.write_bytes(b"changed after interruption\n")
+        self.assertEqual(self._rollback(True)["plan"], "rollback_cleanup")
+        self.assertTrue(self._rollback(False)["changed"])
+        self.assertEqual(self.config.read_bytes(), b"changed after interruption\n")
+        self.assertFalse(self._rollback(False)["changed"])
+
+    def test_rollback_does_not_recreate_missing_config(self):
+        self.mask.symlink_to("/dev/null")
+        self.config.unlink()
+        self.assertFalse(self._rollback(True)["changed"])
+        self.assertTrue(self._rollback(False)["changed"])
+        self.assertFalse(self.config.exists())
 
 
 class OwnershipMarkerDiagnostics(unittest.TestCase):

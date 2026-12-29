@@ -26,6 +26,8 @@ auditd_review_approved: false
 auditd_install_approved: false
 auditd_lab_qualified: false
 auditd_console_verified: false
+auditd_d1_console_exception_approved: false
+auditd_d1_provider_recovery_confirmed: false
 auditd_maintenance_verified: false
 auditd_transaction_sha256: ""
 ```
@@ -225,9 +227,9 @@ Classify the interruption before requesting a separate repair approval:
    directory.** The guarded rollback now resumes this layout, including after
    deletion of the helper. It verifies the exact mask, stopped service,
    original kernel enable/failure baseline, zero rules, root-owned empty
-   drop-in directory, valid ownership state/backup, unchanged hardened
-   config and the exact helper hash if it remains. A foreign entry, drift or
-   different kernel state is still refused. Run rollback --check then the
+   drop-in directory, valid ownership state/backup and the exact helper hash if
+   it remains. A foreign entry, helper/unit drift or different kernel state
+   is still refused; live configuration drift alone does not block cleanup. Run rollback --check then the
    separately approved apply; expect a no-change replay. The directory is
    removed only after systemd reload and inactive-state verification.
    Preserve the state, backup, hardened log policy and logs.
@@ -271,8 +273,8 @@ inventory. No live results, addresses, raw logs or private variables belong
 in source control or PR comments.
 
 - Verify the provider console independently of SSH; log in as the authorized
-  operator and confirm sudo access. Keep SSH open. Do not reboot or stop SSH
-  on production for this test.
+  operator and confirm sudo access, or use the explicit D1-only exception below.
+  Keep SSH open. Do not reboot or stop SSH on production for this test.
 - Confirm Ubuntu 24.04 amd64, independent kernel (not a container), healthy
   existing SSH/CrowdSec/monitoring, no failed units, adequate disk and memory,
   synchronized time and no concurrent apt/dpkg operation. Verify clean dpkg
@@ -296,6 +298,41 @@ A persistent, independently executed confirmed-commit watchdog is a candidate
 alternative recovery control for D2 only. Until its source, unit/timer lifecycle,
 confirmation authorization, locking and reboot/expiry tests are reviewed and
 qualified with the exact helper, the existing console gate is unchanged. Do not
-set console verification true merely because a timer exists. D1 and D1 recovery
-remain under their existing separate console and approval requirements. A timer
+set console verification true merely because a timer exists. D1 may use the narrowly scoped provider-recovery exception below; D1 recovery
+retains its existing separate console and approval requirements. A timer
 cannot restore network/firewall reachability or repair a damaged package database.
+
+### D1-only exception to prior console login
+
+The default remains a verified independent console. If a production operator
+cannot safely test the console login, D1 alone may use an explicit exception:
+`auditd_console_verified: false`, `auditd_d1_console_exception_approved: true`
+and `auditd_d1_provider_recovery_confirmed: true`. These flags are not
+interchangeable with a tested console. Before setting the provider flag,
+privately obtain confirmation of an applicable, independent rescue/access
+procedure for this service, including expected response time and any reboot or
+data-loss implications; mere access to a support form is insufficient. Before
+setting the exception flag, record a specific owner decision accepting possible
+downtime if SSH becomes unavailable, with date, host, exact transaction, maintenance
+window and provider recovery route in private records only.
+
+All other admission controls and the distinct install approval remain required.
+Run a fresh D1 check against the exact code and actual host with no install
+approval, then confirm the current package plan and no active or imminent package
+operation immediately before apply. Keep SSH open; no forced reboot. Verify
+mask, inactive daemon, empty policy, exact held package, sealed marker, healthy
+SSH and existing services afterward. If installation is interrupted, stop and
+use separately reviewed recovery; this exception does not authorize the
+recovery playbook without its own verified console requirement. Neither these
+flags nor D1 approval authorize D2. D2's console requirement is unchanged
+pending independent review and qualification of its watchdog.
+
+### Configuration drift during rollback
+
+Boot/activation still checks the exact configuration hash. Rollback verifies the
+owned package/state/backup, unit, helper and actual kernel policy, but does not
+require the live auditd configuration to match the activated hash. It neither
+reads for authorization nor restores, deletes, or recreates the live config.
+Preserve any modified configuration as evidence; investigate before any later
+activation. Foreign rules, unit/helper drift or unsafe kernel state still refuse
+rollback. The D2 watchdog must report such refusals, not bypass them.
