@@ -37,13 +37,13 @@ type Diagnostic = { stage: Stage; status: "denied" | "unavailable" | "invalid"; 
 type Reporter = (event: Diagnostic) => void;
 
 
-class ReadError extends Error {
+export class ReadError extends Error {
   constructor(readonly code: "denied" | "unavailable" | "invalid", readonly httpStatus?: number) {
     super("ROADMAP_" + code.toUpperCase());
   }
 }
 
-function object(value: unknown): Record<string, unknown> {
+export function object(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new ReadError("invalid");
   return value as Record<string, unknown>;
 }
@@ -54,7 +54,7 @@ function valueString(value: unknown, max = 250): string {
 function optionalString(value: unknown): string | null {
   return typeof value === "string" && value.trim() && value.length <= 100 ? value.trim() : null;
 }
-async function request(fetcher: typeof fetch, token: string, path: string, body?: unknown, optionalFile = false): Promise<{ data: unknown; next: boolean }> {
+export async function request(fetcher: typeof fetch, token: string, path: string, body?: unknown, optionalFile = false): Promise<{ data: unknown; next: boolean }> {
   const response = await fetcher(API + path, {
     method: body === undefined ? "GET" : "POST",
     headers: {
