@@ -60,9 +60,18 @@ def owned_file(path, mode=0o600):
     return path.read_bytes()
 
 
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def stable_parent(path, mode):
     if not path.exists():
         path.mkdir(mode=mode)
+        fsync_dir(path.parent)
     st = path.lstat()
     require(stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and not(st.st_mode & 0o022),
             f"unsafe directory: {path}")
@@ -77,6 +86,7 @@ def write_new(path, data, mode):
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
+    fsync_dir(path.parent)
 
 
 def sha(data):
@@ -210,6 +220,7 @@ def harden_log_config(original, updated):
         tmp = CONFIG.with_name("auditd.conf.trigenys-tmp")
         write_new(tmp, updated, 0o600)
         os.replace(tmp, CONFIG)
+        fsync_dir(CONFIG.parent)
     os.chown(LOGDIR, 0, 0)
     os.chmod(LOGDIR, 0o700)
     for path in LOGDIR.iterdir():
@@ -218,6 +229,12 @@ def harden_log_config(original, updated):
                 "unexpected audit log file during hardening")
         os.chown(path, 0, 0)
         os.chmod(path, stat.S_IMODE(st.st_mode) & 0o700)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    fsync_dir(LOGDIR)
     audit_config()
     verify_log_paths(strict=True)
 
@@ -226,10 +243,13 @@ def marker():
     require(os.geteuid() == 0, "must run as root")
     version = run("dpkg-query", "-W", "-f=${Version}", "auditd")
     require(version == VERSION, "unexpected auditd package version")
-    parent = MARKER.parent.lstat()
-    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and stat.S_IMODE(parent.st_mode) == 0o700, "unsafe ownership directory")
-    data = json.loads(owned_file(MARKER))
-    require(data.get("version") == version and data.get("initial_enabled") in (0, 1),
+    try:
+        parent = MARKER.parent.lstat()
+        require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and stat.S_IMODE(parent.st_mode) == 0o700, "unsafe ownership directory")
+        data = json.loads(owned_file(MARKER))
+    except (OSError, ValueError, TypeError) as exc:
+        raise RuntimeError("invalid package ownership marker") from exc
+    require(isinstance(data, dict) and data.get("version") == version and data.get("initial_enabled") in (0, 1),
             "invalid package ownership marker")
     return data
 
@@ -264,6 +284,7 @@ def activate(check):
     # Only uninstall the exact mask established by the package stage.
     require(MASK.is_symlink() and os.readlink(MASK) == "/dev/null", "mask changed")
     MASK.unlink()
+    fsync_dir(MASK.parent)
     try:
         run("systemctl", "daemon-reload")
         # Auditd package default augenrules is NOT run: drop-in replaces ExecStartPost.
@@ -319,6 +340,13 @@ def verify_owned_boot():
     require(canonical_rules() <= expected(), "unmanaged audit rules present")
 
 
+def mask_state():
+    if not os.path.lexists(MASK):
+        return False
+    require(MASK.is_symlink() and os.readlink(MASK) == "/dev/null", "unexpected unit path")
+    return True
+
+
 def rollback(check):
     data = marker()
     state = owned_state(data)
@@ -332,9 +360,15 @@ def rollback(check):
         print(json.dumps({"changed": False, "active": False, "logs_preserved": True}))
         return
     verify_owned_unit(state)
+    # Both check and apply validate the mask BEFORE any policy or unit change.
+    masked = mask_state()
     current = canonical_rules()
     require(current <= expected(), "external rules present; cannot stop shared daemon")
     status = kernel()
+    if masked:
+        require(status["pid"] == 0, "masked service has an audit daemon; console review")
+        require(run("systemctl", "show", "auditd.service", "-p", "ActiveState", "--value") in ("inactive", "failed"),
+                "masked service not stopped; console review")
     if status["pid"] > 0:
         main_pid = run("systemctl", "show", "auditd.service", "-p", "MainPID", "--value")
         require(main_pid.isdigit() and int(main_pid) == status["pid"], "daemon ownership mismatch")
@@ -346,15 +380,24 @@ def rollback(check):
             run("/usr/sbin/auditctl", "-W", path, "-p", "wa", "-k", key)
     require(not canonical_rules(), "rollback did not remove only owned policy")
     # Explicit rollback never purges logs or package. Unit is ours and was absent before install.
-    run("systemctl", "disable", "--now", "auditd.service")
+    if masked:
+        # Interrupted activation before mask unlink: keep the exact mask; never unmask.
+        run("systemctl", "disable", "auditd.service")
+    else:
+        run("systemctl", "disable", "--now", "auditd.service")
     require(kernel()["pid"] == 0, "daemon remained active; review")
     if kernel()["enabled"] != data["initial_enabled"]:
         run("/usr/sbin/auditctl", "-e", str(data["initial_enabled"]))
-    require(not os.path.lexists(MASK), "unexpected unit path")
-    MASK.symlink_to("/dev/null")
+    require(mask_state() == masked, "unit path changed during rollback")
+    if not masked:
+        MASK.symlink_to("/dev/null")
+    fsync_dir(MASK.parent)
     DROPIN.unlink()
+    fsync_dir(DROPIN.parent)
     HELPER.unlink()
+    fsync_dir(HELPER.parent)
     DROPIN.parent.rmdir()
+    fsync_dir(DROPIN.parent.parent)
     run("systemctl", "daemon-reload")
     if run("systemctl", "show", "auditd.service", "-p", "ActiveState", "--value") == "failed":
         run("systemctl", "reset-failed", "auditd.service")

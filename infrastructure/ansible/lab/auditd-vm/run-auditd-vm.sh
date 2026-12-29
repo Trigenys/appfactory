@@ -97,6 +97,7 @@ auditd_lab_qualified: false
 auditd_console_verified: true
 auditd_maintenance_verified: true
 VARS
+printf 'auditd_initial_enabled: %s\nauditd_initial_failure: %s\n' "$initial_enabled" "$initial_failure" >>"$tmp/install.yml"
 cat >"$tmp/rules.yml" <<'VARS'
 approved_host_id: auditd-ci-local
 auditd_target_kind: disposable_lab
@@ -141,6 +142,69 @@ after_install_rules=$(sudo -n /usr/sbin/auditctl -l)
 sudo -n test -s /var/lib/trigenys-sec02d/installed.json
 echo 'PASS: actual install check/apply, masked daemon and empty kernel policy'
 
+# Run the regression unit tests without touching kernel state.
+python3 tools/test_auditd_owned_rules.py
+if [[ ${1:-normal} == interrupted ]]; then
+  phase=install-recovery
+  cat >"$tmp/recovery.yml" <<'VARS'
+approved_host_id: auditd-ci-local
+auditd_target_kind: disposable_lab
+auditd_console_verified: true
+auditd_maintenance_verified: true
+auditd_recovery_review_approved: true
+auditd_recovery_approved: true
+auditd_lab_qualified: false
+VARS
+  marker=/var/lib/trigenys-sec02d/installed.json
+  original_hash=$(sudo -n sha256sum "$marker")
+  for damage in missing empty; do
+    if [[ $damage == missing ]]; then sudo -n rm -- "$marker"; else sudo -n truncate -s 0 "$marker"; fi
+    if play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=activate; then exit 1; fi
+    grep -Fq 'invalid package ownership marker' "$tmp/ansible.log"
+    play recover-auditd-install --check -e @"$tmp/recovery.yml" -e "auditd_transaction_sha256=$digest"
+    if [[ $damage == missing ]]; then sudo -n test ! -e "$marker"; else sudo -n test ! -s "$marker"; fi
+    play recover-auditd-install -e @"$tmp/recovery.yml" -e "auditd_transaction_sha256=$digest"
+    [[ $(sudo -n sha256sum "$marker") == "$original_hash" ]]
+    [[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
+    [[ $(sudo -n /usr/sbin/auditctl -s | awk '$1=="pid"{print $2}') == 0 ]]
+  done
+  echo 'PASS: missing and empty markers recovered only from sealed plan; check did not write'
+  phase=masked-activation-interruption
+  # Fault injection on the hosted disposable VM: terminate precisely before
+  # unlinking the managed mask, after real activation writes. No production hook.
+  set +e
+  sudo -n python3 - tools/auditd-owned-rules.py <<'PY'
+import importlib.util, os, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("rules", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+real_unlink = Path.unlink
+def interrupted(path, *args, **kwargs):
+    if path == mod.MASK:
+        os._exit(77)
+    return real_unlink(path, *args, **kwargs)
+Path.unlink = interrupted
+mod.activate(False)
+PY
+  rc=$?
+  set -e
+  [[ $rc == 77 ]]
+  [[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
+  sudo -n test -s /etc/systemd/system/auditd.service.d/60-trigenys-sec02d.conf
+  play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
+  play manage-auditd-rules -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
+  play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
+  play manage-auditd-rules -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
+  [[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
+  [[ $(sudo -n systemctl is-active auditd.service || true) == inactive ]]
+  empty_rules=$(sudo -n /usr/sbin/auditctl -l)
+  [[ -z $empty_rules || $empty_rules == 'No rules' ]]
+  [[ $(sudo -n /usr/sbin/auditctl -s | awk '$1=="enabled"{print $2}') == "$initial_enabled" ]]
+  echo 'PASS: rollback check/apply/replay after interruption before mask unlink'
+  exit 0
+fi
+[[ ${1:-normal} == normal ]]
 phase=activation-check
 play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=activate
 [[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]

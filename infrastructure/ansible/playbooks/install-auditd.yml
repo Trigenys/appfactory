@@ -21,6 +21,8 @@
           - auditd_console_verified | default(false) | bool
           - auditd_maintenance_verified | default(false) | bool
           - auditd_kernel_preflight_verified | default(false) | bool
+          - auditd_initial_enabled | default(-1) | string in ['0', '1']
+          - auditd_initial_failure | default(-1) | string in ['0', '1']
           - ansible_check_mode or auditd_install_approved | default(false) | bool
           - lookup('env', 'GITHUB_ACTIONS') | length == 0
           - lookup('env', 'CI') | length == 0
@@ -65,6 +67,7 @@
         - /etc/systemd/system/auditd.service.d
         - /var/lib/trigenys-sec02d
         - /usr/local/libexec/trigenys-auditd-rules.py
+        - /usr/sbin/policy-rc.d
       register: auditd_paths
     - ansible.builtin.assert:
         that: not item.stat.exists
@@ -131,7 +134,7 @@
         - name: Record package transaction before mutation
           ansible.builtin.copy:
             dest: /var/lib/trigenys-sec02d/install-plan.json
-            content: "{{ {'version': auditd_package_version, 'transaction_sha256': auditd_plan_hash, 'packages': auditd_inst_packages} | to_nice_json }}\n"
+            content: "{{ {'version': auditd_package_version, 'transaction_sha256': auditd_plan_hash, 'packages': auditd_inst_packages, 'inst_lines': auditd_inst_lines, 'initial_enabled': auditd_initial_enabled | int, 'initial_failure': auditd_initial_failure | int} | to_nice_json }}\n"
             owner: root
             group: root
             mode: '0600'
@@ -145,6 +148,11 @@
             force: false
         - ansible.builtin.systemd_service:
             daemon_reload: true
+        - name: Seal durable plan and service mask before dpkg
+          ansible.builtin.script:
+            cmd: "../tools/auditd-install-state.py seal {{ auditd_plan_hash | quote }}"
+            executable: /usr/bin/python3
+          no_log: true
         - name: Install exact package set without service activation or automatic restart
           environment:
             LC_ALL: C
@@ -193,14 +201,10 @@
             argv: [apt-mark, hold, auditd]
           changed_when: true
           no_log: true
-        - name: Write ownership marker for separately approved activation
-          ansible.builtin.copy:
-            dest: /var/lib/trigenys-sec02d/installed.json
-            content: "{{ {'version': auditd_package_version, 'initial_enabled': (auditd_kernel_before.stdout_lines | select('match', '^enabled ') | first).split()[1] | int} | to_nice_json }}\n"
-            owner: root
-            group: root
-            mode: '0600'
-            force: false
+        - name: Validate completed package transaction and publish durable ownership marker
+          ansible.builtin.script:
+            cmd: "../tools/auditd-install-state.py finalize {{ auditd_plan_hash | quote }}"
+            executable: /usr/bin/python3
           no_log: true
         - ansible.builtin.debug:
             msg: Package installed but masked and no auditd process started. Activation and rollback are separate.

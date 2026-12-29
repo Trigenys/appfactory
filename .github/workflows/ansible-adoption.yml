@@ -61,8 +61,9 @@ jobs:
           set -euo pipefail
           ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
           bash -n playbooks/files/crowdsec-native-transaction.sh
-          python3 -m py_compile tools/auditd-owned-rules.py
-          for play in deploy-crowdsec install-auditd manage-auditd-rules audit-secops-overhead; do
+          python3 -m py_compile tools/auditd-owned-rules.py tools/auditd-install-state.py
+          python3 tools/test_auditd_owned_rules.py
+          for play in deploy-crowdsec install-auditd manage-auditd-rules recover-auditd-install audit-secops-overhead; do
             "$ap" -i localhost, "playbooks/$play.yml" --syntax-check
             if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost --check; then exit 1; fi
             if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost; then exit 1; fi

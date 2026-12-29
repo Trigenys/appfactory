@@ -45,7 +45,7 @@
       ansible.builtin.set_fact:
         auditd_refusal: >-
           {{ ((auditd_rules_result.stdout | default('')) ~ ' ' ~ (auditd_rules_result.stderr | default('')))
-              | regex_findall('"error": "([A-Za-z0-9 .;:_/-]{1,160})"') | unique | list }}
+              | regex_findall('"error": "([A-Za-z0-9 .;:_/()%-]{1,160})"') | unique | list }}
       no_log: true
       when: auditd_rules_result.rc | default(1) != 0
     - name: Reject failed transaction without raw private output

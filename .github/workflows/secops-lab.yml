@@ -7,6 +7,9 @@ on:
       - 'infrastructure/ansible/playbooks/deploy-crowdsec.yml'
       - 'infrastructure/ansible/playbooks/install-auditd.yml'
       - 'infrastructure/ansible/playbooks/manage-auditd-rules.yml'
+      - 'infrastructure/ansible/playbooks/recover-auditd-install.yml'
+      - 'infrastructure/ansible/tools/auditd-install-state.py'
+      - 'infrastructure/ansible/tools/test_auditd_owned_rules.py'
       - 'infrastructure/ansible/tools/auditd-owned-rules.py'
       - 'infrastructure/ansible/evidence/vector/**'
       - '.github/workflows/secops-lab.yml'
@@ -62,15 +65,19 @@ jobs:
       - name: Run exact operator helper in disposable systemd container
         run: bash infrastructure/ansible/lab/crowdsec-native/run-native-transaction.sh
   auditd-vm:
-    name: Lab / Auditd actual independent-kernel VM transaction
+    name: Lab / Auditd VM transaction (${{ matrix.scenario }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [normal, interrupted]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Exercise exact Auditd operator playbooks on disposable hosted VM
-        run: bash infrastructure/ansible/lab/auditd-vm/run-auditd-vm.sh
+        run: bash infrastructure/ansible/lab/auditd-vm/run-auditd-vm.sh '${{ matrix.scenario }}'
   mtls:
     name: Lab / synthetic mutual TLS
     runs-on: ubuntu-24.04
