@@ -30,6 +30,10 @@ class InterruptedRollback(unittest.TestCase):
         self.dropin.parent.mkdir()
         self.helper.write_text("fixture")
         self.dropin.write_bytes(rules.DROPIN_BYTES)
+        self.config = base / "auditd.conf"
+        self.config.write_text("fixture config")
+        self.state = {"helper_sha256": rules.sha(self.helper.read_bytes()),
+                      "config_sha256": rules.sha(self.config.read_bytes())}
         self.status = {"pid": 0, "enabled": 1, "failure": 1, "lost": 0}
         self.current = set()
         self.calls = []
@@ -37,8 +41,10 @@ class InterruptedRollback(unittest.TestCase):
             "MASK": self.mask,
             "HELPER": self.helper,
             "DROPIN": self.dropin,
-            "marker": lambda: {"initial_enabled": 1},
-            "owned_state": lambda _data: {},
+            "CONFIG": self.config,
+            "marker": lambda: {"initial_enabled": 1, "initial_failure": 1},
+            "owned_state": lambda _data: self.state,
+            "owned_file": lambda path, mode=0o600: path.read_bytes(),
             "verify_owned_unit": lambda _state: None,
             "kernel": lambda: self.status.copy(),
             "canonical_rules": lambda: self.current.copy(),
@@ -47,6 +53,16 @@ class InterruptedRollback(unittest.TestCase):
             patcher = mock.patch.object(rules, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+        real_lstat = Path.lstat
+        def fixture_lstat(path, *args, **kwargs):
+            st = real_lstat(path, *args, **kwargs)
+            if path == self.dropin.parent:
+                return SimpleNamespace(st_mode=st.st_mode, st_uid=0, st_gid=0)
+            return st
+        patcher = mock.patch.object(Path, "lstat", fixture_lstat)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _run(self, *args):
         self.calls.append(args)
@@ -123,6 +139,67 @@ class InterruptedRollback(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self._rollback(check)
                 self._assert_no_mutation()
+
+
+    def test_resume_after_dropin_unlink_with_or_without_helper(self):
+        self.mask.symlink_to("/dev/null")
+        self.dropin.unlink()
+        plan = self._rollback(True)
+        self.assertEqual(plan["plan"], "rollback_cleanup")
+        self.assertTrue(self.helper.exists())
+        self.assertTrue(self.dropin.parent.exists())
+        self.assertTrue(all(call[1] == "show" for call in self.calls))
+        # Interrupt a real cleanup immediately after helper unlink.
+        with mock.patch.object(rules, "fsync_dir", side_effect=OSError("cut")):
+            with self.assertRaisesRegex(OSError, "cut"):
+                self._rollback(False)
+        self.assertFalse(self.helper.exists())
+        self.assertTrue(self.dropin.parent.exists())
+        self.assertEqual(self._rollback(True)["plan"], "rollback_cleanup")
+        self.assertTrue(self._rollback(False)["changed"])
+        self.assertFalse(self.dropin.parent.exists())
+        self.assertFalse(self._rollback(False)["changed"])
+
+    def test_cleanup_refuses_foreign_entry_or_guard_drift(self):
+        self.mask.symlink_to("/dev/null")
+        self.dropin.unlink()
+        foreign = self.dropin.parent / "foreign.conf"
+        foreign.write_text("foreign")
+        for check in (True, False):
+            with self.assertRaisesRegex(RuntimeError, "foreign auditd override"):
+                self._rollback(check)
+        self.assertTrue(foreign.exists())
+        foreign.unlink()
+        original = self.helper.read_bytes()
+        self.helper.write_bytes(b"foreign")
+        for check in (True, False):
+            with self.assertRaisesRegex(RuntimeError, "owned helper drift"):
+                self._rollback(check)
+        self.helper.write_bytes(original)
+        self.status["pid"] = 7
+        for check in (True, False):
+            with self.assertRaisesRegex(RuntimeError, "kernel baseline changed"):
+                self._rollback(check)
+        self.status["pid"] = 0
+        self.current.add("foreign rule")
+        for check in (True, False):
+            with self.assertRaisesRegex(RuntimeError, "kernel baseline changed"):
+                self._rollback(check)
+        self.assertTrue(self.helper.exists())
+        self.assertTrue(self.dropin.parent.exists())
+
+    def test_cleanup_refuses_missing_mask_or_changed_config(self):
+        self.dropin.unlink()
+        for check in (True, False):
+            with self.assertRaisesRegex(RuntimeError, "requires exact mask"):
+                self._rollback(check)
+        self.mask.symlink_to("/dev/null")
+        self.config.write_text("changed")
+        for check in (True, False):
+            with self.assertRaisesRegex(RuntimeError, "audit config drift"):
+                self._rollback(check)
+        self.assertTrue(self.helper.exists())
+        self.assertTrue(self.dropin.parent.exists())
 
 
 class OwnershipMarkerDiagnostics(unittest.TestCase):

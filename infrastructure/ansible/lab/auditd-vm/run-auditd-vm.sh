@@ -193,7 +193,36 @@ PY
   [[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
   sudo -n test -s /etc/systemd/system/auditd.service.d/60-trigenys-sec02d.conf
   play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
+  phase=rollback-unlink-interruption
+  # Actual VM rollback interrupted immediately AFTER the drop-in unlink.
+  set +e
+  sudo -n python3 - tools/auditd-owned-rules.py <<'PY'
+import importlib.util, os, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("rules", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+real_unlink = Path.unlink
+def interrupted(path, *args, **kwargs):
+    result = real_unlink(path, *args, **kwargs)
+    if path == mod.DROPIN:
+        os._exit(78)
+    return result
+Path.unlink = interrupted
+mod.rollback(False)
+PY
+  rc=$?
+  set -e
+  [[ $rc == 78 ]]
+  sudo -n test -d /etc/systemd/system/auditd.service.d
+  sudo -n test ! -e /etc/systemd/system/auditd.service.d/60-trigenys-sec02d.conf
+  sudo -n test -s /usr/local/libexec/trigenys-auditd-rules.py
+  play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
+  sudo -n test -d /etc/systemd/system/auditd.service.d
+  sudo -n test -s /usr/local/libexec/trigenys-auditd-rules.py
   play manage-auditd-rules -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
+  sudo -n test ! -e /etc/systemd/system/auditd.service.d
+  sudo -n test ! -e /usr/local/libexec/trigenys-auditd-rules.py
   play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
   play manage-auditd-rules -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
   [[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
@@ -201,7 +230,7 @@ PY
   empty_rules=$(sudo -n /usr/sbin/auditctl -l)
   [[ -z $empty_rules || $empty_rules == 'No rules' ]]
   [[ $(sudo -n /usr/sbin/auditctl -s | awk '$1=="enabled"{print $2}') == "$initial_enabled" ]]
-  echo 'PASS: rollback check/apply/replay after interruption before mask unlink'
+  echo 'PASS: rollback check/apply/replay after activation mask and rollback drop-in unlink interruptions'
   exit 0
 fi
 [[ ${1:-normal} == normal ]]

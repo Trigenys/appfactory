@@ -222,13 +222,17 @@ Classify the interruption before requesting a separate repair approval:
    state, logs and package. A partial file without independently established
    provenance is a stop condition, not permission to remove it.
 3. **Rollback after removal of the drop-in but before removal of its
-   directory.** Under the same verified masked, inactive, empty-policy
-   baseline, review removal of only the remaining exact owned helper (if
-   present) and the exact empty drop-in directory. Never recursively remove
-   the directory; if it has any unexpected entry, stop. Preserve the state,
-   backup, hardened log policy and logs.
+   directory.** The guarded rollback now resumes this layout, including after
+   deletion of the helper. It verifies the exact mask, stopped service,
+   original kernel enable/failure baseline, zero rules, root-owned empty
+   drop-in directory, valid ownership state/backup, unchanged hardened
+   config and the exact helper hash if it remains. A foreign entry, drift or
+   different kernel state is still refused. Run rollback --check then the
+   separately approved apply; expect a no-change replay. The directory is
+   removed only after systemd reload and inactive-state verification.
+   Preserve the state, backup, hardened log policy and logs.
 
-For approved cleanup in cases 2–3, remove only individually verified paths
+For approved manual cleanup in case 2 (or separately reviewed recovery if case 3 refuses), remove only individually verified paths
 and fsync affected parent directories; reload systemd while the verified
 mask remains intact. Confirm the mask, inactive service, original kernel
 baseline and no rules again. With valid `rules.json` and original config
@@ -285,3 +289,13 @@ in source control or PR comments.
   package is held, correctly masked with PID 0 and no rules, and D1 marker
   and seal are intact. D2 has its own simulation and owner approval; neither
   lab qualification nor production preflight grants permission to activate.
+
+### Proposed timed rollback (not yet admitted)
+
+A persistent, independently executed confirmed-commit watchdog is a candidate
+alternative recovery control for D2 only. Until its source, unit/timer lifecycle,
+confirmation authorization, locking and reboot/expiry tests are reviewed and
+qualified with the exact helper, the existing console gate is unchanged. Do not
+set console verification true merely because a timer exists. D1 and D1 recovery
+remain under their existing separate console and approval requirements. A timer
+cannot restore network/firewall reachability or repair a damaged package database.

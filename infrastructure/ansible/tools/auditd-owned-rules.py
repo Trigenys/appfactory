@@ -325,7 +325,7 @@ def owned_state(data):
 
 def verify_owned_unit(state):
     parent = DROPIN.parent.lstat()
-    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and not(parent.st_mode & 0o022)
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and parent.st_gid == 0 and not(parent.st_mode & 0o022)
             and list(DROPIN.parent.iterdir()) == [DROPIN], "foreign auditd override")
     require(sha(owned_file(HELPER, 0o755)) == state["helper_sha256"], "owned helper drift")
     require(sha(owned_file(DROPIN, 0o644)) == state["dropin_sha256"] == sha(DROPIN_BYTES), "owned override drift")
@@ -347,6 +347,45 @@ def mask_state():
     return True
 
 
+def finish_masked_cleanup(data, state, check):
+    """Resume only the empty owned drop-in directory after guarded rollback.
+
+    The same safe layout can arise late in an interrupted activation. Never
+    start a service, change kernel policy, or remove an unknown file here.
+    """
+    require(mask_state(), "incomplete rollback requires exact mask")
+    status = kernel()
+    require(status["pid"] == 0 and status["enabled"] == data["initial_enabled"]
+            and status["failure"] == data["initial_failure"] and not canonical_rules(),
+            "incomplete rollback kernel baseline changed")
+    require(run("systemctl", "show", "auditd.service", "-p", "ActiveState", "--value") in ("inactive", "failed"),
+            "incomplete rollback service not stopped")
+    parent = DROPIN.parent.lstat()
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and parent.st_gid == 0
+            and not(parent.st_mode & 0o022) and not list(DROPIN.parent.iterdir()),
+            "foreign auditd override")
+    if os.path.lexists(HELPER):
+        require(sha(owned_file(HELPER, 0o755)) == state["helper_sha256"], "owned helper drift")
+    require(sha(CONFIG.read_bytes()) == state["config_sha256"], "audit config drift")
+    if check:
+        print(json.dumps({"changed": False, "plan": "rollback_cleanup", "owned_rules": 0}))
+        return
+    if os.path.lexists(HELPER):
+        HELPER.unlink()
+        fsync_dir(HELPER.parent)
+    # Reload before removing the last directory, so another interruption
+    # remains distinguishable from a completed, reloaded rollback.
+    run("systemctl", "daemon-reload")
+    if run("systemctl", "show", "auditd.service", "-p", "ActiveState", "--value") == "failed":
+        run("systemctl", "reset-failed", "auditd.service")
+    require(run("systemctl", "show", "auditd.service", "-p", "ActiveState", "--value") == "inactive",
+            "rollback did not make service inactive")
+    require(mask_state() and not list(DROPIN.parent.iterdir()), "incomplete rollback layout changed")
+    DROPIN.parent.rmdir()
+    fsync_dir(DROPIN.parent.parent)
+    print(json.dumps({"changed": True, "active": False, "logs_preserved": True}))
+
+
 def rollback(check):
     data = marker()
     state = owned_state(data)
@@ -359,12 +398,17 @@ def rollback(check):
                 "terminal service not inactive")
         print(json.dumps({"changed": False, "active": False, "logs_preserved": True}))
         return
+    if os.path.lexists(DROPIN.parent) and not os.path.lexists(DROPIN):
+        finish_masked_cleanup(data, state, check)
+        return
     verify_owned_unit(state)
     # Both check and apply validate the mask BEFORE any policy or unit change.
     masked = mask_state()
     current = canonical_rules()
     require(current <= expected(), "external rules present; cannot stop shared daemon")
     status = kernel()
+    require(status["failure"] == data["initial_failure"], "kernel failure baseline changed")
+    require(sha(CONFIG.read_bytes()) == state["config_sha256"], "audit config drift")
     if masked:
         require(status["pid"] == 0, "masked service has an audit daemon; console review")
         require(run("systemctl", "show", "auditd.service", "-p", "ActiveState", "--value") in ("inactive", "failed"),
@@ -394,17 +438,9 @@ def rollback(check):
     fsync_dir(MASK.parent)
     DROPIN.unlink()
     fsync_dir(DROPIN.parent)
-    HELPER.unlink()
-    fsync_dir(HELPER.parent)
-    DROPIN.parent.rmdir()
-    fsync_dir(DROPIN.parent.parent)
-    run("systemctl", "daemon-reload")
-    if run("systemctl", "show", "auditd.service", "-p", "ActiveState", "--value") == "failed":
-        run("systemctl", "reset-failed", "auditd.service")
-    require(run("systemctl", "show", "auditd.service", "-p", "ActiveState", "--value") == "inactive",
-            "rollback did not make service inactive")
-    # state and original logs deliberately retained, no silent re-activation.
-    print(json.dumps({"changed": True, "active": False, "logs_preserved": True}))
+    # Keep the exact empty directory until systemd is reloaded; interruptions
+    # at every cleanup boundary can now use the same guarded resume path.
+    finish_masked_cleanup(data, state, False)
 
 
 def main():
