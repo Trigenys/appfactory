@@ -132,7 +132,8 @@ is published atomically only after the exact installed versions, clean dpkg,
 hold, unchanged kernel baseline, effective inactive mask and absence of the
 temporary startup guard have been verified. The affected filesystems and marker
 file/directory are synced before success. This does not prove hardware power-loss
-durability; the independent VM power-cut test remains required.
+durability on the production disk; qualify with independent VM power cuts before
+production and retain this limitation even after lab qualification.
 
 If installation completed but the marker is missing or empty, use the separate
 `playbooks/recover-auditd-install.yml` with the same private inventory and exact
@@ -169,3 +170,118 @@ mask only with no active audit daemon and no foreign policy. The mask remains
 in place throughout. Foreign masks/units are refused before touching any rules.
 Other incomplete or mismatched ownership state requires console review; do not
 remove evidence to bypass guards.
+
+## Console recovery for partially written activation or rollback artifacts
+
+The helper intentionally refuses incomplete or foreign ownership layouts. In
+particular, `foreign auditd override` can mean an empty directory created by
+this transaction, not necessarily an external override. Do not interpret the
+message alone as evidence of an intrusion. The following are conservative
+manual recovery decision points, not an automatically qualified repair.
+Rehearse the applicable repair on a disposable VM before using it on production.
+
+From the tested console, with no concurrent Ansible, auditd or package
+operation, first preserve a private root-only copy of the transaction directory,
+audit configuration, unit/drop-in/helper metadata and any audit logs; record
+hashes and timestamps locally. Inspect symlinks with lstat/readlink, not by
+following them. Confirm all of the following before any filesystem repair:
+
+- The sealed install plan and installed marker belong to this transaction.
+  Compare the reviewed package version, digest and original kernel baseline.
+- The exact local mask points to `/dev/null`, systemd reports masked and inactive
+  (MainPID 0), and no enablement or additional runtime/vendor override exists
+  beyond the reviewed stock unit and any exact owned artifact.
+- `auditctl -s` has PID 0, enabled and failure match the original private
+  baseline, and `auditctl -l` has no rules. If not, stop; this procedure is
+  not a way to clear rules or stop another daemon.
+- Remaining files have expected root ownership, mode, type and link count.
+  Verify any complete helper against the exact reviewed source and
+  `rules.json` hash, the drop-in against `DROPIN_BYTES` in that helper and
+  the state hash, and the configuration against the recorded before/after
+  hashes. No unexpected entry or symlink is acceptable.
+
+Classify the interruption before requesting a separate repair approval:
+
+1. **Early activation, before the complete original config backup.** The
+   ownership state or backup may be absent, empty or incomplete. If there
+   are no helper/drop-in artifacts and the unchanged config and install
+   baseline can independently be proven, keep the mask and preserve every
+   partial file. When a valid `rules.json` exists, a missing/incomplete
+   backup may only be restored from independently verified original bytes
+   matching `config_before_sha256`; archive the incomplete file first,
+   write the verified backup as root:root 0600 and fsync file and parent.
+   A missing/corrupt state or unprovable original config is not permission
+   to invent either file. Escalate for a separately reviewed fresh
+   transaction/recovery plan; do not retry activation over partial state.
+2. **Activation between helper creation and completed drop-in.** A helper
+   or its drop-in directory can be only partly present. Do not create a
+   missing executable or drop-in merely to satisfy the rollback guard.
+   If the state and backup are valid and the mask, kernel and unit checks
+   above hold, separately review removal of only demonstrably owned
+   remaining activation artifacts, retaining the configuration, backup,
+   state, logs and package. A partial file without independently established
+   provenance is a stop condition, not permission to remove it.
+3. **Rollback after removal of the drop-in but before removal of its
+   directory.** Under the same verified masked, inactive, empty-policy
+   baseline, review removal of only the remaining exact owned helper (if
+   present) and the exact empty drop-in directory. Never recursively remove
+   the directory; if it has any unexpected entry, stop. Preserve the state,
+   backup, hardened log policy and logs.
+
+For approved cleanup in cases 2–3, remove only individually verified paths
+and fsync affected parent directories; reload systemd while the verified
+mask remains intact. Confirm the mask, inactive service, original kernel
+baseline and no rules again. With valid `rules.json` and original config
+backup and neither helper nor drop-in directory present, run the existing
+rollback playbook in check mode, then separately approved apply; the expected
+terminal replay is no change. If the check refuses, stop and retain evidence.
+No global audit rule changes, package purge, log deletion, unmask, or creation
+of fabricated markers is authorized by this section.
+
+## A damaged temporary package startup guard
+
+A power cut can leave `/usr/sbin/policy-rc.d` zero-length, even if it has
+executable mode. Do not assume an empty executable denies service starts:
+the documented denial status is 101, and empty-file behavior was not tested.
+See https://manpages.debian.org/trixie/init-system-helpers/invoke-rc.d.8.en.html.
+The auditd mask is an independent safeguard, not protection for other services.
+
+Keep the mask and suspend all package operations. Preserve the guard's
+metadata and bytes and verify that it was absent before the sealed
+transaction, belongs exclusively to the interrupted install, and is not a
+symlink or replacement for an unrelated policy. An empty file alone cannot
+establish ownership. If provenance is established, a separately reviewed
+console repair may restore the exact temporary guard bytes and permissions
+from the pinned Ansible module (not guessed content), fsync file and parent,
+and verify the guard returns 101 in a disposable test before resuming the
+approved exact pending-package repair above. If provenance is uncertain,
+stop for review; never overwrite/delete an unknown policy. After clean dpkg,
+remove only the verified transaction guard, sync the directory, recheck the
+mask, package hold and kernel baseline, then use the sealed-plan recovery
+playbook. This damaged-guard repair has not been qualified on a live host.
+
+## Production admission (read-only before D1)
+
+Use the exact qualified code, pinned Ansible environment and reviewed private
+inventory. No live results, addresses, raw logs or private variables belong
+in source control or PR comments.
+
+- Verify the provider console independently of SSH; log in as the authorized
+  operator and confirm sudo access. Keep SSH open. Do not reboot or stop SSH
+  on production for this test.
+- Confirm Ubuntu 24.04 amd64, independent kernel (not a container), healthy
+  existing SSH/CrowdSec/monitoring, no failed units, adequate disk and memory,
+  synchronized time and no concurrent apt/dpkg operation. Verify clean dpkg
+  and the absence of all paths rejected by the install playbook, including
+  `policy-rc.d` (even an empty file or dangling symlink).
+- From the exact signed package archive, use the read-only `auditctl -s` and
+  `-l` preflight described above. Verify no daemon/rules and record actual
+  enabled/failure values; do not infer them from the VM.
+- Review APT candidate and exact simulation locally, then run D1 `--check`
+  only with `auditd_install_approved: false`. Bind the **production** digest
+  to the private vars file; do not reuse a lab digest or package count.
+- Return only a private go/no-go summary to the owner. Separate explicit D1
+  approval is required before removing `--check`. After D1 confirm the
+  package is held, correctly masked with PID 0 and no rules, and D1 marker
+  and seal are intact. D2 has its own simulation and owner approval; neither
+  lab qualification nor production preflight grants permission to activate.
