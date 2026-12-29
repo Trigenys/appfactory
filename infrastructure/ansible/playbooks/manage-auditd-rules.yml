@@ -14,7 +14,12 @@
           - ansible_user | default('') == 'trigenys-admin'
           - auditd_rules_action | default('') in ['activate', 'rollback']
           - auditd_rules_review_approved | default(false) | bool
-          - auditd_console_verified | default(false) | bool
+          - >-
+            (auditd_console_verified | default(false) | bool) or
+            (auditd_target_kind | default('') == 'production' and
+             (auditd_d2_owner_risk_accepted | default(false) | bool) and
+             (ansible_check_mode or auditd_rules_action == 'rollback' or
+              (auditd_d2_timer_armed | default(false) | bool)))
           - auditd_target_kind | default('') in ['disposable_lab', 'production']
           - auditd_target_kind == 'disposable_lab' or auditd_lab_qualified | default(false) | bool
           - auditd_maintenance_verified | default(false) | bool

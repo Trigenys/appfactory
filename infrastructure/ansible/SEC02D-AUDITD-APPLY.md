@@ -73,6 +73,8 @@ auditd_target_kind: disposable_lab
 auditd_rules_review_approved: false
 auditd_rules_apply_approved: false
 auditd_console_verified: false
+auditd_d2_owner_risk_accepted: false
+auditd_d2_timer_armed: false
 auditd_lab_qualified: false
 auditd_maintenance_verified: false
 ```
@@ -294,15 +296,29 @@ in source control or PR comments.
   and seal are intact. D2 has its own simulation and owner approval; neither
   lab qualification nor production preflight grants permission to activate.
 
-### Proposed timed rollback (not yet admitted)
+### D2 confirmed-commit admission alternative (production only)
 
-A persistent, independently executed confirmed-commit watchdog is a candidate
-alternative recovery control for D2 only. Until its source, unit/timer lifecycle,
-confirmation authorization, locking and reboot/expiry tests are reviewed and
-qualified with the exact helper, the existing console gate is unchanged. Do not
-set console verification true merely because a timer exists. D1 and its sealed
-install-ownership recovery may use the owner risk exception below. A timer
-cannot restore network/firewall reachability or repair a damaged package database.
+The default tested-console route remains available. Without a tested console,
+a production owner may accept the residual risk of D2 explicitly using
+`auditd_d2_owner_risk_accepted: true` while keeping
+`auditd_console_verified: false`. For an actual activation, the operator's
+production wrapper must also set `auditd_d2_timer_armed: true` only after
+verifying the independently qualified persistent confirmed-commit timer is
+enabled, active and unexpired for the exact helper, before invoking the
+playbook. These are truthful operator attestations, not a timer installed or
+verified by Ansible. Use the single activation/rollback serialization and
+post-activation fresh SSH confirmation from the qualified wrapper. If the
+timer is absent or expired, do not activate. The 15-minute deadline remains
+independent of Ansible and the management connection.
+
+Check mode (including activation simulation) and rollback do not require an
+armed timer; without console they still require the production D2 risk
+acceptance. This allows recovery even after the timer has fired or been
+removed. All existing target, lab qualification, review, maintenance and
+separate apply approval requirements remain unchanged. The no-console
+alternative is not available for disposable lab inventory and is not satisfied
+by D1 risk flags. The timer does not repair general network/firewall failure
+or a damaged package database.
 
 ### D1-only exception to prior console login
 
@@ -328,8 +344,8 @@ administrative connection remains, the same exception may be used in
 `recover-auditd-install.yml` with its separate review, check and recovery apply
 approval. It does not create access if SSH is lost and does not authorize
 package repair automatically. Neither these flags nor D1 approval authorize D2
-or D2 rollback. D2's console gate remains unchanged pending independent
-qualification of its timed recovery.
+or D2 rollback. D2 requires its own console or the separately qualified
+confirmed-commit admission alternative above.
 
 ### Configuration drift during rollback
 

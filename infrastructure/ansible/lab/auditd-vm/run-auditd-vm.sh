@@ -163,6 +163,20 @@ if play manage-auditd-rules --check -e @"$tmp/rules.yml" \
     -e '{"auditd_target_kind":"production","auditd_lab_qualified":true,"auditd_console_verified":false,"auditd_d1_console_exception_approved":true,"auditd_d1_owner_risk_accepted":true,"auditd_rules_action":"activate"}'; then exit 1; fi
 
 
+# Exercise D2's production admission branch on the disposable local inventory.
+# Never fake an armed timer for an activation apply.
+phase=d2-admission
+d2_exception='{"auditd_target_kind":"production","auditd_lab_qualified":true,"auditd_console_verified":false,"auditd_d2_owner_risk_accepted":true,"auditd_d2_timer_armed":false}'
+play manage-auditd-rules --check -e @"$tmp/rules.yml" -e "$d2_exception" -e auditd_rules_action=activate
+if play manage-auditd-rules -e @"$tmp/rules.yml" -e "$d2_exception" -e auditd_rules_action=activate; then exit 1; fi
+if play manage-auditd-rules --check -e @"$tmp/rules.yml" -e "$d2_exception" \
+    -e '{"auditd_d2_owner_risk_accepted":false,"auditd_d2_timer_armed":true}' -e auditd_rules_action=activate; then exit 1; fi
+if play manage-auditd-rules --check -e @"$tmp/rules.yml" -e "$d2_exception" \
+    -e '{"auditd_target_kind":"disposable_lab"}' -e auditd_rules_action=activate; then exit 1; fi
+sudo -n test ! -e /var/lib/trigenys-sec02d/rules.json
+[[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
+echo 'PASS: D2 check exception without timer, unarmed activation and unapproved/lab exceptions refused'
+
 # Run the regression unit tests without touching kernel state.
 python3 tools/test_auditd_owned_rules.py
 if [[ ${1:-normal} == interrupted ]]; then
@@ -315,10 +329,10 @@ phase=rollback-check
 # Benign configuration drift is not ownership drift; preserve exact bytes.
 printf '\n# disposable VM rollback drift fixture\n' | sudo -n tee -a /etc/audit/auditd.conf >/dev/null
 drift_hash=$(sudo -n sha256sum /etc/audit/auditd.conf)
-play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
+play manage-auditd-rules --check -e @"$tmp/rules.yml" -e "$d2_exception" -e auditd_rules_action=rollback
 [[ $(sudo -n /usr/sbin/auditctl -l | sort) == "$expected" ]]
 phase=rollback-apply
-play manage-auditd-rules -e @"$tmp/rules.yml" -e auditd_rules_action=rollback
+play manage-auditd-rules -e @"$tmp/rules.yml" -e "$d2_exception" -e auditd_rules_action=rollback
 [[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
 [[ $(sudo -n systemctl is-active auditd.service || true) == inactive ]]
 final=$(sudo -n /usr/sbin/auditctl -s)
