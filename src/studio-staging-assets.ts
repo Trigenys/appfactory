@@ -12,7 +12,10 @@ const TYPES:Readonly<Record<string,string>>=Object.freeze({
   css:"text/css; charset=utf-8",woff2:"font/woff2",png:"image/png",
   webp:"image/webp",jpg:"image/jpeg",jpeg:"image/jpeg",ico:"image/x-icon",
 });
-const fail=():never=>{throw Error("STUDIO_RELEASE_ASSETS_UNQUALIFIED");};
+const REFUSED="STUDIO_RELEASE_ASSETS_UNQUALIFIED";
+const fail=():never=>{throw Error(REFUSED);};
+/** Where the exchange stopped: fixed names and numbers only, never a provider value. */
+const refuse=(at:string):never=>{throw Error(REFUSED+"_"+at);};
 const ensure=(value:unknown)=>{if(!value)fail();};
 const record=(v:unknown):Record<string,unknown>=>{
   if(!v||typeof v!=="object"||Array.isArray(v))return fail();
@@ -52,7 +55,8 @@ export async function planStudioAssets(pkg:StudioReleasePackage){
 }
 
 function parseBuckets(raw:unknown,known:ReadonlyMap<string,Asset>):string[][]{
-  if(!Array.isArray(raw)||raw.length>MAX_BUCKETS) return fail();
+  if(!Array.isArray(raw)||raw.length>MAX_BUCKETS)
+    return refuse(Array.isArray(raw)?"BUCKETS_"+raw.length:"BUCKETS_SHAPE");
   const used=new Set<string>();
   const result:string[][]=[];
   for(const bucket of raw){
@@ -66,8 +70,8 @@ function parseBuckets(raw:unknown,known:ReadonlyMap<string,Asset>):string[][]{
   }
   return result;
 }
-async function responseResult(response:Response,expected:number){
-  ensure(response.status===expected&&response.body!==null);
+async function responseBody(response:Response,expected:readonly number[],at:string){
+  if(!expected.includes(response.status)||response.body===null)return refuse(at+"_HTTP_"+response.status);
   const reader=response.body!.getReader();
   const decoder=new TextDecoder("utf-8",{fatal:true});
   let size=0,raw="";
@@ -81,8 +85,8 @@ async function responseResult(response:Response,expected:number){
     raw+=decoder.decode();
   }finally{await reader.cancel().catch(()=>undefined);reader.releaseLock();}
   const parsed=record(JSON.parse(raw));
-  ensure(parsed.success===true);
-  return record(parsed.result);
+  if(parsed.success!==true)return refuse(at+"_NOT_SUCCESSFUL");
+  return parsed;
 }
 function token(value:unknown):string{
   if(typeof value!=="string"||value.length>16384||
@@ -97,14 +101,16 @@ function token(value:unknown):string{
 export async function uploadStudioAssets(pkg:StudioReleasePackage,env:{
   accountId:string;apiToken:string;fetcher:typeof fetch;
 }){
+  let at="PLAN";
   try{
     ensure(/^[a-f0-9]{32}$/.test(env.accountId)&&env.apiToken.length>0);
     const plan=await planStudioAssets(pkg);
     const base="https://api.cloudflare.com/client/v4/accounts/"+env.accountId+"/workers";
-    const session=await responseResult(await env.fetcher(base+"/scripts/"+WORKER+"/assets-upload-session",{
+    at="SESSION";
+    const session=record((await responseBody(await env.fetcher(base+"/scripts/"+WORKER+"/assets-upload-session",{
       method:"POST",headers:{authorization:"Bearer "+env.apiToken,"content-type":"application/json"},
       body:JSON.stringify({manifest:plan.manifest}),redirect:"manual",signal:AbortSignal.timeout(20000)
-    }),200);
+    }),[200,201],at)).result);
     const buckets=parseBuckets(session.buckets,plan.byHash);
     const uploadJwt=token(session.jwt);
     let completion=buckets.length===0?uploadJwt:undefined;
@@ -115,13 +121,21 @@ export async function uploadStudioAssets(pkg:StudioReleasePackage,env:{
         body.append(hash,new Blob([asset.encoded],{type:asset.mime}),hash);
       }
       const last=i===buckets.length-1;
-      const result=await responseResult(await env.fetcher(base+"/assets/upload?base64=true",{
+      // Provider contract: 202 with an empty result for every bucket but the last,
+      // then 201 with the completion token.
+      at="BUCKET_"+(i+1)+"_OF_"+buckets.length;
+      const uploaded=await responseBody(await env.fetcher(base+"/assets/upload?base64=true",{
         method:"POST",headers:{authorization:"Bearer "+uploadJwt},body,
         redirect:"manual",signal:AbortSignal.timeout(30000)
-      }),last?201:200);
-      if(last)completion=token(result.jwt);
+      }),last?[201]:[200,202],at);
+      if(last)completion=token(record(uploaded.result).jwt);
     }
     if(!completion)return fail();
     return {completion,assetCount:Object.keys(plan.manifest).length,bytes:plan.total};
-  }catch{throw Error("STUDIO_RELEASE_ASSETS_UNQUALIFIED");}
+  }catch(error){
+    const {name,message}=error as {name?:unknown;message?:unknown};
+    if(name==="TimeoutError")return refuse(at+"_TIMEOUT");
+    if(typeof message==="string"&&/^STUDIO_RELEASE_ASSETS_UNQUALIFIED_[A-Z0-9_]{1,60}$/.test(message))throw error;
+    return refuse(at);
+  }
 }

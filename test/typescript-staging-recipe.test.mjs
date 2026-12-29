@@ -391,7 +391,7 @@ test("Studio asset uploader follows fixed target, known buckets and final comple
     const hash=hashes[calls.length-2],part=init.body.get(hash);
     assert.equal(await part.text(),plan.byHash.get(hash).encoded);
     assert.equal(part.type,plan.byHash.get(hash).mime);
-    return Response.json({success:true,result:calls.length===3?{jwt:completionJwt}:{}},{status:calls.length===3?201:200});
+    return Response.json({success:true,result:calls.length===3?{jwt:completionJwt}:{}},{status:calls.length===3?201:202});
   };
   const result=await uploadStudioAssets(pkg,{accountId:"a".repeat(32),apiToken:"fixture-api",fetcher});
   assert.equal(result.completion,completionJwt);
@@ -409,6 +409,28 @@ test("asset uploader fails closed before content uploads for duplicate or foreig
   }
   const result=await uploadStudioAssets(pkg,{accountId:"a".repeat(32),apiToken:"fixture",fetcher:async()=>Response.json({success:true,result:{jwt:completionJwt,buckets:[]}})});
   assert.equal(result.completion,completionJwt);
+});
+test("asset uploader names the exchange that failed without exposing provider content",async()=>{
+  const pkg=assetPackage(),plan=await planStudioAssets(pkg),hashes=[...plan.byHash.keys()];
+  const env={accountId:"a".repeat(32),apiToken:"fixture"},secret="provider-secret-detail";
+  const session=buckets=>Response.json({success:true,result:{jwt:fixtureJwt,buckets}});
+  const timeout=()=>{throw new DOMException(secret,"TimeoutError");};
+  const cases=[
+    [[()=>Response.json({errors:[{message:secret}]},{status:403})],"SESSION_HTTP_403"],
+    [[()=>Response.json({success:false,errors:[{message:secret}]})],"SESSION_NOT_SUCCESSFUL"],
+    [[timeout],"SESSION_TIMEOUT"],
+    [[()=>session(Array.from({length:17},()=>[hashes[0]]))],"BUCKETS_17"],
+    [[()=>session([[hashes[0]],[hashes[1]]]),()=>Response.json({message:secret},{status:500})],"BUCKET_1_OF_2_HTTP_500"],
+    // The last bucket must carry the completion token: "accepted" is not complete.
+    [[()=>session([[hashes[0]]]),()=>Response.json({success:true,result:{}},{status:202})],"BUCKET_1_OF_1_HTTP_202"],
+    [[()=>session([[hashes[0]]]),()=>{throw Error(secret);}],"BUCKET_1_OF_1"],
+  ];
+  for(const [replies,at] of cases){
+    let calls=0;
+    await assert.rejects(uploadStudioAssets(pkg,{...env,fetcher:async()=>replies[calls++]()}),
+      error=>error.message==="STUDIO_RELEASE_ASSETS_UNQUALIFIED_"+at);
+    assert.equal(calls,replies.length);
+  }
 });
 test("asset uploader rejects redirects, uncertain completion and unsafe paths without retry",async()=>{
   const pkg=assetPackage(),plan=await planStudioAssets(pkg),hash=[...plan.byHash.keys()][0];
