@@ -30,14 +30,18 @@ cursor = string!(.__CURSOR)
 source_timestamp = parse_timestamp!(.timestamp, format: "%+")
 message = string!(.message)
 event_type = "ssh_other"
-if starts_with(message, "Accepted publickey ") {
+if starts_with(message, "Accepted password ") {
+  event_type = "ssh_auth_success_password"
+} else if match(message, r'^Accepted keyboard-interactive(?:/[^ ]+)? ') {
+  event_type = "ssh_auth_success_interactive"
+} else if starts_with(message, "Accepted ") {
   event_type = "ssh_auth_success"
-} else if starts_with(message, "Failed ") || starts_with(message, "Invalid user ") {
+} else if starts_with(message, "Failed ") || starts_with(message, "Invalid user ") || match(message, r'^(?:Connection (?:closed|reset) by|Disconnected from) authenticating user |^(?:error: )?maximum authentication attempts exceeded ') {
   event_type = "ssh_auth_failure"
 }
 observed_ip = ""
 if event_type != "ssh_other" {
-  parsed, err = parse_regex(message, r' from (?P<ip>[A-Fa-f0-9:.]{1,45}) port [0-9]{1,5}(?: |$)')
+  parsed, err = parse_regex(message, r'^.* (?P<ip>[A-Fa-f0-9:.]{2,45}) port [0-9]{1,5}(?: ssh2(?:: .*)?)?(?: \[preauth\])?$')
   if err == null {
     candidate = string!(parsed.ip)
     if is_ipv4(candidate) || is_ipv6(candidate) { observed_ip = candidate }
@@ -94,3 +98,8 @@ tls.verify_hostname = true
 request.timeout_secs = 30
 request.rate_limit_num = 30
 request.rate_limit_duration_secs = 60
+# Keep batches during credential/route mistakes and transient edge failures.
+# Malformed/oversized data (400/413) remains a permanent rejection.
+[sinks.forward.retry_strategy]
+type = "custom"
+status_codes = [401, 403, 404, 408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]

@@ -128,3 +128,17 @@ test("batch and body bounds, no partial write on malformed final record", async 
   assert.equal((await send(line, { headers: { "content-encoding": "gzip" } })).status, 415);
   assert.equal(bucket.puts, 0);
 });
+
+test("password and interactive successes retain distinct event types", async () => {
+  const { bucket, send } = setup();
+  const events = [
+    fixture({ event_type: "ssh_auth_success_password" }),
+    fixture({ event_id: "c".repeat(64), event_type: "ssh_auth_success_interactive", observed_ip: "2001:db8::21" })
+  ];
+  assert.equal((await send(events.map(x => JSON.stringify(x)).join("\n"))).status, 204);
+  const stored = JSON.parse(new TextDecoder().decode([...bucket.objects.values()][0].bytes).split("\n")[0]);
+  assert.equal(stored.event_type, "ssh_auth_success_password");
+  assert.equal(stored.observed_ip, "192.0.2.10");
+  const second = JSON.parse(new TextDecoder().decode([...bucket.objects.values()][0].bytes).split("\n")[1]);
+  assert.equal(second.event_type, "ssh_auth_success_interactive");
+});

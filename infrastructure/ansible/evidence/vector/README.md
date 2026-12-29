@@ -22,6 +22,16 @@ mTLS receiver files are retained for optional lab use; see the earlier design in
   schema, server-side source identity check, canonical re-encoding, body and event
   bounds; reject entire invalid batch without a write. No raw body, token, IP,
   source identifier or storage key in responses or application logs.
+- SSH event types distinguish password and keyboard-interactive success
+  (`ssh_auth_success_password`, `ssh_auth_success_interactive`) from generic
+  successful authentication. These are high-priority alert candidates on an
+  intentionally key-only server; interactive authentication can also involve
+  MFA, so retain its separate type. The Worker stores the types but does not
+  itself send notifications. SSH failure includes authenticating-user
+  connection close/reset/disconnect and maximum-attempt messages. The sender
+  extracts the terminal endpoint from recognized SSH log syntax, not a
+  username-controlled embedded endpoint; unrecognized suffixes yield an empty
+  IP. An IP remains a network observation, not attribution to an individual.
 - One content-addressed JSONL object per canonical batch:
   `evidence/v1/<source-id>/<sha256>.jsonl`. R2 conditional create with
   `If-None-Match: *` and SHA-256 upload verification; independent R2 upload
@@ -48,11 +58,22 @@ mTLS receiver files are retained for optional lab use; see the earlier design in
 - Vector uses the existing 512 MiB disk buffer with blocking backpressure.
   Startup healthcheck is disabled so outages do not prevent local buffering.
   Only a verified fresh heartbeat/receipt demonstrates end-to-end health.
-  503 and transport errors should retry; permanent 4xx (bad auth/schema) can
-  cause Vector to reject/discard a batch: alert on delivery errors and reconcile
-  gaps before calling the pipeline healthy. Disk sync/rotation and compromise
-  can still lose events; no guarantee of complete capture. Current-boot journal
-  only. Heartbeat is not sequence proof. Do not feed IRO admission from this MVP.
+  The explicit custom retry strategy retains batches for 401, 403, 404 and
+  the configured transient HTTP codes, including Cloudflare edge failures.
+  Correct credentials/URL promptly; pending batches remain bounded by the
+  disk spool and journal retention. HTTP 400 (schema) and 413 (body limit)
+  are permanent rejections, as are other unlisted status codes (e.g. 405/415);
+  Vector may discard such batches. Alert on delivery errors and reconcile gaps;
+  never claim lossless transport. Disk sync/rotation and source compromise can
+  still lose or falsify events. Heartbeat is not sequence proof.
+  Keep `current_boot_only = true`: false is rejected at runtime by Vector on
+  systemd 250–257, including Ubuntu 24.04 (255), even though
+  `vector validate --no-environment` can succeed. Verify the service remains
+  active after startup and a fresh heartbeat arrives. Lines written after Vector
+  stops and before a subsequent system reboot may never be ingested; preserve
+  the local journal separately. After relaunch, events may be duplicated across
+  differently batched objects: deduplicate by source_id + event_id at read time.
+  Do not feed IRO admission from this MVP.
 
 ## Lab and qualification (no automatic deployment)
 
@@ -85,7 +106,8 @@ mTLS receiver files are retained for optional lab use; see the earlier design in
    receipt/locked duplicate. Simulate lost response, endpoint unavailable,
    restored endpoint and spool recovery; confirm no new inbound socket.
    Test wrong token and invalid schema on synthetic batches only, observing
-   permanent error alerts and documented loss behavior. Test concurrent
+   retry and recovery for bad credentials/route, and permanent 400/413 rejection
+   alerts and documented loss behavior. Test concurrent
    duplicate and actual locked-object behavior. Verify retrieval with
    independently scoped custodian credentials, not the sender token.
 5. Independently monitor last receipt/heartbeat (stale >300 seconds),
