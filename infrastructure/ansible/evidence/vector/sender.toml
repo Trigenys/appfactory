@@ -69,19 +69,28 @@ if !match(source_id, r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') { abort }
 }
 '''
 
+# One-way HTTPS ingestion; the Worker returns 2xx only after R2 commit.
 [sinks.forward]
-type = "vector"
+type = "http"
 inputs = ["ssh_allowlist", "heartbeat_allowlist"]
-address = "${SECOPS_COLLECTOR_URL:?private collector HTTPS URL required}"
+uri = "${SECOPS_COLLECTOR_URL:?private Worker HTTPS ingestion URL required}"
+method = "post"
+auth.strategy = "bearer"
+auth.token = "${SECOPS_INGEST_TOKEN:?private dedicated ingestion token required}"
+encoding.codec = "json"
+framing.method = "newline_delimited"
+compression = "none"
 batch.max_events = 100
-healthcheck.enabled = true
+batch.max_bytes = 32768
+batch.timeout_secs = 10
+# Allow local buffering even when the independent endpoint is down at startup.
+healthcheck.enabled = false
 acknowledgements.enabled = true
 buffer.type = "disk"
 buffer.max_size = 536870912
 buffer.when_full = "block"
-tls.enabled = true
 tls.verify_certificate = true
 tls.verify_hostname = true
-tls.ca_file = "/etc/trigenys-vector-sender/ca.pem"
-tls.crt_file = "/etc/trigenys-vector-sender/source.pem"
-tls.key_file = "/etc/trigenys-vector-sender/source.key"
+request.timeout_secs = 30
+request.rate_limit_num = 30
+request.rate_limit_duration_secs = 60

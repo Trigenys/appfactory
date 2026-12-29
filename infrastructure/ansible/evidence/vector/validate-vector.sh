@@ -17,7 +17,8 @@ run() {
     --env VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION=true \
     --env SECOPS_SOURCE_ID=synthetic-ci \
     --env SECOPS_EXPECTED_SOURCE_ID=synthetic-ci \
-    --env SECOPS_COLLECTOR_URL=https://collector.invalid:6000 \
+    --env SECOPS_COLLECTOR_URL=https://collector.invalid/v1/ingest \
+    --env SECOPS_INGEST_TOKEN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
     --env SECOPS_BIND_ADDRESS=127.0.0.1:6000 \
     --mount "type=bind,src=$PWD,dst=/candidate,readonly" \
     --mount "type=bind,src=$work,dst=/fixtures,readonly" \
@@ -31,4 +32,4 @@ run validate --no-environment /candidate/sender.toml
 run validate --no-environment /candidate/receiver.toml
 run test /fixtures/sender-with-tests.toml
 run test /fixtures/receiver-with-tests.toml
-printf '%s\n' 'Vector candidate compiles and synthetic transform tests passed; no native journal, mTLS delivery or durable receipt was exercised.'
+printf '%s\n' 'Vector candidate compiles and synthetic transform tests passed; no native journal, HTTPS delivery or durable receipt was exercised.'

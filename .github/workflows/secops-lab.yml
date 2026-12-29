@@ -136,3 +136,17 @@ jobs:
           image='timberio/vector:0.64.0-debian@sha256:7082f74b3b403057f75fdde4233a61e91c665b3c94106cd1792b86c2a5042a63'
           docker pull --platform linux/amd64 "$image"
           bash infrastructure/ansible/evidence/vector/validate-vector.sh "$image"
+
+  worker-evidence:
+    name: Lab / Worker R2 ingestion contract (offline)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test ingestion, auth, bounded schema, retry and storage failure
+        run: node --test infrastructure/ansible/evidence/vector/worker.test.mjs

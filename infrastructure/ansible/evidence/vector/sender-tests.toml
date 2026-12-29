@@ -18,6 +18,7 @@ assert_eq!(.event_type, "ssh_auth_success")
 assert_eq!(.observed_ip, "192.0.2.10")
 assert_eq!(.event_id, sha2("synthetic-cursor-A", variant: "SHA-256"))
 assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
 assert!(!exists(.__CURSOR))
 '''
 
@@ -38,6 +39,7 @@ source = '''
 assert_eq!(.event_type, "ssh_auth_failure")
 assert_eq!(.observed_ip, "2001:db8::44")
 assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
 '''
 
 [[tests]]
@@ -57,6 +59,7 @@ source = '''
 assert_eq!(.event_type, "ssh_other")
 assert_eq!(.observed_ip, "")
 assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
 '''
 
 [[tests]]
@@ -76,4 +79,5 @@ assert_eq!(.event_type, "heartbeat")
 assert_eq!(.observed_ip, "")
 assert!(match(string!(.event_id), r'^[0-9a-f]{64}$'))
 assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
 '''
