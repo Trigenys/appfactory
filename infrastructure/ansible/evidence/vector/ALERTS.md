@@ -112,9 +112,21 @@ R2 event rule.
 
 ## 2b. Queue watch (candidate, not enabled)
 
-`queue-watch.mjs` is a cron-only Worker, every 5 minutes, independent of Notify.
-It reads the metrics of the queues through producer bindings and pings its own
-Healthchecks check. It never sends to, reads or purges a queue.
+`queue-watch.mjs` is independent of Notify. It reads the metrics of the queues
+through producer bindings and pings its own Healthchecks check. It never sends to,
+reads or purges a queue.
+
+It runs inside the presence Worker: deploy `presence-worker.mjs` (from
+`presence-worker.wrangler.example.json`) instead of `heartbeat-observer.mjs` alone.
+The presence queue wakes it about every minute, so no cron trigger is used.
+
+- Isolation: presence messages are pinged and settled first. The watch then runs at
+  most every 4 minutes per isolate, for at most 10 seconds, and its errors are caught.
+  It cannot block or replay a presence signal. The two ping URLs must differ,
+  otherwise the watch refuses to run.
+- When nothing reaches the presence queue, the watch does not run either: both
+  external checks expire and both must alert. A stopped source therefore also raises
+  the queue alert; look at the presence check first.
 
 - `QUEUE_WATCH_DEAD`: comma-separated binding names of every DLQ, including the
   heartbeat one. `QUEUE_WATCH_LIVE`: binding names of the object, dispatch and
@@ -127,10 +139,10 @@ Healthchecks check. It never sends to, reads or purges a queue.
   expired DLQ message empties the queue: a recovered check does not prove that
   the alert was handled.
 - A producer binding technically allows sending. Audit deployment privileges.
-- Check first that a cron trigger is available: the free plan allows five per
-  account. Above that, the deployment uploads the Worker but fails with code 10072
-  and the watch never runs. Start its external check only after one scheduled run
-  has been observed.
+- Start its external check only after one successful run has been observed.
+- Alternative: `queue-watch.mjs` alone on a cron trigger. The free plan allows five
+  per account; above that, the deployment uploads the Worker but fails with code
+  10072 and the watch never runs.
 - Real queue metrics (disposable queues): a message waiting for a retry is counted
   with its first write time, and a dead-lettered message was counted about ten
   seconds after its transfer. Use these metrics, not a live log tail, to prove

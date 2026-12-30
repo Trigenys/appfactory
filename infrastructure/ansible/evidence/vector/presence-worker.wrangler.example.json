@@ -1,0 +1,28 @@
+{
+  "name": "REPLACE-presence",
+  "main": "presence-worker.mjs",
+  "compatibility_date": "2026-12-29",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "r2_buckets": [{ "binding": "EVIDENCE", "bucket_name": "REPLACE-evidence" }],
+  "vars": {
+    "SECOPS_SOURCE_ID": "REPLACE-source",
+    "SECOPS_BUCKET_NAME": "REPLACE-evidence",
+    "QUEUE_WATCH_DEAD": "PRESENCE_DLQ,LOGIN_DLQ,DISPATCH_DLQ",
+    "QUEUE_WATCH_LIVE": "PRESENCE,LOGIN,DISPATCH"
+  },
+  "queues": {
+    "producers": [
+      { "binding": "PRESENCE", "queue": "REPLACE-presence" },
+      { "binding": "PRESENCE_DLQ", "queue": "REPLACE-presence-dlq" },
+      { "binding": "LOGIN", "queue": "REPLACE-login" },
+      { "binding": "LOGIN_DLQ", "queue": "REPLACE-login-dlq" },
+      { "binding": "DISPATCH", "queue": "REPLACE-dispatch" },
+      { "binding": "DISPATCH_DLQ", "queue": "REPLACE-dispatch-dlq" }
+    ],
+    "consumers": [
+      { "queue": "REPLACE-presence", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 5, "dead_letter_queue": "REPLACE-presence-dlq" }
+    ]
+  }
+}

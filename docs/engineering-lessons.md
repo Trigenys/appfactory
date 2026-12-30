@@ -205,6 +205,6 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 
 **Root cause:** the candidate shipped code without a Worker configuration, so the existing blueprint guard did not cover it. Account limits were not checked.
 
-**Resolution:** with the flag, the waiting alerts were delivered on their third attempt, none lost. The cron limit is a documented precondition; the watch still needs a trigger.
+**Resolution:** with the flag, the waiting alerts were delivered on their third attempt, none lost. The watch now runs inside the presence Worker, after the presence messages are settled, so it needs no cron trigger.
 
 **Prevention:** `login-observer.wrangler.example.json` carries the flag and `login-observer.test.mjs` fails without it. Any candidate Worker ships with a guarded example configuration and is tried once against the real platform.
