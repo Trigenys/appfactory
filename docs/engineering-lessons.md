@@ -2,6 +2,30 @@
 
 This file is the AppFactory-level RAIDER failure-memory log. Significant failures and near misses must produce a reusable prevention rule.
 
+## 2026-12-29 — Asset upload refused: an intermediate success status treated as a failure
+
+**Context:** the single approved Studio staging upload (run 52489569685) stopped at step `ASSETS` with `STUDIO_RELEASE_ASSETS_UNQUALIFIED`. No version was created, no traffic moved, and the D1 claim stayed in `recovery_required`.
+
+**Root cause (very likely, not proven):** Cloudflare answers 202 without a token to every asset batch except the last one, which answers 201 with the completion token. The uploader required 200 for the intermediate batches. The test fixture repeated the same wrong assumption, so the tests were green. The refusal carried one generic reason, so the run itself cannot tell this case from a refused session or an unexpected batch count.
+
+**Fix:** intermediate batches accept 200 or 202 and the last batch still requires 201 with its token. Each refusal now names the exchange that stopped (`SESSION_HTTP_403`, `BUCKET_1_OF_2_HTTP_500`, `BUCKETS_17`), with fixed names and numbers only, never provider content.
+
+**Prevention rule:** a fixture that simulates a provider takes its statuses and bodies from the provider specification, not from the code under test. A one-shot remote operation names the exchange that failed before it is allowed to run.
+
+**Generalized lesson:** a mock written from the implementation proves only that the code agrees with itself.
+
+## 2026-12-26 — One-shot Studio version refused without a cause: request budget, again
+
+**Context:** the single approved upload (run 52014868134) returned `STUDIO_FIRST_VERSION_UPLOAD_UNQUALIFIED` about 30 seconds after dispatch. No version, deployment or D1 claim was created. The read-only qualification of the same revision had just passed.
+
+**Root cause:** reproduced with the real code and live GitHub reads: the upload needs 67 outgoing requests before its D1 claim, the qualification 49. With a budget of 50 per invocation the upload stops while reading the database receipt, and the qualification passes. The account plan was not read directly, so the budget itself is inferred from this match and from earlier "Too many subrequests" errors on this Worker. The operator also mapped every unknown error to one generic code, which hid the step.
+
+**Fix:** the complete upload went from 142 requests without the duplicates, to 69 without the redundant checks, to 35 by keeping only the checks that decide whether a version may be created (measured with 16 asset buckets, 13 before the claim). It fits in one invocation, so an intermediate split across invocations was removed. Database, Hyperdrive, R2 and the full target inventory are now required before activation instead. main is compared by SHA at the start and right before the creation. Refusals now return `step` and an allowlisted `reason`.
+
+**Prevention rule:** a green read-only qualification does not prove that the longer execution path fits. Count the requests of the complete path before asking for a one-shot approval. For each check, name the write it protects: if it protects a later step, move it there and document it as required. Do this before splitting work across invocations; splitting alone raised the total to 217. Facts pinned to a commit are read once; a moving reference is compared by SHA at the start and right before the write it protects. A one-shot operation must report the step that refused. Guard: `test/typescript-staging-recipe.test.mjs`.
+
+**Generalized lesson:** measure the path that will really run, not its cheaper rehearsal; a masked error turns one failed attempt into an investigation.
+
 ## 2026-11-04 — Stronger control: one shared blueprint materializer
 
 **What happened:** after the desktop fix, `src/service-provisioning.ts` and `src/webapp-provisioning.ts` still posted one blob per file, the same latent Worker subrequest risk. Four copies of the materializer had drifted (inline content, binary lists, whitespace handling).
@@ -152,6 +176,18 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Prevention rule:** every Worker blueprint `wrangler.jsonc` must set `global_fetch_strictly_public` (or the service must use a service binding). Guard: `test/project-automation-blueprints.test.mjs` (`npm run test:project-blueprints`, CI) fails if a blueprint Worker config lacks the flag. Existing services generated before this change must be checked by hand: Entitlement (`Trigenys/entitlement-service`) has no flag yet.
 
 **Generalized lesson:** a platform behaviour that every service will meet belongs in the blueprint and its guard, not in each service's incident log.
+
+## 2026-12-26 — Studio qualification blocked by a new static directory
+
+**Context:** Studio qualification run [51983671627](https://github.com/Trigenys/trigenys-studio/actions/runs/51983671627) (attempts 1 and 2) failed on revision `7745c82` with `STUDIO_QUALIFICATION_BUILD_UNAVAILABLE` (HTTP 503), although the offline build and staging database evidence were both green.
+
+**Root cause:** Studio now ships `apps/web/dist/brand-logos/`. The archive reader and the asset planner each hold a fixed allowlist that did not include it. The deterministic refusal `STUDIO_RELEASE_PACKAGE_INVALID` is not a published phase code, so it surfaced as an "unavailable" 503 and looked transient.
+
+**Fix:** both allowlists admit `brand-logos/` with flat `svg`, `png` and `webp` files only. The directory is optional, so archives without it stay valid.
+
+**Prevention rule:** the two allowlists change together. Guard: `test/typescript-staging-recipe.test.mjs` runs the same logo archive through both, and refuses scripts, HTML, nested, hidden and traversal paths.
+
+**Generalized lesson:** a repeated `*_UNAVAILABLE` on the same revision is a deterministic refusal until proven otherwise; replay the real artifact locally instead of rerunning. The masked code itself is unchanged here.
 
 ## 2026-12-30 — Alerting candidates that passed their tests but could not alert
 

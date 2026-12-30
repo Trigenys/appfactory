@@ -10,6 +10,7 @@ import { authenticateStudioStagingMigration, validateStudioStagingMigrationInten
 import { issueDatabaseLease, DatabaseLeaseError } from "./database-lease";
 import { authenticateStudioBuildQualification,authenticateStudioFirstVersionUpload } from "./auth";
 import { executeApprovedStudioFirstVersion } from "./studio-first-version-operator";
+import { StudioFirstVersionRefusal } from "./studio-first-version-refusal";
 import { qualifyStudioStagingBuildFromGitHub } from "./studio-staging-build-reader";
 import { StudioQualificationPhaseError, prepareStudioStagingReadiness, prepareStudioStagingReleaseEvidence } from "./studio-staging-readiness";
 import { hasEmptyRequestBody } from "./empty-request-body";
@@ -1521,12 +1522,9 @@ export default {
         return receipt(await executeApprovedStudioFirstVersion(claims,env),200);
       }catch(error){
         if(error instanceof AuthenticationError)return receipt({error:error.code},error.status);
-        const code=error instanceof Error?error.message:"";
-        const allowed=new Set(["STUDIO_FIRST_VERSION_UPLOAD_DISABLED","STUDIO_FIRST_VERSION_APPROVAL_EXPIRED",
-          "STUDIO_FIRST_VERSION_APPROVAL_UNQUALIFIED","STUDIO_STAGING_REVISION_STALE",
-          "STUDIO_VERSION_RECOVERY_REQUIRED","STUDIO_VERSION_INTENT_CONFLICT",
-          "STUDIO_VERSION_COORDINATION_UNAVAILABLE","STUDIO_DB_RECEIPT_UNQUALIFIED"]);
-        return receipt({error:allowed.has(code)?code:"STUDIO_FIRST_VERSION_UPLOAD_UNQUALIFIED"},503);
+        if(error instanceof StudioFirstVersionRefusal)
+          return receipt({error:error.message,step:error.step,reason:error.reason},503);
+        return receipt({error:"STUDIO_FIRST_VERSION_UPLOAD_UNQUALIFIED"},503);
       }
     }
 

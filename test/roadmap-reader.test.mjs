@@ -247,13 +247,13 @@ test("unexpected trigger from workflow listing fails closed",async()=>{
 });
 
 
-function studioBuildFixture({grant=true,write=false,drift=false,foreign=false,badRedirect=false,wrongWorkflow=false,rerun=false,missing=false}={}){
+function studioBuildFixture({grant=true,write=false,drift=false,foreign=false,badRedirect=false,wrongWorkflow=false,foreignRun=false,missing=false,event="push",pullRequest=false}={}){
   const revision="a".repeat(40), repository={id:123,full_name:"Trigenys/trigenys-studio",default_branch:"main"};
   const path="/repos/"+repository.full_name;
   const bytes=new Uint8Array([1,2,3,4]);
-  const run={id:44,run_attempt:1,event:"push",head_sha:revision,head_branch:"main",path:".github/workflows/staging-build-evidence.yml",status:"completed",conclusion:"success",repository,head_repository:repository};
+  const run={id:44,run_attempt:1,event,head_sha:revision,head_branch:"main",path:".github/workflows/staging-build-evidence.yml",status:"completed",conclusion:"success",repository,head_repository:repository};
   const artifact={id:55,name:"studio-staging-build-44-1",size_in_bytes:bytes.length,expired:false,expires_at:"2026-12-11T00:00:00Z",digest:"sha256:"+"b".repeat(64),workflow_run:{id:44,repository_id:123,head_repository_id:foreign?999:123,head_sha:revision,head_branch:"main"}};
-  let heads=0,details=0;const calls=[];
+  let heads=0;const calls=[];
   const file=(contents,sha)=>response({type:"file",encoding:"base64",content:Buffer.from(contents).toString("base64"),sha});
   const fetcher=async(input,init={})=>{
     const url=new URL(String(input));calls.push({path:url.pathname,method:init.method??"GET",host:url.hostname});
@@ -281,10 +281,10 @@ function studioBuildFixture({grant=true,write=false,drift=false,foreign=false,ba
     }
     if(url.pathname===path+"/actions/workflows/staging-build-evidence.yml/runs"){
       assert.equal(url.searchParams.get("head_sha"),revision);assert.equal(url.searchParams.get("branch"),"main");assert.equal(url.searchParams.get("status"),"success");
-      const list=url.searchParams.get("event")==="push"&&!missing?[run]:[];
+      const list=missing?[]:[foreignRun?{...run,head_repository:{...repository,id:999}}:run];
+      if(pullRequest)list.unshift({...run,id:99,event:"pull_request"});
       return response({total_count:list.length,workflow_runs:list});
     }
-    if(url.pathname===path+"/actions/runs/44")return response({...run,run_attempt:rerun&&details++>0?2:1});
     if(url.pathname===path+"/actions/runs/44/artifacts"){
       assert.equal(url.searchParams.get("name"),artifact.name);
       return response({total_count:1,artifacts:[artifact]});
@@ -306,12 +306,26 @@ test("Studio evidence reader pins source revision and shares bounded read-only a
   assert.equal(f.calls.filter(c=>c.method==="POST").length,1);
   assert.equal(f.calls.filter(c=>c.host==="fixture.blob.core.windows.net").length,1);
 });
-test("Studio evidence reader fails closed on missing grants, drift, foreign artifact, rerun and unapproved workflow",async()=>{
-  for(const options of [{grant:false},{write:true},{drift:true},{foreign:true},{badRedirect:true},{wrongWorkflow:true},{rerun:true},{missing:true}]){
+test("Studio evidence reader lists runs once and never selects a pull request run of the same revision",async()=>{
+  const at=Date.parse("2026-12-04T00:00:00Z"),runs=c=>c.path.endsWith("/staging-build-evidence.yml/runs");
+  for(const options of [{},{event:"workflow_dispatch"},{pullRequest:true}]){
+    const f=studioBuildFixture(options);
+    const result=await readStudioBuildEvidence(f.revision,async()=>"jwt-fixture",f.fetcher,at);
+    assert.equal(result.authority.run.id,44);
+    assert.equal(f.calls.filter(runs).length,1);
+  }
+  for(const event of ["pull_request","schedule"]){
+    const f=studioBuildFixture({event});
+    await assert.rejects(readStudioBuildEvidence(f.revision,async()=>"jwt-fixture",f.fetcher,at));
+    assert.ok(f.calls.every(c=>c.host==="api.github.com"));
+  }
+});
+test("Studio evidence reader fails closed on missing grants, drift, foreign artifact, foreign run and unapproved workflow",async()=>{
+  for(const options of [{grant:false},{write:true},{drift:true},{foreign:true},{badRedirect:true},{wrongWorkflow:true},{foreignRun:true},{missing:true}]){
     const f=studioBuildFixture(options);
     await assert.rejects(readStudioBuildEvidence(f.revision,async()=>"jwt-fixture",f.fetcher,Date.parse("2026-12-04T00:00:00Z")));
     assert.ok(f.calls.every(c=>c.method==="GET"||c.path==="/app/installations/7/access_tokens"));
-    if(options.grant===false||options.write||options.foreign||options.badRedirect||options.wrongWorkflow||options.missing)
+    if(options.grant===false||options.write||options.foreign||options.badRedirect||options.wrongWorkflow||options.foreignRun||options.missing)
       assert.ok(f.calls.every(c=>c.host==="api.github.com"));
   }
 });
@@ -413,14 +427,15 @@ test("Studio DB receipt fails closed on stale or mismatched evidence and unexpec
 });
 
 
-async function freshDbReaderFixture({pending=false,foreign=false,rerun=false,stale=false,wrongWorkflow=false,duplicate=false,oldSchema=false}={}){
+async function freshDbReaderFixture({pending=false,foreign=false,foreignRun=false,stale=false,wrongWorkflow=false,duplicate=false,oldSchema=false}={}){
   const base=migrationContinuityFixture(),revision=base.revision;
   const journalSha256="bc74c49e94a182e3d9796d1df1c051b7bb0604a098dd1889a11812c018f00e76";
   const f=await studioDbReceiptFixture({receipt:{journalSha256,migrations:oldSchema?19:21,tables:oldSchema?36:37,...(stale?{checkedAt:"2026-12-04T11:40:00Z"}:{})},job:stale?{started_at:"2026-12-04T11:39:00Z",completed_at:"2026-12-04T11:41:00Z"}:{}});
   const run=f.authority.run,job=f.authority.job,artifact=f.authority.artifact;
   if(foreign)artifact.workflow_run.head_repository_id=999;
-  let detailReads=0,downloads=0,authorityRequests=0,baselineRequests=0;
+  let downloads=0,authorityRequests=0,baselineRequests=0,mainReads=0,total=0;
   const fetcher=async(input,init)=>{
+    total++;
     const u=new URL(String(input)),p=u.pathname;
     if(u.hostname==="fixture.blob.core.windows.net"){
       assert.equal(init.headers,undefined);downloads++;
@@ -428,6 +443,7 @@ async function freshDbReaderFixture({pending=false,foreign=false,rerun=false,sta
     }
     const root="/repos/Trigenys/trigenys-studio";
     if(p==="/app/installations/7/access_tokens")authorityRequests++;
+    if(p===root+"/git/ref/heads/main")mainReads++;
     if(p===root+"/actions/runs/50013515349/attempts/1")baselineRequests++;
     if(p===root+"/contents/.github/workflows/appfactory-infrastructure-staging.yml"){
       assert.equal(u.searchParams.get("ref"),revision);
@@ -435,17 +451,16 @@ async function freshDbReaderFixture({pending=false,foreign=false,rerun=false,sta
     }
     if(p===root+"/actions/workflows/appfactory-infrastructure-staging.yml/runs"){
       assert.equal(u.searchParams.get("head_sha"),revision);
-      const runs=pending?[run,{...run,id:45,status:"in_progress",conclusion:null}]:duplicate?[run,run]:[run];
+      const runs=foreignRun?[{...run,head_repository:{...run.head_repository,id:999}}]:pending?[run,{...run,id:45,status:"in_progress",conclusion:null}]:duplicate?[run,run]:[run];
       return response({total_count:runs.length,workflow_runs:runs});
     }
-    if(p===root+"/actions/runs/44")return response({...run,run_attempt:rerun&&detailReads++>0?2:1});
     if(p===root+"/actions/runs/44/attempts/1/jobs")return response({total_count:1,jobs:[job]});
     if(p===root+"/actions/jobs/45")return response(job);
     if(p===root+"/actions/runs/44/artifacts")return response({total_count:1,artifacts:[artifact]});
     if(p===root+"/actions/artifacts/55/zip")return new Response(null,{status:302,headers:{location:"https://fixture.blob.core.windows.net/receipt"}});
     return base.fetcher(input,init);
   };
-  return {revision,fetcher,now:f.now,downloads:()=>downloads,counts:()=>({authorityRequests,baselineRequests})};
+  return {revision,fetcher,now:f.now,downloads:()=>downloads,counts:()=>({authorityRequests,baselineRequests}),requests:()=>({mainReads,total})};
 }
 test("Studio fresh DB reader checks source continuity, exact run attempt and independent pinned journal digest",async()=>{
   const f=await freshDbReaderFixture();
@@ -456,11 +471,11 @@ test("Studio fresh DB reader checks source continuity, exact run attempt and ind
   assert.equal(result.deploymentAuthorized,false);
   assert.equal(f.downloads(),1);
 });
-test("Studio fresh DB reader refuses pending newer runs, foreign artifacts, wrong workflow, duplicates, stale receipts and concurrent reruns",async()=>{
-  for(const opts of [{pending:true},{foreign:true},{wrongWorkflow:true},{duplicate:true},{stale:true},{rerun:true},{oldSchema:true}]){
+test("Studio fresh DB reader refuses pending newer runs, foreign artifacts, wrong workflow, duplicates, stale receipts and foreign runs",async()=>{
+  for(const opts of [{pending:true},{foreign:true},{wrongWorkflow:true},{duplicate:true},{stale:true},{foreignRun:true},{oldSchema:true}]){
     const f=await freshDbReaderFixture(opts);
     await assert.rejects(readStudioFreshDbReceipt(f.revision,async()=>"jwt",f.fetcher,f.now));
-    if(opts.pending||opts.foreign||opts.wrongWorkflow||opts.duplicate)assert.equal(f.downloads(),0);
+    if(opts.pending||opts.foreign||opts.wrongWorkflow||opts.duplicate||opts.foreignRun)assert.equal(f.downloads(),0);
   }
 });
 
@@ -487,6 +502,28 @@ test("combined Studio DB evidence uses one restricted identity and checks histor
   },f.fetcher);
   assert.equal(result.status,"VERIFIED_FRESH_STAGING_DB_RECEIPT");
   assert.deepEqual(f.counts(),{authorityRequests:1,baselineRequests:1});
+  // main once before and once after the group, whatever the number of reads in it.
+  assert.equal(f.requests().mainReads,2);
+});
+test("combined Studio DB evidence still refuses when main moves during the group",async()=>{
+  const f=await freshDbReaderFixture();let heads=0;
+  const moved=async(input,init)=>String(input).endsWith("/git/ref/heads/main")&&heads++>0?
+    response({object:{sha:"d".repeat(40)}}):f.fetcher(input,init);
+  let ran=false;
+  await assert.rejects(withStudioDbEvidenceReader(f.revision,async()=>"jwt",async()=>{ran=true;return "unused";},moved));
+  assert.equal(ran,true);
+  assert.equal(heads,2);
+});
+test("a caller that rechecks main itself reads it once here, and a stale main is still refused up front",async()=>{
+  const f=await freshDbReaderFixture();
+  const result=await withStudioDbEvidenceReader(f.revision,async()=>"jwt",reader=>reader.fresh(f.now),f.fetcher,{recheckMain:false});
+  assert.equal(result.status,"VERIFIED_FRESH_STAGING_DB_RECEIPT");
+  assert.equal(f.requests().mainReads,1);
+  const stale=await freshDbReaderFixture();let ran=false;
+  const moved=async(input,init)=>String(input).endsWith("/git/ref/heads/main")?
+    response({object:{sha:"d".repeat(40)}}):stale.fetcher(input,init);
+  await assert.rejects(withStudioDbEvidenceReader(stale.revision,async()=>"jwt",async()=>{ran=true;},moved,{recheckMain:false}));
+  assert.equal(ran,false);
 });
 
 test("Statecraft uses only its registered organization repository and scoped read token",async()=>{

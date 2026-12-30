@@ -307,3 +307,39 @@ Activation remains fail-closed: STUDIO_FIRST_VERSION_UPLOAD_ENABLED absent by de
 ## Studio staging baseline advanced to migration 0021 — 2026-12-17
 
 Studio #203 merged at `cb9251c6221d9aa482429bda5684ffb6a46822b4` to renew exact-main evidence for the isolated first version. The existing staging-only workflow [50013515349](https://github.com/Trigenys/trigenys-studio/actions/runs/50013515349), attempt 1, job `154168891151`, succeeded and published receipt artifact `studio-staging-db-50013515349-1`: 21 migrations, 37 tables, journal SHA-256 `bc74c49e94a182e3d9796d1df1c051b7bb0604a098dd1889a11812c018f00e76`, read-only repeatable read, `deploymentAuthorized: false`. The digest was recomputed independently from the git blobs at that revision (same method reproduces the former `38941c94…` digest at `b001473`). The build qualification of that revision was refused with `STUDIO_MIGRATION_SOURCE_CHANGED` because migrations 0019–0021 postdate the pinned baseline. Only the reviewed baseline/run/job and digest/count advance, as in #285; no new permissions, no deployment authorization, no upload.
+
+
+## Renewed operator approval for the isolated first version — 2026-12-17
+
+The 6f740f1 candidate was never uploaded. The operator renewed the approval on 2026-12-17 for ONE isolated version of `trigenys-studio-staging-api` (Worker ID `12cc1954c77c42a6abba85783de7922a`), no traffic, no public ingress, no production effect. Studio #203 merged at `cb9251c6221d9aa482429bda5684ffb6a46822b4`. After #317 advanced the migration baseline, DB run 50013515349 (attempt 2) and full qualification 50013515136 (attempt 3, job 155215685789) succeeded on that exact revision: archive `7a19c58765c873a027027546a670e29db7de4c4df2a025289f4576ae42e33090`, qualified config `60f83e1aa6c444a7ca68d18bc3cdb40af5a279fbe6ff427a94b04e3e54d4135c` (unchanged), module `ace4869399cbb40b8c9be977ba7b8fd8f3ced1ab8a9297601663602c63f9a850`, source map `f949c0e2ce7023c6f8fd537d3c4a10da7696e11dce18674c7e414c45b1e3cb13`, `emptyTargetVerified: true`, `ledgerClaims: 0`, `writePermissionVerified: false`, `deploymentAuthorized: false`. Only the pinned revision and archive digest change; executor, workflow logic, audience and refusals are unchanged. The upload identity is `CLOUDFLARE_API_TOKEN` (AppFactory Workers Builds, documented Workers Scripts Edit; effective policy not inspectable by the connector): the operator must confirm it before the flag is set. The Access broker's consumer-secret read against an empty Worker is not exercised by this path (the version is created first). All activation rules of the previous section still apply; Studio main must stay at `cb9251c` until the single run, and the DB receipt must be renewed within its 15-minute freshness window immediately before dispatch.
+
+### Candidate re-pinned to 7745c82 — 2026-12-26
+
+The cb9251c candidate above was never uploaded and is superseded: Studio main advanced before execution. Studio #206 merged at `7745c82a6dd51c7b12ca6f3ce09355bca633f837`. DB run 51983671562 (attempt 2) and full qualification 51983671627 (attempt 3, job 160821408226) succeeded on that exact revision, after #326 admitted the product logo directory: archive `e398d30e443b318430c99d58aaa762162944fb21e12a362b5ed7984ecf599b1e`, config `60f83e1aa6c444a7ca68d18bc3cdb40af5a279fbe6ff427a94b04e3e54d4135c` (unchanged), module and source map digests unchanged, 67 assets / 1,113,618 bytes, `emptyTargetVerified: true`, `ledgerClaims: 0`, `fullUploadCapacityVerified: false`, `writePermissionVerified: false`, `deploymentAuthorized: false`. Studio main must now stay at `7745c82` until the single run. The operator showed a user token holding Workers Scripts Edit, Workers Builds Configuration Edit and Hyperdrive Edit; that it is the value stored as `CLOUDFLARE_API_TOKEN` is not proven. All other rules above are unchanged.
+
+## First-version upload reduced to what creating a version needs — 2026-12-27
+
+Upload run 52014868134 was refused before any claim or provider write. Local reproduction counted 67 outgoing requests before the claim, against 49 for the qualification that passes. The upload now runs in one invocation and reads only what decides whether this version may be created.
+
+Measured in one invocation capped at 50, with provider writes and D1 simulated: 35 outgoing requests with 16 asset buckets, 24 with 5, of which 13 before the claim. Authenticating the caller adds one. The real number of buckets is chosen by Cloudflare.
+
+| Moment | What is checked |
+| --- | --- |
+| Before the claim | main equals the approved revision; build run, artifact digest, config digest and markers match the approval |
+| Before the assets | the target Worker has no version (1 read) |
+| Before the version | main SHA again; flag, expiry and approval |
+| After the version | the target holds exactly this version (1 read) |
+
+### Required before activation, no longer read by the upload
+
+- Database: migration receipt, its age and the live ledger.
+- Hyperdrive and R2: live settings and isolation.
+- Target Worker: deployments, workers.dev and preview state, references, schedules, domains and zone routes.
+
+An uploaded version serves no traffic, so these facts protect the activation, not the upload. The receipt keeps `liveBindingsVerified: false` and `deploymentAuthorized: false`.
+
+`POST /qualification/studio-staging/release-evidence` still checks the database, Hyperdrive, R2 and the target inventories except zone routes, but it expects a target without any version. No activation path exists in this code. The change that adds one must run these checks against the uploaded version; `readStudioUploadedVersionTarget` and `assembleStudioFirstVersion` are kept for it. Until then this is a documented requirement, not an enforced gate.
+
+Consequence: if a resource was changed or removed since its qualification, the upload does not detect it. If the target already had a public entry, the upload does not detect it either.
+
+A GitHub run is validated from its list record, and only `push` and `workflow_dispatch` runs are candidates. A refusal returns `error` (unchanged codes) plus `step` and `reason`. An unrecognized cause is reported as `UNCLASSIFIED`, never as provider text.
