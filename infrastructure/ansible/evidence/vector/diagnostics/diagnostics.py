@@ -12,18 +12,21 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
-CAPACITY = 536870912
+# Vector 0.64.0 disk buffers reserve one 128 MiB data file: 384 of the configured 512 MiB are usable.
+CAPACITY = 536870912 - 134217728
 PERMANENT = {400, 413}
 WINDOW = 300
-MAX_GAP = 45
 METRIC = re.compile(r'(secops_pending_bytes|secops_responses_total)(?:\{([^}]*)\})?\s+(\S+)(?:\s+\d+)?')
 MESSAGES = {
-    "collector_permanent": "Le collecteur a refusé un lot HTTP 400 ou 413. Vérifier les pertes et le journal local.",
+    "collector_permanent": "Lots de preuves refusés définitivement (HTTP 400 ou 413) : {count}. Vérifier les pertes et le journal local.",
     "collector_repeated": "Au moins trois réponses HTTP hors succès ont été observées en cinq minutes.",
     "spool_warning": "Le tampon de preuves atteint le seuil de 70 %.",
     "spool_critical": "Le tampon de preuves atteint le seuil de 85 %.",
+    "spool_easing": "Le tampon de preuves redescend sous 75 %. Il reste élevé.",
+    "spool_recovered": "Le tampon de preuves est revenu à la normale, sous 60 %.",
     "diagnostics_unknown": "Mesures du transport indisponibles. Vérifier la collecte locale.",
 }
+WARNINGS = {"spool_warning", "spool_easing", "spool_recovered"}
 
 
 def parse_metrics(body):
@@ -56,31 +59,66 @@ def parse_metrics(body):
 def initialize(db):
     db.executescript("""
         CREATE TABLE IF NOT EXISTS sample (id INTEGER PRIMARY KEY CHECK(id=1), ts INTEGER, counters TEXT);
-        CREATE TABLE IF NOT EXISTS recent (ts INTEGER, n INTEGER, permanent INTEGER);
+        CREATE TABLE IF NOT EXISTS recent (ts INTEGER, n INTEGER);
         CREATE TABLE IF NOT EXISTS active (code TEXT PRIMARY KEY);
-        CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, code TEXT, seq INTEGER, attempted INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, code TEXT, seq INTEGER, attempted INTEGER DEFAULT 0, count INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER);
     """)
+
+
+def enqueue(db, code, now, count=0):
+    db.execute("INSERT INTO outbox(id,code,seq,count) VALUES(?,?,?,?)", (uuid4().hex, code, now, count))
 
 
 def transition(db, code, firing, now):
     if not firing:
         db.execute("DELETE FROM active WHERE code=?", (code,))
     elif db.execute("INSERT OR IGNORE INTO active VALUES(?)", (code,)).rowcount:
-        db.execute("INSERT INTO outbox(id,code,seq) VALUES(?,?,?)", (uuid4().hex, code, now))
+        enqueue(db, code, now)
+
+
+def get(db, key):
+    row = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return row[0] if row else 0
+
+
+def put(db, key, value):
+    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, value))
+
+
+def spool(db, pending, now):
+    """Levels 0/1/2 open at 70/85 % and close below 60/75 %, so a wavering gauge stays quiet."""
+    before = get(db, "spool_level")
+    above = lambda pct: pending * 100 >= CAPACITY * pct
+    if above(85) or (before == 2 and above(75)):
+        level = 2
+    elif above(70) or (before >= 1 and above(60)):
+        level = 1
+    else:
+        level = 0
+    if level != before:
+        code = ("spool_recovered" if level == 0 else "spool_critical" if level == 2
+                else "spool_warning" if before == 0 else "spool_easing")
+        enqueue(db, code, now)
+        put(db, "spool_level", level)
 
 
 def record(db, now, sample):
     db.execute("BEGIN IMMEDIATE")
     try:
         old = db.execute("SELECT ts,counters FROM sample WHERE id=1").fetchone()
-        gap = old is not None and not 0 < now - old[0] <= MAX_GAP
-        transition(db, "diagnostics_unknown", sample is None or gap, now)
+        elapsed = now - old[0] if old else None
+        # One missed sample is normal while the sender restarts; a long silence is not.
+        misses = 0 if sample is not None else get(db, "misses") + 1
+        put(db, "misses", misses)
+        silent = elapsed is not None and elapsed > WINDOW
+        transition(db, "diagnostics_unknown", misses >= 2 or silent, now)
         if sample is not None:
             pending, counters = sample
-            continuous = old and 0 < now - old[0] <= MAX_GAP
-            if continuous:
+            count = lost = 0
+            if old:
+                # The last known counters stay the baseline across a gap: a loss is never forgotten.
                 prior = json.loads(old[1])
-                count = lost = 0
                 for status, value in counters.items():
                     if 200 <= status < 300:
                         continue
@@ -89,15 +127,23 @@ def record(db, now, sample):
                     count += delta
                     if status in PERMANENT:
                         lost += delta
-                db.execute("INSERT INTO recent VALUES(?,?,?)", (now, count, lost))
-            else:
+            if old and not 0 < elapsed <= WINDOW:
+                # Refusals older than the window, or a clock change: not a burst.
                 db.execute("DELETE FROM recent")
+                count = 0
+            db.execute("INSERT INTO recent VALUES(?,?)", (now, count))
             db.execute("DELETE FROM recent WHERE ts<=?", (now - WINDOW,))
-            count, lost = db.execute("SELECT coalesce(sum(n),0),coalesce(sum(permanent),0) FROM recent").fetchone()
-            transition(db, "collector_permanent", lost > 0, now)
-            transition(db, "collector_repeated", count >= 3, now)
-            transition(db, "spool_critical", pending * 100 >= CAPACITY * 85, now)
-            transition(db, "spool_warning", CAPACITY * 70 <= pending * 100 < CAPACITY * 85, now)
+            total = db.execute("SELECT coalesce(sum(n),0) FROM recent").fetchone()[0]
+            transition(db, "collector_repeated", total >= 3, now)
+            # First loss immediately, later ones grouped: every lost batch is counted exactly once.
+            unreported = get(db, "lost_unreported") + lost
+            reported_at = get(db, "lost_reported_at")
+            if unreported and not (reported_at and 0 <= now - reported_at < WINDOW):
+                enqueue(db, "collector_permanent", now, unreported)
+                put(db, "lost_reported_at", now)
+                unreported = 0
+            put(db, "lost_unreported", unreported)
+            spool(db, pending, now)
             db.execute("INSERT OR REPLACE INTO sample VALUES(1,?,?)", (now, json.dumps(counters)))
         db.commit()
     except BaseException:
@@ -113,12 +159,12 @@ class NoRedirect(HTTPRedirectHandler):
 def flush(db, post):
     # Stable request IDs allow recovery after a lost response or interrupted delete.
     deadline = time.monotonic() + 7
-    for key, code in db.execute("SELECT id,code FROM outbox ORDER BY attempted,seq,id LIMIT 16").fetchall():
+    for key, code, count in db.execute("SELECT id,code,count FROM outbox ORDER BY attempted,seq,id LIMIT 16").fetchall():
         if time.monotonic() >= deadline:
             break
         with db:
             db.execute("UPDATE outbox SET attempted=? WHERE id=?", (time.time_ns(), key))
-        if post(key, code):
+        if post(key, code, count):
             with db:
                 db.execute("DELETE FROM outbox WHERE id=?", (key,))
 
@@ -136,10 +182,10 @@ def main():
             not re.fullmatch(r"[!-~]{32,256}", token)):
         raise SystemExit("invalid private Notify configuration")
     http = build_opener(ProxyHandler({}), NoRedirect())
-    def post(key, code):
+    def post(key, code, count):
         identity = "secops-diag:" + key
-        payload = dict(severity="warning" if code == "spool_warning" else "critical",
-                       code=code, summary=MESSAGES[code], dedup_key=identity)
+        payload = dict(severity="warning" if code in WARNINGS else "critical",
+                       code=code, summary=MESSAGES[code].format(count=count), dedup_key=identity)
         req = Request(endpoint, json.dumps(payload).encode(), {
             "Authorization": "Bearer " + token, "Content-Type": "application/json",
             "X-Request-Id": identity, "X-Notify-Receipt-Mode": "confirmed-v1"})

@@ -152,3 +152,13 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Prevention rule:** every Worker blueprint `wrangler.jsonc` must set `global_fetch_strictly_public` (or the service must use a service binding). Guard: `test/project-automation-blueprints.test.mjs` (`npm run test:project-blueprints`, CI) fails if a blueprint Worker config lacks the flag. Existing services generated before this change must be checked by hand: Entitlement (`Trigenys/entitlement-service`) has no flag yet.
 
 **Generalized lesson:** a platform behaviour that every service will meet belongs in the blueprint and its guard, not in each service's incident log.
+
+## 2026-12-30 — Alerting candidates that passed their tests but could not alert
+
+**What happened:** offline qualification of SEC-04A, before any activation, found alerts that would never arrive. The 85 % buffer alert was computed on the configured size, but Vector blocks the source at 75 % of it. A fixed 60-second retry lost a login alert after about five minutes of Notify outage, in a DLQ nobody watched. The heartbeat accepted a 200 from Healthchecks for a deleted check, and `redirect: "error"` threw before any request on older Workers compatibility dates.
+
+**Root cause:** unit tests used mocks that agreed with the code's assumptions (configured capacity, status 200 = success, short outage) instead of the real program's limits.
+
+**Resolution:** usable capacity as denominator, long capped backoff, strict `OK` body, independent queue watch, recovery messages.
+
+**Prevention:** tests now cover each case (`diagnostics/test_diagnostics.py`, `*-observer.test.mjs`, `queue-watch.test.mjs`). Before activating any alert, make the real condition happen (buffer actually full, receiver down longer than all retries, check deleted) and require the message to arrive.

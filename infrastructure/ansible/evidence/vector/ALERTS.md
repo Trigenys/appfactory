@@ -29,6 +29,10 @@ receives evidence records or source addresses; send an empty HTTPS ping only.
   activity alone never does. Source/receipt/upload freshness: 90 seconds,
   future clock tolerance 10 seconds. Invalid objects retry then go to DLQ.
   Stale but valid objects are acknowledged without ping.
+- Only HTTP 200 with the exact body `OK` counts as a ping: the service also
+  answers 200 for a deleted (`OK (not found)`) or rate-limited check. Redirects
+  are refused and never followed. While a long backlog drains, heartbeats are
+  stale by design: the check stays down until fresh evidence arrives again.
 - External check: period 60 s, grace 150 s (210 s after last successful ping);
   combined with bounded stale replay window, aim for detection within about
   five minutes of the final source heartbeat, plus provider notification
@@ -57,11 +61,24 @@ Separate queue-only `login-observer.mjs`, with its own R2 event notification
 queue and sanitized dispatch queue (and DLQs). Do not attach these consumers
 to the heartbeat queue. Verify actual R2 bytes using the shared verifier.
 For password or keyboard-interactive success, emit a versioned event containing
-only a SHA-256 alert ID (source + event_id) and the event type. Do not discard
-old source timestamps: a buffered login still matters. Fanout sends at most
+only a SHA-256 alert ID (source + event_id), the event type, a short reference
+(first 12 hex digits of event_id) and a flag set when evidence was received more
+than five minutes after the event. The operator finds the exact time and address
+by searching the reference in the evidence. Do not discard old source
+timestamps: a buffered login still matters. Fanout sends at most
 100 tiny messages in one queue operation. Dispatch uses one stable request ID
 per event, no username, IP, source identifier, time or evidence in Notify.
 Cloudflare queue delivery remains at-least-once; Notify owns durable dedup.
+Reject and rebuild messages left in a dispatch queue by an earlier three-field
+version of this candidate: the strict body check refuses them.
+
+Dispatch queue: `max_batch_size` 5, `max_concurrency` 1, `max_retries` 90.
+Retries wait 1, 2, 4, 8, then 15 minutes, about 21 h 45 in total, so a Notify or
+Telegram outage does not lose the alert. This stays inside the 24-hour message
+retention of the free plan; with longer retention, `max_retries` accepts at most
+100. Object queue: `max_retries` 5. A storm stays one alert per login: grouping
+would need extra state and lose exact deduplication. At 20 Telegram messages per
+minute, a burst is spread by the retries and can take tens of minutes.
 
 Reuse Trigenys Notify `POST /v1/alerts` and its independent Telegram channel,
 not WAHA on a monitored host. Existing legacy receipt is insufficient: it can
@@ -72,9 +89,10 @@ return sent for a concurrent claim before Telegram acknowledges. Dependency:
 receipt header, scoped caller and actual consenting operator delivery are
 qualified. Use a dedicated alert-only caller, reviewed HTTPS endpoint and
 secret, in a separately approved deployment. A legacy 202 or 200 suppressed
-cannot ACK a dispatch. 503 retries; pending/uncertain receipts go to DLQ for
-manual reconciliation rather than blind resend. Monitor queue age, DLQ and
-provider rate limits independently. Receipt = Telegram API acceptance plus
+cannot ACK a dispatch. Every failure retries with the same ID. Notify never
+resends a pending/uncertain alert: it reports it to the operator after 10
+minutes, and the message reaches the DLQ once its retries are used up. Queue age
+and DLQs are watched independently (section 2b). Receipt = Telegram API acceptance plus
 stored receipt, not proof of inbox visibility. On rollback, disable the owned
 R2 event rule and consumers, retain DLQs and receipt ledger; no evidence
 mutation or impact on heartbeat/ingest.
@@ -85,6 +103,24 @@ ambiguous provider ACK and real consenting operator receipt. Verify configured
 queue retention and alert-storm cost limits. Production gate: heartbeat stable
 and confirmed Notify contract qualified; no resource provisioned here.
 
+## 2b. Queue watch (candidate, not enabled)
+
+`queue-watch.mjs` is a cron-only Worker, every 5 minutes, independent of Notify.
+It reads the metrics of the queues through producer bindings and pings its own
+Healthchecks check. It never sends to, reads or purges a queue.
+
+- `QUEUE_WATCH_DEAD`: comma-separated binding names of every DLQ, including the
+  heartbeat one. `QUEUE_WATCH_LIVE`: binding names of the object, dispatch and
+  heartbeat queues. `QUEUE_WATCH_PING_URL`: encrypted secret, a check separate
+  from the heartbeat one (period 5 min, grace 10 min).
+- Success only when all DLQs are empty and no live message is older than 30
+  minutes; otherwise it calls `/fail`. Unreadable metrics send nothing, so the
+  check expires by itself.
+- Inspect a DLQ message within its retention (24 hours on the free plan). An
+  expired DLQ message empties the queue: a recovered check does not prove that
+  the alert was handled.
+- A producer binding technically allows sending. Audit deployment privileges.
+
 ## 3–5. Next stages (ordered, not yet enabled)
 
 3. Collector responses and 4. sender buffer now have a shared lab candidate
@@ -93,6 +129,8 @@ and confirmed Notify contract qualified; no resource provisioned here.
    in SQLite and sends via the qualified Notify confirmed-v1 endpoint.
    This approach observes responses actually returned to the sender, including
    edge-generated HTTP statuses. Provider-wide metrics remain a separate view.
+   Use a Notify caller separate from the login one: request IDs and rate limits
+   are per caller.
 5. Costs: provider metrics for Worker/Queue/R2 operations and retained bytes,
    plus actual billing reconciliation with Trigenys FinOps. Set an approved
    monthly budget and alert at 50/80/100%, and on unexpected daily rate spikes.

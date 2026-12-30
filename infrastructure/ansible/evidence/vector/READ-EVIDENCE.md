@@ -45,11 +45,16 @@ dest="$work/$base"
 [[ ! -e "$dest" && ! -e "$dest.meta.json" ]]
 aws --profile "$R2_PROFILE" --region auto --endpoint-url "$R2_ENDPOINT" \
   s3api get-object --bucket "$R2_BUCKET" --key "$KEY" "$dest" \
-  --output json > "$dest.meta.json"
+  --output json > "$dest.meta.json" || { echo "DOWNLOAD FAILED: $base" >&2; exit 1; }
 actual=$(sha256sum "$dest" | cut -d' ' -f1)
-[[ "$actual" = "$expected" ]]
-jq -e --arg sha "$expected" '.Metadata.sha256 == $sha' "$dest.meta.json" >/dev/null
+[[ "$actual" = "$expected" ]] || { echo "HASH MISMATCH, preserve and escalate: $base" >&2; exit 1; }
+jq -e --arg sha "$expected" '.Metadata.sha256 == $sha' "$dest.meta.json" >/dev/null ||
+  { echo "METADATA MISMATCH, preserve and escalate: $base" >&2; exit 1; }
+echo "VERIFIED: $base"
 ```
+
+Run the block as a script, not pasted line by line: a failure exits the shell.
+An object is verified only if its `VERIFIED` line is printed.
 
 If a test fails, preserve artifacts privately and escalate; do not edit or
 delete the retained object. A matching digest proves bytes match the content
@@ -61,6 +66,16 @@ record, UTC acquisition time, requested interval, scope and limitations;
 use existing tools/evidence_manifest.py and tools/custody_record.py plus
 independent Minisign signer for formal export. Never test deletion of real
 evidence. The S3 profile must have no write/delete/lock-management permission.
+
+Derived view of the verified files in `$work`: repeated deliveries are counted
+once, and an event_id seen with different contents is listed under `conflicts`.
+
+```bash
+cat "$work"/*.jsonl | jq -sc 'group_by([.source_id, .event_id]) | {
+  lines: (map(length) | add // 0), unique: length,
+  repeated: (map(length - 1) | add // 0),
+  conflicts: map(select((unique | length) > 1) | .[0] | [.source_id, .event_id])}'
+```
 
 References:
 - https://developers.cloudflare.com/r2/api/s3/api/

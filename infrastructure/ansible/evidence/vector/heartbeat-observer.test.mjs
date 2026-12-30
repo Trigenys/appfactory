@@ -10,7 +10,7 @@ async function fixture(events=[event()], opts={}) {
   const env={SECOPS_SOURCE_ID:"fixture",SECOPS_BUCKET_NAME:"fixture-bucket",HEARTBEAT_PING_URL:"https://hc-ping.com/00000000-0000-0000-0000-000000000000",EVIDENCE:{get:async()=>obj}};
   let ack=0,retry=0,pings=0;
   const msg={body:{bucket:"fixture-bucket",action:"PutObject",object:{key:"evidence/v1/fixture/"+hash+".jsonl"}},ack(){ack++},retry(){retry++}};
-  const run=async(status=200)=>{await consume({messages:[msg]},env,{clock:()=>now,request:async(url,init)=>{pings++;assert.equal(init.body,undefined);assert.equal(init.redirect,"error");return new Response(null,{status})}});return {ack,retry,pings}};
+  const run=async(status=200,body="OK")=>{await consume({messages:[msg]},env,{clock:()=>now,request:async(url,init)=>{pings++;assert.equal(init.body,undefined);assert.equal(init.redirect,"manual");return new Response(body,{status})}});return {ack,retry,pings}};
   return {run,obj,env,msg};
 }
 test("fresh committed heartbeat only, no evidence sent",async()=>assert.deepEqual(await (await fixture()).run(),{ack:1,retry:0,pings:1}));
@@ -29,4 +29,8 @@ test("refused monitor retries; success is acknowledged",async()=>{
 test("invalid heartbeat field and missing evidence do not ping",async()=>{
  const f=await fixture([{...event(),observed_ip:"192.0.2.1"}]);assert.deepEqual(await f.run(),{ack:0,retry:1,pings:0});
  const g=await fixture();g.env.EVIDENCE.get=async()=>null;assert.deepEqual(await g.run(),{ack:0,retry:1,pings:0});
+});
+test("deleted or rate-limited check answers 200 but is not a success; redirect refused",async()=>{
+  for(const body of ["OK (not found)","OK (rate limited)",""]) assert.deepEqual(await (await fixture()).run(200,body),{ack:0,retry:1,pings:1});
+  assert.deepEqual(await (await fixture()).run(302,"OK"),{ack:0,retry:1,pings:1});
 });

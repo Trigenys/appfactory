@@ -11,6 +11,19 @@ const PING = /^https:\/\/hc-ping\.com\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0
 const fresh = (value, now) => Number.isFinite(value) && value >= now - MAX_AGE && value <= now + FUTURE;
 const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,"0")).join("");
 const invalid = () => { throw Error("invalid evidence or configuration"); };
+/**
+ * Healthchecks also answers 200 for a deleted or rate-limited check: only the exact body "OK" counts.
+ * redirect "error" throws before any network I/O on Workers compatibility dates before 2026-12-22;
+ * "manual" works on all of them, and a redirect status is refused below without being followed.
+ */
+export async function ping(url, {fail=false, request=fetch}={}) {
+  if (!PING.test(url ?? "")) invalid();
+  const response = await request(fail ? url + "/fail" : url, {
+    method:"POST", redirect:"manual", signal:AbortSignal.timeout(5000)
+  });
+  if (response.status !== 200) { await response.body?.cancel(); throw Error("ping refused"); }
+  if ((await response.text()).trim() !== "OK") throw Error("ping not accounted for");
+}
 export async function verifyStoredBatch(message, env) {
   if (typeof env.SECOPS_SOURCE_ID !== "string" || !ID.test(env.SECOPS_SOURCE_ID) ||
       !env.SECOPS_BUCKET_NAME || !env.EVIDENCE) invalid();
@@ -65,11 +78,7 @@ export async function consume(batch, env, {clock=Date.now, request=fetch}={}) {
     try {
       const info = await inspect(msg.body,env,clock);
       if (info.eligible && clock() <= info.expires) {
-        const response = await request(env.HEARTBEAT_PING_URL, {
-          method:"POST", redirect:"error", signal:AbortSignal.timeout(5000)
-        });
-        if (response.status !== 200) throw Error("ping refused");
-        if (response.body) await response.body.cancel();
+        await ping(env.HEARTBEAT_PING_URL, {request});
       }
       msg.ack();
     } catch {

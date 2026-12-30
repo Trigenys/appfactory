@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {classify,deliver,consume} from "./login-observer.mjs";
+import {classify,deliver,consume,retryDelay} from "./login-observer.mjs";
 const event=(type,id="a")=>({source_id:"fixture",source_timestamp:"2025-01-01T00:00:00Z",event_id:id.repeat(64),event_type:type,observed_ip:type==="heartbeat"?"":"192.0.2.1"});
 async function fixture(events) {
   const bytes=new TextEncoder().encode(events.map(e=>JSON.stringify(e)).join("\n")+"\n");
@@ -17,7 +17,28 @@ const receipt=()=>Response.json({state:"sent"},{status:202,headers:{"x-notify-re
 test("delayed password and interactive successes alert; ordinary SSH and heartbeat do not",async()=>{
  const f=await fixture([event(types[0]),event(types[1],"b"),event("ssh_auth_success","c"),event("heartbeat","d"),event("ssh_auth_failure","e")]);
  const a=await classify(f.body,f.env);assert.deepEqual(a.map(x=>x.code),types);
- assert.equal(new Set(a.map(x=>x.id)).size,2);assert.ok(a.every(x=>Object.keys(x).length===3));
+ assert.equal(new Set(a.map(x=>x.id)).size,2);assert.ok(a.every(x=>Object.keys(x).sort().join()==="code,delayed,id,ref,version"));
+ assert.deepEqual(a.map(x=>x.ref),["aaaa-aaaa-aaaa","bbbb-bbbb-bbbb"]);assert.ok(a.every(x=>x.delayed===false));
+});
+test("login received more than five minutes after the event is announced as delayed",async()=>{
+ const summary=async source_timestamp=>{
+  const f=await fixture([{...event(types[0]),source_timestamp}]);const [a]=await classify(f.body,f.env);let body;
+  await deliver(a,f.env,async(_u,init)=>{body=init.body;return receipt()});
+  assert.match(body,/aaaa-aaaa-aaaa/);assert.doesNotMatch(body,/2024|192\.0/);return body;
+ };
+ assert.doesNotMatch(await summary("2024-12-31T23:55:00Z"),/retard/);
+ assert.match(await summary("2024-12-31T23:54:59Z"),/retard/);
+});
+test("dispatch refuses any altered or extended alert body",async()=>{
+ const f=await fixture([event(types[0])]);const [a]=await classify(f.body,f.env);let n=0;
+ for(const bad of [{...a,ip:"x"},{...a,ref:"192.0.2.1"},{...a,ref:undefined},{...a,delayed:"yes"}])
+  await assert.rejects(deliver(bad,f.env,async()=>{n++;return receipt()}));
+ assert.equal(n,0);
+});
+test("retry delay grows to 15 minutes and 90 retries stay inside 24 hours",()=>{
+ assert.deepEqual([1,2,3,4,5,90].map(retryDelay),[60,120,240,480,900,900]);
+ let total=0;for(let i=1;i<=90;i++) total+=retryDelay(i);
+ assert.ok(total>20*3600&&total<23*3600);
 });
 test("same source/event across different batches has identical alert key; conflict refused",async()=>{
  const a=await fixture([event(types[0]),event(types[0])]),b=await fixture([event("heartbeat","b"),event(types[0])]);
@@ -40,7 +61,7 @@ test("dispatch sends only sanitized body and stable id, accepts only strict rece
 });
 test("fanout and dispatch use separate queues with failure retry",async()=>{
  const f=await fixture([event(types[0]),event(types[1],"b")]);let ack=0,retry=0,items=[];
- const msg={body:f.body,ack(){ack++},retry(){retry++}};
+ const msg={body:f.body,attempts:3,ack(){ack++},retry(o){retry++;assert.equal(o.delaySeconds,240)}};
  f.env.LOGIN_ALERTS={sendBatch:async a=>{items=a;}};
  await consume({queue:"objects",messages:[msg]},f.env);
  assert.equal(ack,1);assert.equal(items.length,2);
