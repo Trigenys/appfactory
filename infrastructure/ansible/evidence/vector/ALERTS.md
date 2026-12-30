@@ -3,7 +3,7 @@
 No real identities, credentials or results in Git. This does not deploy
 anything. Keep the existing ingestion Worker and sender unchanged. Enable
 each stage in order with explicit owner authorization; the first stage has
-offline executable tests, the remaining stages are design/acceptance tasks.
+offline executable tests, the second stage has a source candidate and a separate Notify dependency, the remaining stages are design/acceptance tasks.
 
 ## 1. Dead-man switch: heartbeat (first)
 
@@ -51,16 +51,42 @@ and verified notification routing. Rollback: remove only owned event
 notification rule, disable owned consumer, pause external check explicitly;
 retain queue/DLQ until inspected; never touch evidence or locks.
 
-## 2–5. Next stages (ordered, not yet enabled)
+## 2. Unexpected successful SSH authentication (candidate, not enabled)
 
-2. Unexpected successful SSH password or keyboard-interactive auth: P1 on
-   either existing event type. Extend the observer to deliver a sanitized
-   event via the shared Trigenys Notify service (if independently reachable),
-   or an approved independent adapter. Durable dedup by source + event_id,
-   retry on failure, delivery receipt, no raw message, username or IP in
-   notifications. Delayed login events must still alert; do not apply the
-   heartbeat freshness filter. Test repeated delivery, notifier failure and
-   distinct events, including mixed batches.
+Separate queue-only `login-observer.mjs`, with its own R2 event notification
+queue and sanitized dispatch queue (and DLQs). Do not attach these consumers
+to the heartbeat queue. Verify actual R2 bytes using the shared verifier.
+For password or keyboard-interactive success, emit a versioned event containing
+only a SHA-256 alert ID (source + event_id) and the event type. Do not discard
+old source timestamps: a buffered login still matters. Fanout sends at most
+100 tiny messages in one queue operation. Dispatch uses one stable request ID
+per event, no username, IP, source identifier, time or evidence in Notify.
+Cloudflare queue delivery remains at-least-once; Notify owns durable dedup.
+
+Reuse Trigenys Notify `POST /v1/alerts` and its independent Telegram channel,
+not WAHA on a monitored host. Existing legacy receipt is insufficient: it can
+return sent for a concurrent claim before Telegram acknowledges. Dependency:
+[Notify confirmed receipts PR #186](https://github.com/Trigenys/trigenys-notify/pull/186)
+(new opt-in `confirmed-v1`, migration 0021). Never set
+`NOTIFY_CONFIRMED_RECEIPTS_VERIFIED=true` until the exact deployed endpoint,
+receipt header, scoped caller and actual consenting operator delivery are
+qualified. Use a dedicated alert-only caller, reviewed HTTPS endpoint and
+secret, in a separately approved deployment. A legacy 202 or 200 suppressed
+cannot ACK a dispatch. 503 retries; pending/uncertain receipts go to DLQ for
+manual reconciliation rather than blind resend. Monitor queue age, DLQ and
+provider rate limits independently. Receipt = Telegram API acceptance plus
+stored receipt, not proof of inbox visibility. On rollback, disable the owned
+R2 event rule and consumers, retain DLQs and receipt ledger; no evidence
+mutation or impact on heartbeat/ingest.
+
+Lab tests: old mixed batch, different batch with same event, hash mismatch,
+fanout failure/replay, 100 events, Notify downtime, concurrent deliveries,
+ambiguous provider ACK and real consenting operator receipt. Verify configured
+queue retention and alert-storm cost limits. Production gate: heartbeat stable
+and confirmed Notify contract qualified; no resource provisioned here.
+
+## 3–5. Next stages (ordered, not yet enabled)
+
 3. Collector refusals: independent provider status metrics for the dedicated
    endpoint. Proposed threshold >=3 non-2xx ingest responses in 5 minutes,
    immediate 400/413 because batches can be lost. Classify 401/403/404,

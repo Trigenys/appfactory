@@ -11,9 +11,9 @@ const PING = /^https:\/\/hc-ping\.com\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0
 const fresh = (value, now) => Number.isFinite(value) && value >= now - MAX_AGE && value <= now + FUTURE;
 const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,"0")).join("");
 const invalid = () => { throw Error("invalid evidence or configuration"); };
-export async function inspect(message, env, clock = Date.now) {
+export async function verifyStoredBatch(message, env) {
   if (typeof env.SECOPS_SOURCE_ID !== "string" || !ID.test(env.SECOPS_SOURCE_ID) ||
-      !env.SECOPS_BUCKET_NAME || !env.EVIDENCE || !PING.test(env.HEARTBEAT_PING_URL ?? "")) invalid();
+      !env.SECOPS_BUCKET_NAME || !env.EVIDENCE) invalid();
   const source = env.SECOPS_SOURCE_ID;
   const prefix = "evidence/v1/" + source + "/";
   const key = message?.object?.key;
@@ -26,14 +26,13 @@ export async function inspect(message, env, clock = Date.now) {
       obj.customMetadata?.sha256 !== expected) invalid();
   const bytes = await obj.arrayBuffer();
   if (bytes.byteLength !== obj.size || hex(await crypto.subtle.digest("SHA-256", bytes)) !== expected) invalid();
-  const now = clock();
   const received = Date.parse(obj.customMetadata.received_at);
   const uploaded = new Date(obj.uploaded).getTime();
   const raw = new TextDecoder("utf-8",{fatal:true}).decode(bytes);
   if (!raw.endsWith("\n")) invalid();
   const lines = raw.slice(0,-1).split("\n");
   if (!lines.length || lines.length > 100) invalid();
-  let newest = -Infinity;
+  const events = [];
   for (const line of lines) {
     const e = JSON.parse(line);
     if (!e || Object.keys(e).length !== FIELDS.length || !FIELDS.every(k=>Object.hasOwn(e,k)) ||
@@ -42,9 +41,20 @@ export async function inspect(message, env, clock = Date.now) {
         !TIME.test(e.source_timestamp) || !Number.isFinite(Date.parse(e.source_timestamp))) invalid();
     if (e.event_type === "heartbeat") {
       if (e.observed_ip !== "") invalid();
-      const ts = Date.parse(e.source_timestamp);
-      if (fresh(ts, now)) newest = Math.max(newest, ts);
+
     }
+    events.push(e);
+  }
+  return {events, received, uploaded};
+}
+export async function inspect(message, env, clock = Date.now) {
+  if (!PING.test(env.HEARTBEAT_PING_URL ?? "")) invalid();
+  const {events, received, uploaded} = await verifyStoredBatch(message, env);
+  const now = clock();
+  let newest = -Infinity;
+  for (const e of events) {
+    const ts = Date.parse(e.source_timestamp);
+    if (e.event_type === "heartbeat" && fresh(ts, now)) newest = Math.max(newest, ts);
   }
   // Delayed/replayed objects never extend health beyond the bounded freshness window.
   return { eligible: fresh(received,now) && fresh(uploaded,now) && fresh(newest,now),
