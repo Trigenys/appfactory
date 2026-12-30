@@ -9,20 +9,18 @@
   "vars": {
     "SECOPS_SOURCE_ID": "REPLACE-source",
     "SECOPS_BUCKET_NAME": "REPLACE-evidence",
-    "QUEUE_WATCH_DEAD": "PRESENCE_DLQ,LOGIN_DLQ,DISPATCH_DLQ",
-    "QUEUE_WATCH_LIVE": "PRESENCE,LOGIN,DISPATCH"
+    "QUEUE_WATCH_DEAD": "OBJECTS_DLQ,DISPATCH_DLQ",
+    "QUEUE_WATCH_LIVE": "OBJECTS,LOGIN_ALERTS"
   },
   "queues": {
     "producers": [
-      { "binding": "PRESENCE", "queue": "REPLACE-presence" },
-      { "binding": "PRESENCE_DLQ", "queue": "REPLACE-presence-dlq" },
-      { "binding": "LOGIN", "queue": "REPLACE-login" },
-      { "binding": "LOGIN_DLQ", "queue": "REPLACE-login-dlq" },
-      { "binding": "DISPATCH", "queue": "REPLACE-dispatch" },
+      { "binding": "OBJECTS", "queue": "REPLACE-objects" },
+      { "binding": "OBJECTS_DLQ", "queue": "REPLACE-objects-dlq" },
+      { "binding": "LOGIN_ALERTS", "queue": "REPLACE-dispatch" },
       { "binding": "DISPATCH_DLQ", "queue": "REPLACE-dispatch-dlq" }
     ],
     "consumers": [
-      { "queue": "REPLACE-presence", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 5, "dead_letter_queue": "REPLACE-presence-dlq" }
+      { "queue": "REPLACE-objects", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 5, "dead_letter_queue": "REPLACE-objects-dlq" }
     ]
   }
 }

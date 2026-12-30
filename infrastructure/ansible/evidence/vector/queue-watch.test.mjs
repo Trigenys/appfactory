@@ -13,10 +13,14 @@ test("empty dead-letter queues and recent backlog report success",async()=>{
   assert.deepEqual(await run(queue(0),queue(0)),[url]);
   assert.deepEqual(await run(queue(0),queue(40,60000)),[url]);
 });
-test("any dead letter, old or undated backlog reports failure",async()=>{
+test("any dead letter or old backlog reports failure, even when another age is unknown",async()=>{
   assert.deepEqual(await run(queue(1,1000),queue(0)),[url+"/fail"]);
   assert.deepEqual(await run(queue(0),queue(1,1800001)),[url+"/fail"]);
-  assert.deepEqual(await run(queue(0),queue(1)),[url+"/fail"]);
+  assert.deepEqual(await run(queue(1,1000),queue(99)),[url+"/fail"]);
+});
+test("messages counted before their age is known send nothing",async()=>{
+  // Observed on real queues right after sendBatch: backlogCount 99, no timestamp.
+  await assert.rejects(run(queue(0),queue(99)),/age unknown/);
 });
 test("unreadable metrics or configuration never report success",async()=>{
   await assert.rejects(run({metrics:async()=>{throw Error("down")}},queue(0)));

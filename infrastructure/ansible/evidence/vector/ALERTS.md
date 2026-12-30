@@ -13,22 +13,26 @@ and Cloudflare, subject to owner approval). Avoid scanning all historical
 content-addressed keys every minute, which grows with retention. No third-party
 receives evidence records or source addresses; send an empty HTTPS ping only.
 
-- Separate queue, dead-letter queue (DLQ) and queue-only Worker
-  `heartbeat-observer.mjs`. No fetch handler, public route, or ingress secret.
+- One object queue, its dead-letter queue (DLQ) and the queue-only Worker
+  `presence-worker.mjs`, which also finds the logins (section 2) and watches the
+  queues (section 2b). No fetch handler, public route, or ingress secret.
   Configure the source ID, exact bucket name, private R2 binding EVIDENCE,
   and encrypted HEARTBEAT_PING_URL secret (one UUID-based hc-ping.com check).
   The R2 binding technically grants write access; this Worker only reads.
   Scope to the dedicated evidence bucket, audit deployment privileges, do
   not grant R2 credentials to the external monitor or monitored host.
 - Register only object-create events under the reviewed source prefix and
-  .jsonl suffix. Use a dedicated queue, not an existing consumer. Configure
+  .jsonl suffix, with one rule and one queue. The provider documents overlapping
+  rules as not allowed, and a second queue doubles the operations. Configure
   max_batch_size 5, max_batch_timeout 1 s, max_retries 5, DLQ and concurrency
   appropriate to provider limits; verify delivery and queue lag on lab first.
 - Only verified bytes with matching SHA-256 key and metadata, a fresh source
   heartbeat and fresh independent R2 upload/receipt reset the check. SSH
   activity alone never does. Source/receipt/upload freshness: 90 seconds,
   future clock tolerance 10 seconds. Invalid objects retry then go to DLQ.
-  Stale but valid objects are acknowledged without ping.
+  Stale but valid objects are acknowledged without ping. A refused ping is not
+  retried: the next heartbeat follows within a minute, and retries during a monitor
+  outage would use up the daily queue operations that the login alerts need.
 - Only HTTP 200 with the exact body `OK` counts as a ping: the service also
   answers 200 for a deleted (`OK (not found)`) or rate-limited check. Redirects
   are refused and never followed. While a long backlog drains, heartbeats are
@@ -45,7 +49,7 @@ receives evidence records or source addresses; send an empty HTTPS ping only.
   observability settings. Never share the ping UUID. Queue messages themselves
   contain storage keys and must be protected, including the DLQ.
 
-Lab: node --test heartbeat-observer.test.mjs. Then real **disposable** R2/Queue
+Lab: node --test heartbeat-observer.test.mjs presence-worker.test.mjs. Then real **disposable** R2/Queue
 and external check: fresh heartbeat, SSH-only object, old buffered heartbeat,
 wrong key/hash/source, duplicate, monitor 503, queue outage, no heartbeat,
 recover, loss of cloud connectivity, DLQ and alert reception. Verify no change
@@ -57,9 +61,13 @@ retain queue/DLQ until inspected; never touch evidence or locks.
 
 ## 2. Unexpected successful SSH authentication (candidate, not enabled)
 
-Separate queue-only `login-observer.mjs`, with its own R2 event notification
-queue and sanitized dispatch queue (and DLQs). Do not attach these consumers
-to the heartbeat queue. Verify actual R2 bytes using the shared verifier.
+Two steps. The presence Worker reads and verifies each object once, then runs two
+independent actions side by side: the presence ping and `fanout()`, which puts the
+login alerts in the sanitized dispatch queue. Either one can fail or hang (10 s
+limit) without stopping the other; only an alert that was not queued replays the
+object. A replay can queue the same alert twice: Notify removes the duplicate.
+Then the queue-only `login-observer.mjs` consumes the dispatch queue and calls
+Notify. It alone holds the Notify token, and it has no access to the evidence.
 For password or keyboard-interactive success, emit a versioned event containing
 only a SHA-256 alert ID (source + event_id), the event type, a short reference
 (first 12 hex digits of event_id) and a flag set when evidence was received more
@@ -76,7 +84,7 @@ Dispatch queue: `max_batch_size` 5, `max_concurrency` 1, `max_retries` 90.
 Retries wait 1, 2, 4, 8, then 15 minutes, about 21 h 45 in total, so a Notify or
 Telegram outage does not lose the alert. This stays inside the 24-hour message
 retention of the free plan; with longer retention, `max_retries` accepts at most
-100. Object queue: `max_retries` 5. A storm stays one alert per login: grouping
+100. Object queue: `max_retries` 5, about 31 minutes, then the DLQ. A storm stays one alert per login: grouping
 would need extra state and lose exact deduplication. At 20 Telegram messages per
 minute, a burst is spread by the retries and can take tens of minutes.
 
@@ -116,25 +124,25 @@ R2 event rule.
 through producer bindings and pings its own Healthchecks check. It never sends to,
 reads or purges a queue.
 
-It runs inside the presence Worker: deploy `presence-worker.mjs` (from
-`presence-worker.wrangler.example.json`) instead of `heartbeat-observer.mjs` alone.
-The presence queue wakes it about every minute, so no cron trigger is used.
+It runs inside the presence Worker: start from `presence-worker.wrangler.example.json`.
+The object queue wakes it about every minute, so no cron trigger is used.
 
-- Isolation: presence messages are pinged and settled first. The watch then runs at
+- Isolation: object messages are settled first. The watch then runs at
   most every 4 minutes per isolate, for at most 10 seconds, and its errors are caught.
-  It cannot block or replay a presence signal. The two ping URLs must differ,
+  It cannot block or replay a presence signal or a login alert. The two ping URLs must differ,
   otherwise the watch refuses to run.
-- When nothing reaches the presence queue, the watch does not run either: both
+- When nothing reaches the object queue, the watch does not run either: both
   external checks expire and both must alert. A stopped source therefore also raises
   the queue alert; look at the presence check first.
 
-- `QUEUE_WATCH_DEAD`: comma-separated binding names of every DLQ, including the
-  heartbeat one. `QUEUE_WATCH_LIVE`: binding names of the object, dispatch and
-  heartbeat queues. `QUEUE_WATCH_PING_URL`: encrypted secret, a check separate
+- `QUEUE_WATCH_DEAD`: comma-separated binding names of every DLQ.
+  `QUEUE_WATCH_LIVE`: binding names of the object and dispatch queues. `QUEUE_WATCH_PING_URL`: encrypted secret, a check separate
   from the heartbeat one (period 5 min, grace 10 min).
 - Success only when all DLQs are empty and no live message is older than 30
   minutes; otherwise it calls `/fail`. Unreadable metrics send nothing, so the
-  check expires by itself.
+  check expires by itself. The same applies when messages are waiting but their age
+  is unknown, which the provider reports just after a send: the watch runs again on
+  the next batch.
 - Inspect a DLQ message within its retention (24 hours on the free plan). An
   expired DLQ message empties the queue: a recovered check does not prove that
   the alert was handled.
@@ -166,6 +174,11 @@ The presence queue wakes it about every minute, so no cron trigger is used.
    traffic; queue write/read/delete and readback add operations. Actual costs
    and budgets remain unverified. Estimate with current plan and observed
    workload, not this arithmetic as a bill.
+   Queue budget: every message costs at least three operations (write, read,
+   delete) per 64 KB; larger batches save nothing. The free plan allows 10,000
+   operations per day for the whole account, and further operations then **fail**
+   until 00:00 UTC, which silences the alerts. Compute objects per day x 3 before
+   activation and keep a margin for bursts and retries.
 
 Falco stays in lab/preparation until stable external evidence and first alert
 are verified; no installation or rule activation implied.

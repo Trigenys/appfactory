@@ -1,4 +1,4 @@
-// Queue-only observer. No ingress, evidence mutation, or notification payload.
+// Evidence verifier and presence signal, used by presence-worker.mjs. No evidence mutation or notification payload.
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const HEX = /^[a-f0-9]{64}$/;
 const MAX_BYTES = 131072;
@@ -60,31 +60,11 @@ export async function verifyStoredBatch(message, env) {
   }
   return {events, received, uploaded};
 }
-export async function inspect(message, env, clock = Date.now) {
-  if (!PING.test(env.HEARTBEAT_PING_URL ?? "")) invalid();
-  const {events, received, uploaded} = await verifyStoredBatch(message, env);
+/** Pings only for a fresh heartbeat. Input: the result of verifyStoredBatch. */
+export async function signal({events, received, uploaded}, env, {clock=Date.now, request=fetch}={}) {
   const now = clock();
-  let newest = -Infinity;
-  for (const e of events) {
-    const ts = Date.parse(e.source_timestamp);
-    if (e.event_type === "heartbeat" && fresh(ts, now)) newest = Math.max(newest, ts);
-  }
   // Delayed/replayed objects never extend health beyond the bounded freshness window.
-  return { eligible: fresh(received,now) && fresh(uploaded,now) && fresh(newest,now),
-    expires: Math.min(received, uploaded, newest) + MAX_AGE };
+  if (!fresh(received,now) || !fresh(uploaded,now) ||
+      !events.some(e => e.event_type === "heartbeat" && fresh(Date.parse(e.source_timestamp),now))) return;
+  await ping(env.HEARTBEAT_PING_URL, {request});
 }
-export async function consume(batch, env, {clock=Date.now, request=fetch}={}) {
-  for (const msg of batch.messages) {
-    try {
-      const info = await inspect(msg.body,env,clock);
-      if (info.eligible && clock() <= info.expires) {
-        await ping(env.HEARTBEAT_PING_URL, {request});
-      }
-      msg.ack();
-    } catch {
-      // No object key, event, URL, secret or exception is logged.
-      msg.retry({delaySeconds:15});
-    }
-  }
-}
-export default { async queue(batch,env) { await consume(batch,env); } };

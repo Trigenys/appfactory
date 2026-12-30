@@ -1,5 +1,4 @@
-// Separate R2 notification + sanitized dispatch queues; no heartbeat coupling.
-import {verifyStoredBatch} from "./heartbeat-observer.mjs";
+// fanout() runs in presence-worker.mjs; the default export only consumes the sanitized dispatch queue, without R2 access.
 const TYPES = new Set(["ssh_auth_success_password","ssh_auth_success_interactive"]);
 const HEX = /^[a-f0-9]{64}$/;
 const REF = /^[a-f0-9]{4}(?:-[a-f0-9]{4}){2}$/;
@@ -12,8 +11,7 @@ const summaries = {
   ssh_auth_success_password:"Connexion SSH par mot de passe réussie. Vérifier immédiatement les preuves et la politique SSH.",
   ssh_auth_success_interactive:"Connexion SSH interactive réussie. Vérifier immédiatement les preuves et la politique SSH."
 };
-export async function classify(message, env) {
-  const {events, received} = await verifyStoredBatch(message,env);
+export async function classify({events, received}) {
   const alerts = new Map();
   for(const e of events) {
     if (!TYPES.has(e.event_type)) continue;
@@ -53,17 +51,16 @@ export async function deliver(alert,env,request=fetch) {
   const receipt=await response.json();
   if(receipt?.state!=="sent") throw Error("invalid alert receipt");
 }
+/** Input: the result of verifyStoredBatch. A replay sends the same IDs again; Notify removes the duplicates. */
+export async function fanout(stored,env) {
+  const alerts=await classify(stored);
+  if(alerts.length) await env.LOGIN_ALERTS.sendBatch(alerts.map(body=>({body,contentType:"json"})));
+}
 export async function consume(batch,env,{request=fetch}={}) {
-  if (!env.LOGIN_OBJECT_QUEUE||!env.LOGIN_DISPATCH_QUEUE||env.LOGIN_OBJECT_QUEUE===env.LOGIN_DISPATCH_QUEUE||
-      ![env.LOGIN_OBJECT_QUEUE,env.LOGIN_DISPATCH_QUEUE].includes(batch.queue)) throw Error("unexpected queue");
+  if (!env.LOGIN_DISPATCH_QUEUE||batch.queue!==env.LOGIN_DISPATCH_QUEUE) throw Error("unexpected queue");
   for(const msg of batch.messages) {
-    try {
-      if(batch.queue===env.LOGIN_OBJECT_QUEUE) {
-        const alerts=await classify(msg.body,env);
-        if(alerts.length) await env.LOGIN_ALERTS.sendBatch(alerts.map(body=>({body,contentType:"json"})));
-      } else { await deliver(msg.body,env,request); }
-      msg.ack();
-    } catch {msg.retry({delaySeconds:retryDelay(msg.attempts)});}
+    try { await deliver(msg.body,env,request); msg.ack(); }
+    catch {msg.retry({delaySeconds:retryDelay(msg.attempts)});}
   }
 }
 export default {async queue(batch,env){await consume(batch,env);}};

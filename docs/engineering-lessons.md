@@ -208,3 +208,15 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Resolution:** with the flag, the waiting alerts were delivered on their third attempt, none lost. The watch now runs inside the presence Worker, after the presence messages are settled, so it needs no cron trigger.
 
 **Prevention:** `login-observer.wrangler.example.json` carries the flag and `login-observer.test.mjs` fails without it. Any candidate Worker ships with a guarded example configuration and is tried once against the real platform.
+
+### Queue operations counted before activation, same day
+
+**What happened:** two consumers each had their own queue for the same stored objects. At the observed rate this would have exceeded the free daily queue operations, after which the provider refuses operations until midnight UTC and alerts stop.
+
+**Root cause:** operations are billed per message, not per batch, and the design was not costed with the real object rate.
+
+**Resolution:** one object queue, read and verified once, with two independent actions. A refused presence ping is no longer retried, because an outage of the monitor alone could have used up the same allowance.
+
+**Prevention:** `presence-worker.test.mjs` requires a single object consumer, a single read per object and isolation in both directions. For any metered alert path, compute the daily operations in the normal case and during an outage before activation, and check what the provider does beyond the limit.
+
+**Found by replaying a burst on the real queues:** the watch, now running right after the alerts are queued, raised a false failure. The provider already counted the messages but did not know their age yet, and the code read "unknown" as "too old". Unknown now sends nothing and the watch runs again on the next batch; `queue-watch.test.mjs` covers it. General rule: an unknown measurement is a third state, never success nor failure.

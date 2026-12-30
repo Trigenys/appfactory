@@ -1,7 +1,10 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {classify,deliver,consume,retryDelay} from "./login-observer.mjs";
+import {classify as sort,deliver,consume,retryDelay} from "./login-observer.mjs";
+import {verifyStoredBatch} from "./heartbeat-observer.mjs";
+import {observe} from "./presence-worker.mjs";
+const classify=async(body,env)=>sort(await verifyStoredBatch(body,env));
 const event=(type,id="a")=>({source_id:"fixture",source_timestamp:"2025-01-01T00:00:00Z",event_id:id.repeat(64),event_type:type,observed_ip:type==="heartbeat"?"":"192.0.2.1"});
 async function fixture(events) {
   const bytes=new TextEncoder().encode(events.map(e=>JSON.stringify(e)).join("\n")+"\n");
@@ -9,7 +12,7 @@ async function fixture(events) {
   const obj={size:bytes.length,uploaded:new Date("2025-01-01"),customMetadata:{sha256:hash,received_at:"2025-01-01T00:00:00Z"},arrayBuffer:async()=>bytes.buffer};
   const body={bucket:"fixture-bucket",action:"PutObject",object:{key:"evidence/v1/fixture/"+hash+".jsonl"}};
   const env={SECOPS_SOURCE_ID:"fixture",SECOPS_BUCKET_NAME:"fixture-bucket",EVIDENCE:{get:async()=>obj},
-    LOGIN_OBJECT_QUEUE:"objects",LOGIN_DISPATCH_QUEUE:"dispatch",NOTIFY_CONFIRMED_RECEIPTS_VERIFIED:"true",
+    LOGIN_DISPATCH_QUEUE:"dispatch",NOTIFY_CONFIRMED_RECEIPTS_VERIFIED:"true",
     NOTIFY_CALLER_TOKEN:"x".repeat(40),NOTIFY_ALERT_URL:"https://notify.example.invalid/v1/alerts"};
   return {body,env,obj};
 }
@@ -64,7 +67,7 @@ test("fanout and dispatch use separate queues with failure retry",async()=>{
  const f=await fixture([event(types[0]),event(types[1],"b")]);let ack=0,retry=0,items=[];
  const msg={body:f.body,attempts:3,ack(){ack++},retry(o){retry++;assert.equal(o.delaySeconds,240)}};
  f.env.LOGIN_ALERTS={sendBatch:async a=>{items=a;}};
- await consume({queue:"objects",messages:[msg]},f.env);
+ await observe({queue:"objects",messages:[msg]},f.env);
  assert.equal(ack,1);assert.equal(items.length,2);
  msg.body=items[0].body;
  await consume({queue:"dispatch",messages:[msg]},f.env,{request:async()=>new Response(null,{status:503})});
@@ -76,9 +79,10 @@ test("example configuration can reach a same-account Notify and keeps the qualif
  // Without this flag, fetch to workers.dev in the same account answers 404 (error 1042).
  assert.ok(c.compatibility_flags.includes("global_fetch_strictly_public"));
  assert.equal(c.workers_dev,false);assert.equal(c.vars.NOTIFY_CONFIRMED_RECEIPTS_VERIFIED,"false");
- const [objects,dispatch]=[c.vars.LOGIN_OBJECT_QUEUE,c.vars.LOGIN_DISPATCH_QUEUE].map(q=>c.queues.consumers.find(x=>x.queue===q));
- assert.deepEqual([objects.max_batch_size,objects.max_retries],[5,5]);
+ const [dispatch,...others]=c.queues.consumers;
+ assert.equal(others.length,0);assert.equal(dispatch.queue,c.vars.LOGIN_DISPATCH_QUEUE);
+ // Dispatch holds the Notify token, so it gets no access to the evidence.
+ assert.equal(c.r2_buckets,undefined);
  assert.deepEqual([dispatch.max_batch_size,dispatch.max_concurrency,dispatch.max_retries],[5,1,90]);
- assert.ok(objects.dead_letter_queue&&dispatch.dead_letter_queue&&objects.dead_letter_queue!==dispatch.dead_letter_queue);
- assert.equal(c.queues.producers.find(x=>x.binding==="LOGIN_ALERTS").queue,c.vars.LOGIN_DISPATCH_QUEUE);
+ assert.ok(dispatch.dead_letter_queue);
 });
