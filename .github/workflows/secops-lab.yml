@@ -149,4 +149,4 @@ jobs:
         with:
           node-version: '24'
       - name: Test ingestion, auth, bounded schema, retry and storage failure
-        run: node --test infrastructure/ansible/evidence/vector/worker.test.mjs
+        run: node --test infrastructure/ansible/evidence/vector/worker.test.mjs infrastructure/ansible/evidence/vector/heartbeat-observer.test.mjs

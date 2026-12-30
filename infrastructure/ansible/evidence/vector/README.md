@@ -186,3 +186,8 @@ References:
 - https://developers.cloudflare.com/r2/api/workers/workers-api-reference/
 - https://developers.cloudflare.com/r2/buckets/bucket-locks/
 - https://developers.cloudflare.com/workers/configuration/secrets/
+
+## Follow-up operator runbooks
+
+- [SEC-04A staged alerts](ALERTS.md) — independent watchdog candidate, no deployment.
+- [Read and verify retained evidence](READ-EVIDENCE.md) — S3 read-only custodian workflow.
