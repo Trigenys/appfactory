@@ -135,6 +135,7 @@ jobs:
         run: |
           image='timberio/vector:0.64.0-debian@sha256:7082f74b3b403057f75fdde4233a61e91c665b3c94106cd1792b86c2a5042a63'
           docker pull --platform linux/amd64 "$image"
+          python3 -m unittest discover -s infrastructure/ansible/evidence/vector/diagnostics -v
           bash infrastructure/ansible/evidence/vector/validate-vector.sh "$image"
 
   worker-evidence:

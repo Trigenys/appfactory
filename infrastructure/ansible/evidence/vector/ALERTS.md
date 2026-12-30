@@ -87,19 +87,12 @@ and confirmed Notify contract qualified; no resource provisioned here.
 
 ## 3–5. Next stages (ordered, not yet enabled)
 
-3. Collector refusals: independent provider status metrics for the dedicated
-   endpoint. Proposed threshold >=3 non-2xx ingest responses in 5 minutes,
-   immediate 400/413 because batches can be lost. Classify 401/403/404,
-   429 and 5xx separately; edge refusals may not reach Worker. Confirm actual
-   metrics dimensions and availability before promising coverage. Local sender
-   errors unavailable to cloud telemetry are a separate signal; do not count
-   raw unauthenticated Internet requests as confirmed sender failures.
-4. Buffer: proposed warning 70%, critical 85%, plus any observed disk-full
-   or discarded-event counter. Vector's API is disabled: qualify a local-only
-   internal_metrics source and sanitized, authenticated diagnostics separately
-   from evidence, without opening a public socket. Measure pending-byte metric,
-   not apparent allocated file size, and test saturation/recovery on a lab.
-   A diagnostic outage cannot suppress the external heartbeat alarm.
+3. Collector responses and 4. sender buffer now have a shared lab candidate
+   in [diagnostics](diagnostics/README.md). The timer reads the forward sink's
+   cumulative HTTP counters and pending bytes, retains notification transitions
+   in SQLite and sends via the qualified Notify confirmed-v1 endpoint.
+   This approach observes responses actually returned to the sender, including
+   edge-generated HTTP statuses. Provider-wide metrics remain a separate view.
 5. Costs: provider metrics for Worker/Queue/R2 operations and retained bytes,
    plus actual billing reconciliation with Trigenys FinOps. Set an approved
    monthly budget and alert at 50/80/100%, and on unexpected daily rate spikes.

@@ -11,6 +11,7 @@ docker image inspect "$image" >/dev/null
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 cat sender.toml sender-tests.toml > "$work/sender-with-tests.toml"
+cat sender.toml diagnostics/diagnostics.toml > "$work/sender-diagnostics.toml"
 cat receiver.toml receiver-tests.toml > "$work/receiver-with-tests.toml"
 run() {
   docker run --rm --network none --entrypoint vector \
@@ -30,6 +31,7 @@ version="$(run --version)"
 }
 run validate --no-environment /candidate/sender.toml
 run validate --no-environment /candidate/receiver.toml
+run validate --no-environment /fixtures/sender-diagnostics.toml
 run test /fixtures/sender-with-tests.toml
 run test /fixtures/receiver-with-tests.toml
 printf '%s\n' 'Vector candidate compiles and synthetic transform tests passed; no native journal, HTTPS delivery or durable receipt was exercised.'

@@ -1,0 +1,29 @@
+# Optional fragment appended to the reviewed sender configuration in the lab.
+[sources.secops_metrics]
+type = "internal_metrics"
+scrape_interval_secs = 5
+
+[transforms.secops_projection]
+type = "remap"
+inputs = ["secops_metrics"]
+drop_on_abort = true
+drop_on_error = true
+source = '''
+if .tags.component_id != "forward" { abort }
+if .name == "http_client_responses_total" {
+  status = string!(.tags.status)
+  if !match(status, r'^[1-5][0-9]{2}$') { abort }
+  .name = "responses_total"
+  .tags = {"status": status}
+} else if .name == "buffer_size_bytes" {
+  if .tags.stage != "0" { abort }
+  .name = "pending_bytes"
+  .tags = {}
+} else { abort }
+.namespace = "secops"
+'''
+
+[sinks.secops_local]
+type = "prometheus_exporter"
+inputs = ["secops_projection"]
+address = "127.0.0.1:19598"
