@@ -20,7 +20,7 @@
       { "binding": "DISPATCH_DLQ", "queue": "REPLACE-dispatch-dlq" }
     ],
     "consumers": [
-      { "queue": "REPLACE-objects", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 5, "dead_letter_queue": "REPLACE-objects-dlq" }
+      { "queue": "REPLACE-objects", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 5, "dead_letter_queue": "REPLACE-objects-dlq" }
     ]
   }
 }

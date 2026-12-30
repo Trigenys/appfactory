@@ -92,6 +92,8 @@ test("example configuration has no cron or route and watches every queue of the 
   assert.deepEqual(bound(c.vars.QUEUE_WATCH_LIVE),consumers.map(x=>x.queue).sort());
   assert.deepEqual(bound(c.vars.QUEUE_WATCH_DEAD),consumers.map(x=>x.dead_letter_queue).sort());
   assert.equal(c.queues.consumers.length,1);assert.equal(c.queues.consumers[0].max_retries,5);
+  // One full object per wake-up stays inside the 10 ms CPU limit of the free plan; five do not.
+  assert.equal(c.queues.consumers[0].max_batch_size,1);
   assert.equal(c.queues.producers.find(p=>p.binding==="LOGIN_ALERTS").queue,login.vars.LOGIN_DISPATCH_QUEUE);
   // Ping URLs are encrypted secrets, never plain variables.
   assert.ok(!("HEARTBEAT_PING_URL" in c.vars)&&!("QUEUE_WATCH_PING_URL" in c.vars));

@@ -24,8 +24,10 @@ receives evidence records or source addresses; send an empty HTTPS ping only.
 - Register only object-create events under the reviewed source prefix and
   .jsonl suffix, with one rule and one queue. The provider documents overlapping
   rules as not allowed, and a second queue doubles the operations. Configure
-  max_batch_size 5, max_batch_timeout 1 s, max_retries 5, DLQ and concurrency
+  max_batch_size 1, max_batch_timeout 1 s, max_retries 5, DLQ and concurrency
   appropriate to provider limits; verify delivery and queue lag on lab first.
+  One object per wake-up bounds the CPU time (free plan: 10 ms) and costs no extra
+  queue operation, since these are billed per message.
 - Only verified bytes with matching SHA-256 key and metadata, a fresh source
   heartbeat and fresh independent R2 upload/receipt reset the check. SSH
   activity alone never does. Source/receipt/upload freshness: 90 seconds,
