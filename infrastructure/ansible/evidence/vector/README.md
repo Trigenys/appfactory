@@ -64,7 +64,13 @@ mTLS receiver files are retained for optional lab use; see the earlier design in
   disk spool and journal retention. HTTP 400 (schema) and 413 (body limit)
   are permanent rejections, as are other unlisted status codes (e.g. 405/415);
   Vector may discard such batches. Alert on delivery errors and reconcile gaps;
-  never claim lossless transport. Disk sync/rotation and source compromise can
+  never claim lossless transport. A 413 can come from the Worker or an upstream
+  HTTP intermediary. Vector does not split a refused batch on retry; adding
+  413 to the retry set could indefinitely retain an unsendable batch. Keep the
+  32 KiB target below the receiver limit, investigate any 413 immediately,
+  preserve the local journal, and reconcile/recover missing events where
+  possible. A discarded batch is not recoverable from the Vector spool.
+  Disk sync/rotation and source compromise can
   still lose or falsify events. Heartbeat is not sequence proof.
   Keep `current_boot_only = true`: false is rejected at runtime by Vector on
   systemd 250–257, including Ubuntu 24.04 (255), even though
@@ -89,7 +95,11 @@ mTLS receiver files are retained for optional lab use; see the earlier design in
    for its own synthetic lab prefix; it is not a test of this Worker's prefix.
    Separately verify the actual Worker-written synthetic object cannot be
    overwritten or deleted during its lock with an independent lab custodian
-   credential. Never test destruction on real evidence.
+   credential. A Wrangler `r2 object delete` success message alone is not proof
+   of deletion or of lock enforcement. For a synthetic object, independently
+   read it back and verify its exact bytes/hash after the denied/no-op delete;
+   record the API result and check separately that the lock remains configured.
+   Never test destruction on real evidence.
 3. Deploy the reviewed Worker code in `worker.mjs` into a disposable Worker
    using the Cloudflare dashboard or a new `cf` project
    (https://developers.cloudflare.com/r2/get-started/workers-api/).
@@ -120,7 +130,33 @@ mTLS receiver files are retained for optional lab use; see the earlier design in
    No signing key on monitored host; a content digest alone is not a signature.
 6. Production only on explicit owner decision after lab: separate real bucket,
    retention, cost/access policy and verified prefix lock; no live results or
-   endpoints in GitHub.
+   endpoints in GitHub. Deploy the Worker BEFORE starting the sender. Verify
+   the intended endpoint with an authenticated synthetic request and independent
+   readback of a retained object under the correct prefix. A sender startup or
+   configuration validation alone is not an end-to-end readiness check.
+
+## Operational limits and incidents
+
+- During persistent 401/403/404 responses the sender deliberately retries.
+  A service stop/restart can wait for the configured 45-second stop timeout
+  and then be killed by systemd. Do not repeatedly restart to fix a remote
+  authentication or routing refusal. Preserve the spool, correct the Worker
+  endpoint or secret, and verify resumed receipts and pending delivery. A
+  forced stop is not a guarantee of zero loss. For token rotation, coordinate
+  the remote secret and private sender environment update in an approved
+  maintenance window; this V1 uses one token, so temporary refusals are
+  possible. Confirm fresh receipts after restarting and reconcile event IDs.
+- A full 512 MiB spool is not yet qualified: blocking backpressure is not
+  unlimited durable storage. Journal rotation and reboot can create gaps.
+  Monitor occupancy and journal retention; test saturation and recovery with
+  synthetic events in an isolated lab, not production evidence.
+- Actual consumption/costs must be measured independently (Worker requests,
+  R2 operations, storage and retention); do not assume the free tier suffices.
+- Automatic alert delivery is not implemented by this Worker. Until independent
+  alerting exists, assign an operator to check receipts, failures, spool pressure
+  and provider usage during a bounded pilot; missing heartbeats and unexpected
+  password/interactive auth require investigation. Do not claim unattended SOC
+  coverage.
 
 ## Sender operator handoff
 
