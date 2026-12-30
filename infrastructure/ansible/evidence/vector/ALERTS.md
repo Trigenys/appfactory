@@ -103,6 +103,13 @@ ambiguous provider ACK and real consenting operator receipt. Verify configured
 queue retention and alert-storm cost limits. Production gate: heartbeat stable
 and confirmed Notify contract qualified; no resource provisioned here.
 
+When Notify is served from `workers.dev` in the same Cloudflare account, deploy the
+login Worker with the compatibility flag `global_fetch_strictly_public`. Without it
+every call answers 404 (error 1042) and never reaches Notify. Start from
+`login-observer.wrangler.example.json`, which sets it. Local simulators do not
+reproduce this: send one test alert through the deployed pair before enabling the
+R2 event rule.
+
 ## 2b. Queue watch (candidate, not enabled)
 
 `queue-watch.mjs` is a cron-only Worker, every 5 minutes, independent of Notify.
@@ -120,6 +127,14 @@ Healthchecks check. It never sends to, reads or purges a queue.
   expired DLQ message empties the queue: a recovered check does not prove that
   the alert was handled.
 - A producer binding technically allows sending. Audit deployment privileges.
+- Check first that a cron trigger is available: the free plan allows five per
+  account. Above that, the deployment uploads the Worker but fails with code 10072
+  and the watch never runs. Start its external check only after one scheduled run
+  has been observed.
+- Real queue metrics (disposable queues): a message waiting for a retry is counted
+  with its first write time, and a dead-lettered message was counted about ten
+  seconds after its transfer. Use these metrics, not a live log tail, to prove
+  delivery: the tail dropped lines during a burst of 100 alerts.
 
 ## 3–5. Next stages (ordered, not yet enabled)
 

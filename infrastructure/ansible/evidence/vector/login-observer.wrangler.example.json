@@ -1,0 +1,25 @@
+{
+  "name": "REPLACE-login-observer",
+  "main": "login-observer.mjs",
+  "compatibility_date": "2026-12-29",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "r2_buckets": [{ "binding": "EVIDENCE", "bucket_name": "REPLACE-evidence" }],
+  "vars": {
+    "SECOPS_SOURCE_ID": "REPLACE-source",
+    "SECOPS_BUCKET_NAME": "REPLACE-evidence",
+    "LOGIN_OBJECT_QUEUE": "REPLACE-login",
+    "LOGIN_DISPATCH_QUEUE": "REPLACE-dispatch",
+    "NOTIFY_CONFIRMED_RECEIPTS_VERIFIED": "false",
+    "NOTIFY_ALERT_URL": "https://REPLACE.invalid/v1/alerts"
+  },
+  "queues": {
+    "producers": [{ "binding": "LOGIN_ALERTS", "queue": "REPLACE-dispatch" }],
+    "consumers": [
+      { "queue": "REPLACE-login", "max_batch_size": 5, "max_batch_timeout": 1, "max_retries": 5, "dead_letter_queue": "REPLACE-login-dlq" },
+      { "queue": "REPLACE-dispatch", "max_batch_size": 5, "max_batch_timeout": 1, "max_concurrency": 1, "max_retries": 90, "dead_letter_queue": "REPLACE-dispatch-dlq" }
+    ]
+  }
+}

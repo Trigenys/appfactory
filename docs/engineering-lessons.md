@@ -198,3 +198,13 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Resolution:** usable capacity as denominator, long capped backoff, strict `OK` body, independent queue watch, recovery messages.
 
 **Prevention:** tests now cover each case (`diagnostics/test_diagnostics.py`, `*-observer.test.mjs`, `queue-watch.test.mjs`). Before activating any alert, make the real condition happen (buffer actually full, receiver down longer than all retries, check deleted) and require the message to arrive.
+
+### Follow-up on disposable cloud queues, same day
+
+**What happened:** the deployed login observer got 404 from a Worker of the same account on `workers.dev` (error 1042, third occurrence), and the queue watch could not get a cron trigger because the account already used the five of the free plan.
+
+**Root cause:** the candidate shipped code without a Worker configuration, so the existing blueprint guard did not cover it. Account limits were not checked.
+
+**Resolution:** with the flag, the waiting alerts were delivered on their third attempt, none lost. The cron limit is a documented precondition; the watch still needs a trigger.
+
+**Prevention:** `login-observer.wrangler.example.json` carries the flag and `login-observer.test.mjs` fails without it. Any candidate Worker ships with a guarded example configuration and is tried once against the real platform.

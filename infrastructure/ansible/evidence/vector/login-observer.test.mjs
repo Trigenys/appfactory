@@ -1,5 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
 import {classify,deliver,consume,retryDelay} from "./login-observer.mjs";
 const event=(type,id="a")=>({source_id:"fixture",source_timestamp:"2025-01-01T00:00:00Z",event_id:id.repeat(64),event_type:type,observed_ip:type==="heartbeat"?"":"192.0.2.1"});
 async function fixture(events) {
@@ -69,4 +70,15 @@ test("fanout and dispatch use separate queues with failure retry",async()=>{
  await consume({queue:"dispatch",messages:[msg]},f.env,{request:async()=>new Response(null,{status:503})});
  assert.equal(retry,1);assert.equal(ack,1);
  await consume({queue:"dispatch",messages:[msg]},f.env,{request:async()=>receipt()});assert.equal(ack,2);
+});
+test("example configuration can reach a same-account Notify and keeps the qualified retry limits",async()=>{
+ const c=JSON.parse(await readFile(new URL("./login-observer.wrangler.example.json",import.meta.url),"utf8"));
+ // Without this flag, fetch to workers.dev in the same account answers 404 (error 1042).
+ assert.ok(c.compatibility_flags.includes("global_fetch_strictly_public"));
+ assert.equal(c.workers_dev,false);assert.equal(c.vars.NOTIFY_CONFIRMED_RECEIPTS_VERIFIED,"false");
+ const [objects,dispatch]=[c.vars.LOGIN_OBJECT_QUEUE,c.vars.LOGIN_DISPATCH_QUEUE].map(q=>c.queues.consumers.find(x=>x.queue===q));
+ assert.deepEqual([objects.max_batch_size,objects.max_retries],[5,5]);
+ assert.deepEqual([dispatch.max_batch_size,dispatch.max_concurrency,dispatch.max_retries],[5,1,90]);
+ assert.ok(objects.dead_letter_queue&&dispatch.dead_letter_queue&&objects.dead_letter_queue!==dispatch.dead_letter_queue);
+ assert.equal(c.queues.producers.find(x=>x.binding==="LOGIN_ALERTS").queue,c.vars.LOGIN_DISPATCH_QUEUE);
 });
