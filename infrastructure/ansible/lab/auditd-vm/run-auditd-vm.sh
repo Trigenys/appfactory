@@ -345,7 +345,9 @@ if [[ $mode == upgrade ]]; then
   echo 'PASS: upgrade from the previous helper, replay without write, revert and upgrade again'
   phase=runner-file-event
   [[ $(loaded | grep -c 'trigenys_runner') == 7 ]]
-  printf '# inert\n' | sudo -n tee /opt/trg-ci-runner/runsvc.sh >/dev/null
+  # Written through a link elsewhere, which a path match on the opened name would miss.
+  ln -s /opt/trg-ci-runner/runsvc.sh "$tmp/through"
+  printf '# inert\n' | sudo -n tee "$tmp/through" >/dev/null
   found=false
   for _ in $(seq 1 20); do
     if sudo -n /usr/sbin/ausearch --input-logs -k trigenys_runner -f /opt/trg-ci-runner/runsvc.sh >"$tmp/event.log" 2>&1; then
@@ -354,7 +356,7 @@ if [[ $mode == upgrade ]]; then
     sleep 1
   done
   [[ $found == true ]]
-  echo 'PASS: runner fixed files watched from the runner unit and a write recorded'
+  echo 'PASS: runner fixed files watched from the runner unit and a write through a link recorded'
 fi
 sudo -n systemctl is-active --quiet auditd.service
 [[ $pid == "$(sudo -n /usr/sbin/auditctl -s | awk '$1=="pid"{print $2}')" ]]
