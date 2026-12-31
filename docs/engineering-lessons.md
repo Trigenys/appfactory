@@ -252,3 +252,11 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Prevention:** `lab/falco-host/run-falco-host.sh` asserts the limits, `NRestarts=0` and an active sensor after load. General rule: a resource ceiling is measured on the unit that will run, including its start, not on a smaller rehearsal.
 
 **Near miss in the same work:** `! command` does not trip `set -e`, so negative assertions written that way would have passed silently. The lab uses an explicit `refute` helper.
+
+## 2026-12-31 — Excluding the CI workspace also excluded the runner installation
+
+**What happened:** neither the auditd rules nor the Falco rules watched the installation of a self-hosted runner (listener, service script, environment files, registration). A job could rewrite them and persist, or reach another runner sharing the account. Found in review, before any installation.
+
+**Root cause:** exclusions were expressed as "where the CI account may write", with no list of what the CI account must never change.
+
+**Prevention:** runners are declared (`falco_ci_runners`, `install` refuses an empty list); `lab/falco-host/runners.py` checks detections and the silence of normal jobs and of the real self-update script on the real runner package. General rule: for any broad exclusion, name the protected files inside it and test them.

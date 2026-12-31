@@ -23,6 +23,9 @@
     falco_memory_max: 1G
     falco_cpu_quota: 100%
     falco_metrics_interval: 1h
+    # One entry per GitHub Actions runner installed on the host:
+    # {dir: <installation>, unit: <systemd unit>, work: <work directory, default dir/_work>}
+    falco_ci_runners: []
     falco_ci_extra_write_dirs: []
     falco_extra_secret_files: []
   tasks:
@@ -94,12 +97,46 @@
           ansible.builtin.getent:
             database: passwd
             key: "{{ falco_ci_user }}"
+        - name: Require declared runner installations with plain paths
+          ansible.builtin.assert:
+            that:
+              - falco_ci_runners | length > 0
+              - falco_ci_runners | map(attribute='dir') | unique | length == falco_ci_runners | length
+            fail_msg: Declare every runner installation of this host in falco_ci_runners.
+        - name: Normalize the runner declarations
+          ansible.builtin.set_fact:
+            falco_runners: >-
+              {{ (falco_runners | default([])) + [{'dir': item.dir, 'unit': item.unit | default(''),
+                  'work': item.work | default(item.dir ~ '/_work')}] }}
+          loop: "{{ falco_ci_runners }}"
+        - name: Refuse paths that would change the meaning of a rule
+          ansible.builtin.assert:
+            that:
+              - item.dir is match('^(/[A-Za-z0-9._-]+)+$')
+              - item.work is match('^(/[A-Za-z0-9._-]+)+$')
+              - item.unit == '' or item.unit is match('^[A-Za-z0-9@._-]+[.]service$')
+              - not (item.dir ~ '/').startswith(item.work ~ '/')
+          loop: "{{ falco_runners }}"
+        - name: Inspect the runner installations
+          ansible.builtin.stat:
+            path: "{{ item.dir }}"
+          loop: "{{ falco_runners }}"
+          register: falco_runner_dirs
+        - name: Require runner installations owned by the CI account
+          ansible.builtin.assert:
+            that:
+              - item.stat.exists and item.stat.isdir
+              - item.stat.pw_name | default('') == falco_ci_user
+            quiet: true
+          loop: "{{ falco_runner_dirs.results }}"
         - name: Derive the CI account identifiers
           ansible.builtin.set_fact:
             falco_ci_uid: "{{ getent_passwd[falco_ci_user][1] }}"
             falco_ci_write_dirs: >-
               {{ [getent_passwd[falco_ci_user][4], '/tmp', '/var/tmp', '/dev', '/proc',
-                  '/run/user/' ~ getent_passwd[falco_ci_user][1]] + falco_ci_extra_write_dirs }}
+                  '/run/user/' ~ getent_passwd[falco_ci_user][1]] + falco_ci_extra_write_dirs
+                 + falco_runners | map(attribute='work') | list
+                 + falco_runners | map(attribute='dir') | map('regex_replace', '$', '/_diag') | list }}
         - name: Refuse a root or system-wide CI home
           ansible.builtin.assert:
             that:

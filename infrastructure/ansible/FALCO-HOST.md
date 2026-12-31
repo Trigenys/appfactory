@@ -48,6 +48,34 @@ Upgrading means changing the four pins together and running the lab again.
 | CI account wrote outside its work and temporary directories | Warning | CI home, `/tmp`, `/var/tmp`, `/dev`, `/proc`, own runtime directory, `falco_ci_extra_write_dirs` |
 | Private key or secret file read | Warning | `systemd`, OpenSSH binaries, runner binaries on their own credential files |
 
+## Runner installations
+
+Each runner of the host is declared in `falco_ci_runners`: `dir` (installation),
+`unit` (systemd service) and `work` (default `<dir>/_work`). `install` refuses an
+empty list or a directory not owned by `falco_ci_user`. Everything under `dir` is
+the installation, except `work` and `<dir>/_diag`.
+
+| Rule (prefix `TG Runner`, all Critical) | Fires on | Not on |
+|---|---|---|
+| installation modified | any user writing, moving, linking or removing anything in an installation, or the directory itself; links into it | the listener of that runner; the listed steps of its self-update |
+| update script changed outside self-update | `work/_update.sh` or `work` written or replaced | the listener |
+| update script started outside self-update | a shell started on `work/_update.sh` | started by the listener |
+| credential read | `.credentials*`, `.credential_store` | that runner's own `Runner.*` binaries |
+| process accessed another runner | read or change anywhere in another runner, `work` included | |
+
+The listener is recognised by its binary under `<dir>/bin`, the argument `run`,
+a parent under `<dir>/externals` and no worker among its ancestors. The
+self-update is **not** excluded as a whole: after the listener exits, the
+generated script may only rewrite `runsvc.sh` and `update.finished` and replace
+the `bin` and `externals` links. Anything else it did would raise an alert, as
+would a future runner release that changes these steps (then review the rule).
+A process belongs to a runner by its service cgroup, or else by a binary under
+the installation among itself and its ancestors.
+
+Expected alerts from maintenance: `config.sh`, `svc.sh`, `env.sh` or a manual
+edit of an installation. A tool cache or directory shared between runners would
+raise the last rule.
+
 `/dev/shm` execution, sensitive file reads and container cases come from the
 upstream stable rules. Upstream outputs are replaced: no command line, argument
 or environment value is ever written.
@@ -76,8 +104,10 @@ observed case, never by disabling a rule.
 ## Before touching a server
 
 Run `playbooks/files/falco-preflight.sh` as root on the target (read-only). It
-must show no `FAIL`. The `runner unit` lines give the account for `falco_ci_user`
-and any working directory outside its home (`falco_ci_extra_write_dirs`).
+must show no `BLOCK`. The `runner unit` lines give the account for `falco_ci_user`;
+the `falco_ci_runners entry` lines give one declaration per runner. If a runner
+was configured with another work folder, add `work:`. Directories outside the
+home, `/tmp` and the runners' own `_work` go in `falco_ci_extra_write_dirs`.
 
 ## Install, activate, roll back
 
@@ -91,6 +121,8 @@ falco_apply_approved: true
 falco_lab_qualified: true        # only after a green lab run on the merged revision
 falco_console_verified: true     # provider console tested
 falco_ci_user: <runner account>
+falco_ci_runners:
+  - {dir: <runner installation>, unit: <runner unit>.service}
 falco_ci_extra_write_dirs: []
 falco_extra_secret_files: []
 ```
@@ -98,13 +130,18 @@ falco_extra_secret_files: []
 ```bash
 run() { ansible-playbook -i "$PRIVATE_INVENTORY" playbooks/manage-falco.yml \
   --limit "$HOST_ID" --ask-become-pass -e @"$PRIVATE_FALCO_VARS" "$@"; }
-run -e falco_action=install --check
-run -e falco_action=install
+run -e falco_action=install --check   # simulation: nothing changes
+run -e falco_action=install           # package and rules, service left stopped
 run -e falco_action=activate
 # Complete removal (journal records stay):
 run -e falco_action=rollback --check
 run -e falco_action=rollback
 ```
+
+Before `install`, have the provider console at hand and note `free -m`. Neither
+the runners nor any other service is restarted by these actions. Changing a
+runner declaration later means running `install` again: a running sensor is then
+restarted with the new rules.
 
 After activation, on the host: `systemctl status falco-modern-bpf`,
 `journalctl -u falco-modern-bpf -o cat | tail`, and run one CI job on each runner
@@ -145,6 +182,15 @@ carries the host name and the addresses of every network interface**, and Falco
 - Name-based rules are easy to evade: renamed miner, pool on port 443, script
   read by an interpreter (`python3 /tmp/x.py`), relay through loopback, a binary
   renamed like a runner process reading runner credentials.
+- Runner rules trust the runner's own binaries: code injected into a real
+  listener or worker (startup hooks) inherits their exceptions.
+- A job that detaches itself and starts its own `_update.sh` gets the exception
+  of the update steps; the two update script rules still report the replacement
+  and the start.
+- A write through a symbolic link into an installation may be reported under the
+  link's path: the creation of the link is what is reported for sure. Auditd
+  watches, which follow the file, cover the fixed runner files better.
+- Renaming a parent directory of an installation is not matched.
 - Persistence detection covers the listed paths and commands, for the CI account
   only. Auditd and integrity checks remain separate controls.
 - No prevention, no network policy, no detection of what a CI job does inside its

@@ -36,6 +36,19 @@ refute installed
 sudo -n bash playbooks/files/falco-preflight.sh
 sudo -n useradd --create-home --shell /bin/bash ci-runner
 
+# Two installations of the real runner package, one account, started before the
+# sensor as on a host that already runs CI.
+phase=runners
+runner_version=2.339.1
+runner_sha256=54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f
+curl -sSfL -o "$tmp/runner.tar.gz" \
+  "https://github.com/actions/runner/releases/download/v$runner_version/actions-runner-linux-x64-$runner_version.tar.gz"
+echo "$runner_sha256  $tmp/runner.tar.gz" | sha256sum -c --quiet
+sudo -n install -d -m 0755 /srv/tg-lab
+sudo -n install -m 0644 "$tmp/runner.tar.gz" /srv/tg-lab/actions-runner.tar.gz
+runners() { sudo -n env TG_FALCO_LAB=disposable PYTHONDONTWRITEBYTECODE=1 python3 "$here/runners.py" "$1"; }
+runners setup
+
 phase=controller
 python3 -m venv "$tmp/venv"
 "$tmp/venv/bin/pip" install -r requirements.txt >"$tmp/pip.log" 2>&1
@@ -58,6 +71,9 @@ falco_console_verified: true
 falco_ci_user: ci-runner
 falco_metrics_interval: 15s
 falco_extra_secret_files: [/srv/tg-lab/secret.conf]
+falco_ci_runners:
+  - {dir: /opt/tg-runner-a, unit: actions.runner.lab-a.service}
+  - {dir: /opt/tg-runner-b, unit: actions.runner.lab-b.service}
 VARS
 
 # The anti-CI variables are removed for this invocation only; the script has
@@ -142,6 +158,8 @@ phase=idle
 exercise idle
 phase=cases
 exercise cases
+phase=runner-cases
+runners cases
 phase=noise
 exercise noise
 phase=metrics
