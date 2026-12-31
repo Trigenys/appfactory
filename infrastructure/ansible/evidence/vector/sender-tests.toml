@@ -1,0 +1,272 @@
+# Synthetic, documentation-reserved IP, no real logs.
+[[tests]]
+name = "successful key authentication is redacted and cursor-derived"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-cursor-A"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Accepted publickey for SYNTHETIC_USER from 192.0.2.10 port 44222 ssh2: SYNTHETIC_SECRET"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.source_id, "synthetic-ci")
+assert_eq!(.event_type, "ssh_auth_success")
+assert_eq!(.observed_ip, "192.0.2.10")
+assert_eq!(.event_id, sha2("synthetic-cursor-A", variant: "SHA-256"))
+assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
+assert!(!exists(.__CURSOR))
+'''
+
+[[tests]]
+name = "failed authentication with IPv6 is redacted"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-cursor-B"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Failed publickey for invalid user SYNTHETIC_USER from 2001:db8::44 port 44222 ssh2"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "ssh_auth_failure")
+assert_eq!(.observed_ip, "2001:db8::44")
+assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
+'''
+
+[[tests]]
+name = "unrecognized line never exports raw contents"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-cursor-C"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Unrecognized SYNTHETIC_PASSWORD"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "ssh_other")
+assert_eq!(.observed_ip, "")
+assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
+'''
+
+[[tests]]
+name = "heartbeat exposes no exec metadata"
+[[tests.inputs]]
+insert_at = "heartbeat_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+message = "synthetic"
+[[tests.outputs]]
+extract_from = "heartbeat_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.source_id, "synthetic-ci")
+assert_eq!(.event_type, "heartbeat")
+assert_eq!(.observed_ip, "")
+assert!(match(string!(.event_id), r'^[0-9a-f]{64}$'))
+assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
+'''
+
+[[tests]]
+name = "embedded username fake endpoint is ignored"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-new-0"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Invalid user x from 198.51.100.77 port 22 from 192.0.2.19 port 42424"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "ssh_auth_failure")
+assert_eq!(.observed_ip, "192.0.2.19")
+assert_eq!(.event_id, sha2("synthetic-new-0", variant: "SHA-256"))
+assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
+'''
+
+[[tests]]
+name = "password authentication success is separately classified"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-new-1"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Accepted password for SYNTHETIC_USER from 192.0.2.21 port 42424 ssh2"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "ssh_auth_success_password")
+assert_eq!(.observed_ip, "192.0.2.21")
+assert_eq!(.event_id, sha2("synthetic-new-1", variant: "SHA-256"))
+assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
+'''
+
+[[tests]]
+name = "keyboard interactive PAM success is separately classified"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-new-2"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Accepted keyboard-interactive/pam for SYNTHETIC_USER from 2001:db8::21 port 42424 ssh2"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "ssh_auth_success_interactive")
+assert_eq!(.observed_ip, "2001:db8::21")
+assert_eq!(.event_id, sha2("synthetic-new-2", variant: "SHA-256"))
+assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
+'''
+
+[[tests]]
+name = "other accepted authentication retains source IP"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-new-3"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Accepted hostbased for SYNTHETIC_USER from 192.0.2.22 port 42424 ssh2"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "ssh_auth_success")
+assert_eq!(.observed_ip, "192.0.2.22")
+assert_eq!(.event_id, sha2("synthetic-new-3", variant: "SHA-256"))
+assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
+'''
+
+[[tests]]
+name = "closed authenticating existing account is a failure"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-new-4"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Connection closed by authenticating user SYNTHETIC_USER 192.0.2.23 port 42424 [preauth]"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "ssh_auth_failure")
+assert_eq!(.observed_ip, "192.0.2.23")
+assert_eq!(.event_id, sha2("synthetic-new-4", variant: "SHA-256"))
+assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
+'''
+
+[[tests]]
+name = "reset authenticating existing account is a failure"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-new-5"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Connection reset by authenticating user SYNTHETIC_USER 2001:db8::23 port 42424 [preauth]"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "ssh_auth_failure")
+assert_eq!(.observed_ip, "2001:db8::23")
+assert_eq!(.event_id, sha2("synthetic-new-5", variant: "SHA-256"))
+assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
+'''
+
+[[tests]]
+name = "disconnected authenticating existing account is a failure"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-new-6"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Disconnected from authenticating user SYNTHETIC_USER 192.0.2.24 port 42424 [preauth]"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "ssh_auth_failure")
+assert_eq!(.observed_ip, "192.0.2.24")
+assert_eq!(.event_id, sha2("synthetic-new-6", variant: "SHA-256"))
+assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
+'''
+
+[[tests]]
+name = "maximum authentication attempts exceeded is a failure"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-new-7"
+timestamp = "2026-01-01T00:00:00Z"
+message = "error: maximum authentication attempts exceeded for invalid user SYNTHETIC_USER from 192.0.2.25 port 42424 ssh2 [preauth]"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "ssh_auth_failure")
+assert_eq!(.observed_ip, "192.0.2.25")
+assert_eq!(.event_id, sha2("synthetic-new-7", variant: "SHA-256"))
+assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
+'''
+
+[[tests]]
+name = "unrecognized suffix is not treated as an authoritative endpoint"
+[[tests.inputs]]
+insert_at = "ssh_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "synthetic-new-8"
+timestamp = "2026-01-01T00:00:00Z"
+message = "Failed publickey for SYNTHETIC_USER from 192.0.2.26 port 42424 UNSYNTHETIC_SUFFIX"
+[[tests.outputs]]
+extract_from = "ssh_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "ssh_auth_failure")
+assert_eq!(.observed_ip, "")
+assert_eq!(.event_id, sha2("synthetic-new-8", variant: "SHA-256"))
+assert!(!exists(.message))
+assert_eq!(length(object!(.)), 5)
+'''

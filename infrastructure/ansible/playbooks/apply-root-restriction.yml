@@ -1,0 +1,440 @@
+---
+- name: SEC-02B staged SSH policy, root key retirement and rollback
+  hosts: all
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Require exact host, operator gates and distinct apply approval
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined and ansible_limit | length > 0
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - ansible_user | default('') == 'trigenys-admin'
+          - sec02b_action | default('') in ['policy', 'retire_key', 'rollback']
+          - sec02b_review_approved | default(false) | bool
+          - sec02b_console_verified | default(false) | bool
+          - sec02b_recovery_session_open | default(false) | bool
+          - ansible_check_mode or (sec02b_apply_approved | default(false) | bool)
+          - sec02b_action == 'rollback' or (sec02b_interactive_sudo_verified | default(false) | bool and sec02b_full_review_completed | default(false) | bool and sec02b_lab_rollback_verified | default(false) | bool)
+          - sec02b_action == 'policy' or (sec02b_backup_sha256 | default('') is match('^[a-f0-9]{64}$'))
+          - sec02b_action != 'retire_key' or (sec02b_fresh_admin_after_reload_verified | default(false) | bool and sec02b_root_denial_verified | default(false) | bool)
+          - ssh_root_context | default('') is match('^user=root,')
+          - ssh_admin_context | default('') is match('^user=trigenys-admin,')
+          - "'addr=' in ssh_root_context and 'host=' in ssh_root_context and 'laddr=' in ssh_root_context and 'lport=' in ssh_root_context"
+          - "'addr=' in ssh_admin_context and 'host=' in ssh_admin_context and 'laddr=' in ssh_admin_context and 'lport=' in ssh_admin_context"
+          - admin_public_key | default('') is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [^\r\n]*)?$')
+          - root_approved_key_line | default('') is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [^\r\n]*)?$')
+        fail_msg: SEC-02B requires reviewed single host, recovery gates and specific approval.
+      no_log: true
+    - name: Require same reviewed key material regardless of comment
+      ansible.builtin.assert:
+        that: admin_public_key.split()[1] == root_approved_key_line.split()[1]
+      no_log: true
+    - name: Gather OS facts
+      ansible.builtin.setup:
+    - name: Require supported Ubuntu host
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+    - name: Check active and reloadable SSH service
+      ansible.builtin.command:
+        argv: [systemctl, show, ssh.service, --property=ActiveState, --property=CanReload]
+      register: ssh_service_state
+      changed_when: false
+      check_mode: false
+    - name: Require supported active reloadable service
+      ansible.builtin.assert:
+        that:
+          - "'ActiveState=active' in ssh_service_state.stdout_lines"
+          - "'CanReload=yes' in ssh_service_state.stdout_lines"
+    - name: Inspect safe root-owned parent directories
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - /root
+        - /root/.ssh
+        - /etc/ssh
+        - /etc/ssh/sshd_config.d
+        - /var/lib
+      register: sec02b_parents
+    - name: Refuse symlink or writable parent directories
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isdir | default(false)
+          - item.stat.uid == 0
+          - item.stat.mode is match('^0[57][05][05]$')
+      loop: "{{ sec02b_parents.results }}"
+      no_log: true
+    - name: Check root authorized keys metadata
+      ansible.builtin.stat:
+        path: /root/.ssh/authorized_keys
+        follow: false
+        checksum_algorithm: sha256
+      register: root_key_stat
+    - name: Require regular root-only authorized keys file
+      ansible.builtin.assert:
+        that:
+          - root_key_stat.stat.exists
+          - root_key_stat.stat.isreg | default(false)
+          - root_key_stat.stat.uid == 0
+          - root_key_stat.stat.gid == 0
+          - root_key_stat.stat.mode == '0600'
+          - root_key_stat.stat.nlink == 1
+    - name: Inspect admin account
+      ansible.builtin.command:
+        argv: [getent, passwd, trigenys-admin]
+      register: admin_entry
+      changed_when: false
+      check_mode: false
+      no_log: true
+    - name: Require expected non-root identity
+      ansible.builtin.assert:
+        that:
+          - admin_entry.stdout.split(':')[2] | int > 0
+          - admin_entry.stdout.split(':')[5] == '/home/trigenys-admin'
+      no_log: true
+    - name: Check admin home and SSH directories
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - /home/trigenys-admin
+        - /home/trigenys-admin/.ssh
+      register: admin_key_parents
+    - ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isdir | default(false)
+          - item.stat.uid == admin_entry.stdout.split(':')[2] | int
+          - item.stat.mode is match('^0[57][05][05]$')
+      loop: "{{ admin_key_parents.results }}"
+      no_log: true
+    - name: Inspect admin key file
+      ansible.builtin.stat:
+        path: /home/trigenys-admin/.ssh/authorized_keys
+        follow: false
+      register: admin_key_stat
+    - name: Require normal owned admin key file
+      ansible.builtin.assert:
+        that:
+          - admin_key_stat.stat.exists
+          - admin_key_stat.stat.isreg | default(false)
+          - admin_key_stat.stat.uid == admin_entry.stdout.split(':')[2] | int
+          - admin_key_stat.stat.mode == '0600'
+          - admin_key_stat.stat.nlink == 1
+    - name: Read admin key privately
+      ansible.builtin.slurp:
+        src: /home/trigenys-admin/.ssh/authorized_keys
+      register: admin_key_data
+      no_log: true
+    - name: Verify exact reviewed admin key
+      ansible.builtin.assert:
+        that: admin_key_data.content | b64decode == admin_public_key ~ '\n'
+      no_log: true
+    - name: Inspect current SSH policy and saved transaction directory
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - /etc/ssh/sshd_config.d/00-trigenys-root-restriction.conf
+        - /var/lib/trigenys-sec02b
+      register: sec02b_paths
+    - name: Refuse existing transaction or unmanaged policy on new stage
+      ansible.builtin.assert:
+        that:
+          - not sec02b_paths.results[0].stat.exists
+          - not sec02b_paths.results[1].stat.exists
+      when: sec02b_action == 'policy'
+    - name: Require trusted transaction directory for continuation
+      ansible.builtin.assert:
+        that:
+          - sec02b_paths.results[1].stat.exists
+          - sec02b_paths.results[1].stat.isdir | default(false)
+          - sec02b_paths.results[1].stat.uid == 0
+          - sec02b_paths.results[1].stat.gid == 0
+          - sec02b_paths.results[1].stat.mode == '0700'
+      when: sec02b_action != 'policy'
+    - name: Verify existing policy if present
+      when: sec02b_paths.results[0].stat.exists
+      block:
+        - ansible.builtin.assert:
+            that:
+              - sec02b_paths.results[0].stat.isreg | default(false)
+              - sec02b_paths.results[0].stat.uid == 0
+              - sec02b_paths.results[0].stat.gid == 0
+              - sec02b_paths.results[0].stat.mode == '0644'
+              - sec02b_paths.results[0].stat.nlink == 1
+        - ansible.builtin.slurp:
+            src: /etc/ssh/sshd_config.d/00-trigenys-root-restriction.conf
+          register: sec02b_dropin
+        - ansible.builtin.assert:
+            that: >-
+              sec02b_dropin.content | b64decode == 'PermitRootLogin no\nX11Forwarding no\n'
+    - name: Read live root key file privately
+      ansible.builtin.slurp:
+        src: /root/.ssh/authorized_keys
+      register: root_live
+      no_log: true
+    - name: Inspect exact pre-change key backup
+      when: sec02b_action != 'policy'
+      block:
+        - ansible.builtin.stat:
+            path: /var/lib/trigenys-sec02b/root-authorized_keys.before
+            follow: false
+            checksum_algorithm: sha256
+          register: root_backup_stat
+        - ansible.builtin.assert:
+            that:
+              - root_backup_stat.stat.exists
+              - root_backup_stat.stat.isreg | default(false)
+              - root_backup_stat.stat.uid == 0
+              - root_backup_stat.stat.gid == 0
+              - root_backup_stat.stat.mode == '0600'
+              - root_backup_stat.stat.nlink == 1
+              - root_backup_stat.stat.checksum == sec02b_backup_sha256
+        - ansible.builtin.slurp:
+            src: /var/lib/trigenys-sec02b/root-authorized_keys.before
+          register: root_backup
+          no_log: true
+    - name: Derive reviewed original and exact expected retirement result
+      ansible.builtin.set_fact:
+        sec02b_before: "{{ (root_live.content if sec02b_action == 'policy' else root_backup.content) | b64decode }}"
+      no_log: true
+    - name: Refuse ambiguous key lines and noncanonical file bytes
+      ansible.builtin.assert:
+        that:
+          - sec02b_before is match('^[\x09\x0a\x20-\x7e]+\n$')
+          - sec02b_before.splitlines() | select('equalto', root_approved_key_line) | list | length == 1
+          - sec02b_before.splitlines() | select('search', '(^|\s)' ~ (root_approved_key_line.split()[1] | regex_escape) ~ '(\s|$)') | list | length == 1
+        fail_msg: Root key identity is ambiguous or file is noncanonical; review manually.
+      no_log: true
+    - name: Calculate exact post-retirement bytes
+      ansible.builtin.set_fact:
+        sec02b_after: "{{ sec02b_before | replace(root_approved_key_line ~ '\n', '', 1) }}"
+      no_log: true
+    - name: Refuse any unexpected change to root keys
+      ansible.builtin.assert:
+        that:
+          - root_live.content | b64decode in [sec02b_before, sec02b_after]
+      no_log: true
+    - name: Validate current complete SSH configuration
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -t]
+      changed_when: false
+      check_mode: false
+    - name: Read effective admin policy before change
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -T, -C, "{{ ssh_admin_context }}"]
+      register: sec02b_admin_before
+      changed_when: false
+      check_mode: false
+      no_log: true
+    - name: Read effective root policy before change
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -T, -C, "{{ ssh_root_context }}"]
+      register: sec02b_root_before
+      changed_when: false
+      check_mode: false
+      no_log: true
+    - name: Require reviewed root key path and admin key-only policy
+      ansible.builtin.assert:
+        that:
+          - (sec02b_root_before.stdout_lines | select('match', '^authorizedkeysfile ') | first).split()[1:] | intersect(['.ssh/authorized_keys', '%h/.ssh/authorized_keys', '/root/.ssh/authorized_keys']) | length > 0
+          - "'pubkeyauthentication yes' in sec02b_admin_before.stdout_lines"
+          - "'passwordauthentication no' in sec02b_admin_before.stdout_lines"
+          - "'kbdinteractiveauthentication no' in sec02b_admin_before.stdout_lines"
+      no_log: true
+    - name: B1 preview candidate flags without installing it
+      when: sec02b_action == 'policy'
+      block:
+        - ansible.builtin.command:
+            argv: [/usr/sbin/sshd, -T, -C, "{{ item }}", -o, PermitRootLogin=no, -o, X11Forwarding=no]
+          loop:
+            - "{{ ssh_root_context }}"
+            - "{{ ssh_admin_context }}"
+          register: sec02b_preview
+          changed_when: false
+          check_mode: false
+          no_log: true
+        - ansible.builtin.assert:
+            that:
+              - "'permitrootlogin no' in item.stdout_lines"
+              - "'x11forwarding no' in item.stdout_lines"
+          loop: "{{ sec02b_preview.results }}"
+          no_log: true
+    - name: B1 persist backup then apply only candidate policy
+      when: sec02b_action == 'policy' and not ansible_check_mode
+      block:
+        - name: Create new private transaction directory
+          ansible.builtin.file:
+            path: /var/lib/trigenys-sec02b
+            state: directory
+            owner: root
+            group: root
+            mode: '0700'
+        - name: Preserve original root authorization bytes
+          ansible.builtin.copy:
+            content: "{{ sec02b_before }}"
+            dest: /var/lib/trigenys-sec02b/root-authorized_keys.before
+            owner: root
+            group: root
+            mode: '0600'
+            force: false
+          no_log: true
+          diff: false
+        - name: Verify original key backup digest
+          ansible.builtin.stat:
+            path: /var/lib/trigenys-sec02b/root-authorized_keys.before
+            checksum_algorithm: sha256
+            follow: false
+          register: backup_written
+        - ansible.builtin.assert:
+            that: backup_written.stat.checksum == root_key_stat.stat.checksum
+        - name: Install and validate exact drop-in
+          block:
+            - ansible.builtin.copy:
+                content: "PermitRootLogin no\nX11Forwarding no\n"
+                dest: /etc/ssh/sshd_config.d/00-trigenys-root-restriction.conf
+                owner: root
+                group: root
+                mode: '0644'
+                force: false
+              register: sec02b_candidate_written
+            - name: Require newly installed drop-in
+              ansible.builtin.assert:
+                that: sec02b_candidate_written.changed
+            - name: Validate full merged SSH policy before reload
+              ansible.builtin.include_tasks: tasks/verify-sec02b-policy.yml
+            - name: Reload SSH, never restart
+              ansible.builtin.systemd_service:
+                name: ssh.service
+                state: reloaded
+            - name: Commit policy stage marker
+              ansible.builtin.copy:
+                dest: /var/lib/trigenys-sec02b/policy-applied
+                content: "sec02b-policy:v1\n"
+                owner: root
+                group: root
+                mode: '0600'
+                force: false
+          rescue:
+            - name: Inspect candidate after failure
+              ansible.builtin.stat:
+                path: /etc/ssh/sshd_config.d/00-trigenys-root-restriction.conf
+                follow: false
+                checksum_algorithm: sha256
+              register: sec02b_failed_candidate
+            - name: Refuse deletion if candidate is not exactly ours
+              ansible.builtin.assert:
+                that:
+                  - not sec02b_failed_candidate.stat.exists or (sec02b_candidate_written is defined and sec02b_candidate_written.changed | default(false) and sec02b_failed_candidate.stat.isreg | default(false) and sec02b_failed_candidate.stat.uid == 0 and sec02b_failed_candidate.stat.checksum == ('PermitRootLogin no\nX11Forwarding no\n' | hash('sha256')))
+            - ansible.builtin.file:
+                path: /etc/ssh/sshd_config.d/00-trigenys-root-restriction.conf
+                state: absent
+            - ansible.builtin.command:
+                argv: [/usr/sbin/sshd, -t]
+              changed_when: false
+            - ansible.builtin.systemd_service:
+                name: ssh.service
+                state: reloaded
+            - ansible.builtin.fail:
+                msg: Policy failed; original policy reloaded. Keep console open, verify access and review private transaction before retry.
+    - name: B2 require committed policy and verify effective settings
+      when: sec02b_action == 'retire_key'
+      block:
+        - ansible.builtin.assert:
+            that: sec02b_paths.results[0].stat.exists
+        - ansible.builtin.stat:
+            path: /var/lib/trigenys-sec02b/policy-applied
+            follow: false
+            checksum_algorithm: sha256
+          register: policy_marker
+        - ansible.builtin.assert:
+            that:
+              - policy_marker.stat.exists
+              - policy_marker.stat.isreg | default(false)
+              - policy_marker.stat.uid == 0
+              - policy_marker.stat.mode == '0600'
+              - policy_marker.stat.checksum == ('sec02b-policy:v1\n' | hash('sha256'))
+        - ansible.builtin.include_tasks: tasks/verify-sec02b-policy.yml
+        - name: Recheck live root key file before any write
+          ansible.builtin.stat:
+            path: /root/.ssh/authorized_keys
+            follow: false
+            checksum_algorithm: sha256
+          register: root_key_recheck
+        - ansible.builtin.assert:
+            that:
+              - root_key_recheck.stat.isreg | default(false)
+              - root_key_recheck.stat.uid == 0
+              - root_key_recheck.stat.gid == 0
+              - root_key_recheck.stat.mode == '0600'
+              - root_key_recheck.stat.nlink == 1
+              - root_key_recheck.stat.checksum == root_key_stat.stat.checksum
+        - name: Retire only the exact approved key; keep all other bytes
+          ansible.builtin.copy:
+            dest: /root/.ssh/authorized_keys
+            content: "{{ sec02b_after }}"
+            owner: root
+            group: root
+            mode: '0600'
+          no_log: true
+          diff: false
+        - name: Read post-retirement key file
+          ansible.builtin.slurp:
+            src: /root/.ssh/authorized_keys
+          register: root_after
+          no_log: true
+          when: not ansible_check_mode
+        - ansible.builtin.assert:
+            that: root_after.content | b64decode == sec02b_after
+          no_log: true
+          when: not ansible_check_mode
+    - name: Rollback exact transaction state only
+      when: sec02b_action == 'rollback'
+      block:
+        - name: Recheck live root key file before any write
+          ansible.builtin.stat:
+            path: /root/.ssh/authorized_keys
+            follow: false
+            checksum_algorithm: sha256
+          register: root_key_recheck
+        - ansible.builtin.assert:
+            that:
+              - root_key_recheck.stat.isreg | default(false)
+              - root_key_recheck.stat.uid == 0
+              - root_key_recheck.stat.gid == 0
+              - root_key_recheck.stat.mode == '0600'
+              - root_key_recheck.stat.nlink == 1
+              - root_key_recheck.stat.checksum == root_key_stat.stat.checksum
+        - name: Restore original root key file bytes
+          ansible.builtin.copy:
+            dest: /root/.ssh/authorized_keys
+            content: "{{ sec02b_before }}"
+            owner: root
+            group: root
+            mode: '0600'
+          no_log: true
+          diff: false
+        - name: Remove only previously verified exact transaction drop-in
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/00-trigenys-root-restriction.conf
+            state: absent
+        - name: Validate restored policy before reload
+          ansible.builtin.command:
+            argv: [/usr/sbin/sshd, -t]
+          changed_when: false
+          when: not ansible_check_mode
+        - name: Reload restored policy
+          ansible.builtin.systemd_service:
+            name: ssh.service
+            state: reloaded
+          when: not ansible_check_mode
+    - name: Report stage and require independent validation
+      ansible.builtin.debug:
+        msg: "Stage {{ sec02b_action }}; check={{ ansible_check_mode }}. Keep recovery session and console open. Verify fresh admin SSH/sudo and service health; preserve transaction privately."

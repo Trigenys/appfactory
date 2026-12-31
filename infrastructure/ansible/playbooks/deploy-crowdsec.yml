@@ -1,0 +1,54 @@
+---
+- name: SEC-02C2 native CrowdSec staged transaction (no remediation)
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Require exact one-host local operator and separate authorization
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined and ansible_limit | length > 0
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - ansible_user | default('') == 'trigenys-admin'
+          - crowdsec_action | default('') in ['stage', 'install', 'activate', 'rollback']
+          - crowdsec_review_approved | default(false) | bool
+          - ansible_check_mode or (crowdsec_apply_approved | default(false) | bool)
+          - crowdsec_target_kind | default('') in ['disposable_lab', 'production']
+          - crowdsec_console_verified | default(false) | bool
+          - crowdsec_target_kind == 'disposable_lab' or crowdsec_vm_rollback_verified | default(false) | bool
+          - crowdsec_action == 'rollback' or (crowdsec_package_sources_reviewed | default(false) | bool and crowdsec_maintenance_window_reviewed | default(false) | bool)
+          - lookup('env', 'GITHUB_ACTIONS') | length == 0
+          - lookup('env', 'CI') | length == 0
+          - (crowdsec_manifest_sha256 | default('') is match('^[0-9a-f]{64}$')) or (crowdsec_action == 'stage' and (crowdsec_manifest_sha256 | default('') | length == 0))
+        fail_msg: Requires private explicit action approval, console and target-kind qualification.
+      no_log: true
+    - name: Invoke exact reviewed operator action (script check path is read-only)
+      ansible.builtin.script:
+        cmd: >-
+          files/crowdsec-native-transaction.sh
+          {{ crowdsec_action | quote }}
+          {{ ('check' if ansible_check_mode else 'apply') | quote }}
+          {{ crowdsec_manifest_sha256 | default('not-staged', true) | quote }}
+      check_mode: false
+      changed_when: not ansible_check_mode and crowdsec_transaction.rc | default(1) == 0
+      failed_when: false
+      register: crowdsec_transaction
+      no_log: true
+    - name: Collect only bounded transaction rejection messages
+      ansible.builtin.set_fact:
+        crowdsec_blocked: >-
+          {{ ((crowdsec_transaction.stdout | default('')) ~ '\n' ~
+              (crowdsec_transaction.stderr | default(''))).splitlines()
+             | select('match', '^BLOCKED: [A-Za-z0-9 ;,./_-]{1,160}$') | unique | list }}
+      no_log: true
+      when: crowdsec_transaction.rc | default(1) != 0
+    - name: Reject unsuccessful transaction without exposing raw output
+      ansible.builtin.fail:
+        msg: "{{ crowdsec_blocked | default([]) | join('; ') or 'BLOCKED: transaction failed; inspect private console diagnostics' }}"
+      when: crowdsec_transaction.rc | default(1) != 0
+    - name: Display only operator transaction status or private manifest digest
+      ansible.builtin.debug:
+        msg: "{{ crowdsec_transaction.stdout | default('') | trim }}"
+      when: crowdsec_transaction.rc | default(1) == 0

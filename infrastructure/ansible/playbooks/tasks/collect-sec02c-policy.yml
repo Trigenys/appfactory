@@ -1,0 +1,40 @@
+---
+- name: Validate full installed SSH configuration
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -t]
+  changed_when: false
+  check_mode: false
+  no_log: true
+- name: Collect global, root and admin effective policy privately
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  loop:
+    - [/usr/sbin/sshd, -T]
+    - [/usr/sbin/sshd, -T, -C, "{{ ssh_root_context }}"]
+    - [/usr/sbin/sshd, -T, -C, "{{ ssh_admin_context }}"]
+  register: sec02c_probes
+  changed_when: false
+  check_mode: false
+  no_log: true
+- name: Preserve SEC-02B and key-only access in all reviewed contexts
+  ansible.builtin.assert:
+    that:
+      - "'permitrootlogin no' in item.stdout_lines"
+      - "'x11forwarding no' in item.stdout_lines"
+      - "'pubkeyauthentication yes' in item.stdout_lines"
+      - "'passwordauthentication no' in item.stdout_lines"
+      - "'kbdinteractiveauthentication no' in item.stdout_lines"
+  loop: "{{ sec02c_probes.results }}"
+  no_log: true
+- name: Hash effective policies without exporting private configuration
+  ansible.builtin.set_fact:
+    sec02c_observed:
+      full:
+        global: "{{ sec02c_probes.results[0].stdout_lines | sort | join('\n') | hash('sha256') }}"
+        root: "{{ sec02c_probes.results[1].stdout_lines | sort | join('\n') | hash('sha256') }}"
+        admin: "{{ sec02c_probes.results[2].stdout_lines | sort | join('\n') | hash('sha256') }}"
+      unchanged:
+        global: "{{ sec02c_probes.results[0].stdout_lines | reject('match', '^(maxauthtries|logingracetime) ') | sort | join('\n') | hash('sha256') }}"
+        root: "{{ sec02c_probes.results[1].stdout_lines | reject('match', '^(maxauthtries|logingracetime) ') | sort | join('\n') | hash('sha256') }}"
+        admin: "{{ sec02c_probes.results[2].stdout_lines | reject('match', '^(maxauthtries|logingracetime) ') | sort | join('\n') | hash('sha256') }}"
+  no_log: true

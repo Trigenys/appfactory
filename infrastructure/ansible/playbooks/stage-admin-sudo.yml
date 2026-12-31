@@ -24,6 +24,19 @@
               - marker.stat.isreg
               - marker.stat.uid == 0
               - marker.stat.mode == '0600'
+        - name: Verify marker content before granting sudo
+          ansible.builtin.slurp:
+            src: /var/lib/trigenys-admin-bootstrap/managed
+          register: sudo_marker_data
+        - ansible.builtin.assert:
+            that: sudo_marker_data.content | b64decode == 'trigenys-admin:v1\n'
+        - name: Verify managed account is non-root
+          ansible.builtin.command: getent passwd trigenys-admin
+          register: sudo_account
+          changed_when: false
+          check_mode: false
+        - ansible.builtin.assert:
+            that: sudo_account.stdout.split(':')[2] | int > 0
         - ansible.builtin.command: passwd -S trigenys-admin
           register: password_status
           changed_when: false
@@ -32,6 +45,27 @@
             that:
               - password_status.stdout.split()[1] == 'P'
             fail_msg: Set the local password interactively before staging sudo.
+        - name: Inspect existing sudo drop-in
+          ansible.builtin.stat:
+            path: /etc/sudoers.d/90-trigenys-admin
+            follow: false
+          register: existing_sudo
+        - name: Refuse irregular sudo drop-in
+          ansible.builtin.assert:
+            that:
+              - not existing_sudo.stat.exists or (existing_sudo.stat.isreg | default(false) and existing_sudo.stat.uid == 0 and existing_sudo.stat.mode == '0440')
+        - name: Read existing sudo drop-in
+          ansible.builtin.slurp:
+            src: /etc/sudoers.d/90-trigenys-admin
+          register: existing_sudo_data
+          when: existing_sudo.stat.exists
+          no_log: true
+        - name: Refuse overwrite of different sudo policy
+          ansible.builtin.assert:
+            that: >-
+              existing_sudo_data.content | b64decode == 'trigenys-admin ALL=(ALL:ALL) PASSWD: ALL\n'
+          when: existing_sudo.stat.exists
+          no_log: true
         - ansible.builtin.copy:
             dest: /etc/sudoers.d/90-trigenys-admin
             content: "trigenys-admin ALL=(ALL:ALL) PASSWD: ALL\n"

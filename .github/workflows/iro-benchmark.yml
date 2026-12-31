@@ -1,0 +1,44 @@
+name: IRO experimental benchmark
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  challengers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install experimental dependencies
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/iro-qualification"
+          venv="$RUNNER_TEMP/iro-qualification"
+          # Verified direct release pins; transitives are recorded, not locked.
+          "$venv/bin/python" -m pip install --only-binary=:all: --report "$RUNNER_TEMP/iro-install.json" 'river==0.27.0' 'ortools==9.15.6755'
+          "$venv/bin/python" -m pip check
+          "$venv/bin/python" -m pip freeze | tee "$RUNNER_TEMP/iro-freeze.txt"
+      - name: Test baseline and optional solver, run bounded synthetic comparisons
+        working-directory: infrastructure/ansible/tools
+        run: |
+          set -euo pipefail
+          python="$RUNNER_TEMP/iro-qualification/bin/python"
+          "$python" -c "import river, ortools"
+          "$python" -m unittest discover -s . -p 'test_resource_*.py' -v
+          "$python" resource_benchmark.py --require-upstream | tee "$RUNNER_TEMP/iro-benchmark.jsonl"
+      - name: Preserve experiment evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iro-qualification
+          path: |
+            ${{ runner.temp }}/iro-install.json
+            ${{ runner.temp }}/iro-freeze.txt
+            ${{ runner.temp }}/iro-benchmark.jsonl
+          if-no-files-found: warn
+          retention-days: 7

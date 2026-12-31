@@ -1,0 +1,14 @@
+[Unit]
+Description=Check evidence sender response counters and disk buffer
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=secops-diagnostics
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+EnvironmentFile=/etc/secops-diagnostics.env
+ExecStart=/usr/bin/python3 /usr/local/libexec/secops-diagnostics.py --state /var/lib/secops-diagnostics/alerts.db

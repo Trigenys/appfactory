@@ -1,0 +1,37 @@
+---
+- name: Validate full SSH syntax
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -t]
+  changed_when: false
+  check_mode: false
+- name: Inspect global effective SSH policy
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -T]
+  register: sec02b_global
+  changed_when: false
+  check_mode: false
+  no_log: true
+- name: Inspect effective policy for reviewed root and admin contexts
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -T, -C, "{{ item }}"]
+  loop:
+    - "{{ ssh_root_context }}"
+    - "{{ ssh_admin_context }}"
+  register: sec02b_effective
+  changed_when: false
+  check_mode: false
+  no_log: true
+- name: Check effective restrictions and preserve all other admin settings
+  ansible.builtin.assert:
+    that:
+      - "'permitrootlogin no' in sec02b_global.stdout_lines"
+      - "'x11forwarding no' in sec02b_global.stdout_lines"
+      - "'permitrootlogin no' in sec02b_effective.results[0].stdout_lines"
+      - "'permitrootlogin no' in sec02b_effective.results[1].stdout_lines"
+      - "'x11forwarding no' in sec02b_effective.results[0].stdout_lines"
+      - "'x11forwarding no' in sec02b_effective.results[1].stdout_lines"
+      - "'pubkeyauthentication yes' in sec02b_effective.results[1].stdout_lines"
+      - "'passwordauthentication no' in sec02b_effective.results[1].stdout_lines"
+      - "'kbdinteractiveauthentication no' in sec02b_effective.results[1].stdout_lines"
+      - sec02b_effective.results[1].stdout_lines | reject('match', '^(permitrootlogin|x11forwarding) ') | sort == sec02b_admin_before.stdout_lines | reject('match', '^(permitrootlogin|x11forwarding) ') | sort
+  no_log: true

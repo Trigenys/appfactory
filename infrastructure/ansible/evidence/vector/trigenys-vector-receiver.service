@@ -1,0 +1,39 @@
+[Unit]
+Description=Trigenys independent redacted evidence collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=trg-evidence-receiver
+Group=trg-evidence-receiver
+EnvironmentFile=/etc/trigenys-vector-receiver/env
+# Enable only non-secret endpoint interpolation; PEM keys are file paths.
+Environment=VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION=true
+StateDirectory=trigenys-vector-receiver
+StateDirectoryMode=0700
+ExecStartPre=/usr/bin/mkdir -p /var/lib/trigenys-vector-receiver/incoming
+ExecStartPre=/opt/trigenys-secops/vector/0.64.0/bin/vector validate --no-environment /etc/trigenys-vector-receiver/vector.toml
+ExecStart=/opt/trigenys-secops/vector/0.64.0/bin/vector --config /etc/trigenys-vector-receiver/vector.toml
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=45s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+TasksMax=64
+MemoryMax=384M
+CPUQuota=100%
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,65 @@
+---
+- name: Measure SecOps overhead and loss counters on approved host
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  environment:
+    LC_ALL: C
+  tasks:
+    - name: Require operator-only single-host check
+      ansible.builtin.assert:
+        that:
+          - ansible_check_mode
+          - ansible_limit is defined
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - ansible_user | default('') == 'trigenys-admin'
+          - secops_overhead_review_approved | default(false) | bool
+          - lookup('env', 'GITHUB_ACTIONS') | length == 0
+        fail_msg: Require private operator approval and check mode; never run on CI.
+    - name: Read host capacity and PSI without inspecting workload contents
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - [date, -u, '+%Y-%m-%dT%H:%M:%SZ']
+        - [free, -b]
+        - [df, -B1, /]
+        - [cat, /proc/pressure/cpu, /proc/pressure/memory, /proc/pressure/io]
+      check_mode: false
+      changed_when: false
+      register: host_overhead
+    - name: Read detector systemd counters
+      ansible.builtin.command:
+        argv: [systemctl, show, "{{ item }}", --property=LoadState,ActiveState,MemoryCurrent,CPUUsageNSec,TasksCurrent,IOReadBytes,IOWriteBytes]
+      loop: [ssh.service, crowdsec.service, auditd.service, falco.service, vector.service, opencanary.service, netdata.service]
+      check_mode: false
+      changed_when: false
+      register: secops_services
+      failed_when: false
+    - name: Measure security data sizes without opening logs
+      ansible.builtin.command:
+        argv: [du, -s, -B1, "{{ item }}"]
+      loop: [/var/log/audit, /var/lib/crowdsec, /var/lib/vector, /var/log/falco, /var/log/opencanary]
+      check_mode: false
+      changed_when: false
+      register: evidence_disk
+      failed_when: false
+    - name: Inspect audit status counters only
+      ansible.builtin.command:
+        argv: [/usr/sbin/auditctl, -s]
+      check_mode: false
+      changed_when: false
+      register: audit_status_counters
+      failed_when: false
+      no_log: true
+    - name: Emit bounded private operator snapshot
+      ansible.builtin.debug:
+        msg:
+          capacity: "{{ host_overhead.results | map(attribute='stdout') | list }}"
+          units: "{{ secops_services.results | map(attribute='stdout') | list }}"
+          data_disk: "{{ evidence_disk.results | map(attribute='stdout') | list }}"
+          unavailable_service_count: "{{ secops_services.results | rejectattr('rc', 'equalto', 0) | list | length }}"
+          unavailable_path_count: "{{ evidence_disk.results | rejectattr('rc', 'equalto', 0) | list | length }}"
+          audit_counters: "{{ audit_status_counters.stdout_lines | default([]) | select('match', '^(enabled|lost|backlog|backlog_limit) [0-9]+$') | list if audit_status_counters.rc | default(1) == 0 else ['unknown'] }}"
+          review: Compare same workload and elapsed intervals; unavailable or unaccounted counters are unknown, not zero. No raw logs or credentials. Keep results operator-local.

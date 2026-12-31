@@ -1,0 +1,8 @@
+# Keep Unix scripts and Ansible deployment inputs usable from Windows/WSL.
+*.sh text eol=lf
+*.bash text eol=lf
+infrastructure/ansible/**/*.yml text eol=lf
+infrastructure/ansible/**/*.yaml text eol=lf
+infrastructure/ansible/**/*.py text eol=lf
+infrastructure/ansible/**/*.rules text eol=lf
+infrastructure/ansible/**/*.conf text eol=lf

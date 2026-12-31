@@ -1,0 +1,153 @@
+name: SecOps isolated lab
+on:
+  pull_request:
+    paths:
+      - 'infrastructure/ansible/lab/**'
+      - 'infrastructure/ansible/playbooks/files/crowdsec-native-transaction.sh'
+      - 'infrastructure/ansible/playbooks/deploy-crowdsec.yml'
+      - 'infrastructure/ansible/playbooks/install-auditd.yml'
+      - 'infrastructure/ansible/playbooks/manage-auditd-rules.yml'
+      - 'infrastructure/ansible/playbooks/recover-auditd-install.yml'
+      - 'infrastructure/ansible/tools/auditd-install-state.py'
+      - 'infrastructure/ansible/tools/test_auditd_owned_rules.py'
+      - 'infrastructure/ansible/tools/auditd-owned-rules.py'
+      - 'infrastructure/ansible/evidence/vector/**'
+      - '.github/workflows/secops-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: secops-lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  upstream:
+    name: Lab / ${{ matrix.tool }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tool: CrowdSec
+            script: crowdsec/run-crowdsec.sh
+          - tool: Falco static
+            script: falco/qualify-falco-static.sh
+          - tool: OpenCanary
+            script: opencanary/run.sh
+          - tool: Vector
+            script: vector/qualify-vector.sh
+          - tool: Vector mTLS
+            script: vector-mtls/qualify-vector-mtls.sh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run isolated upstream fixture
+        run: bash "infrastructure/ansible/lab/${{ matrix.script }}"
+  crowdsec-native:
+    name: Lab / CrowdSec native Ubuntu package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Acquire and qualify native package in isolated containers
+        run: bash infrastructure/ansible/lab/crowdsec-native/run-native-package.sh
+  crowdsec-transaction:
+    name: Lab / CrowdSec actual staged systemd transaction
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run exact operator helper in disposable systemd container
+        run: bash infrastructure/ansible/lab/crowdsec-native/run-native-transaction.sh
+  auditd-vm:
+    name: Lab / Auditd VM transaction (${{ matrix.scenario }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [normal, interrupted]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise exact Auditd operator playbooks on disposable hosted VM
+        run: bash infrastructure/ansible/lab/auditd-vm/run-auditd-vm.sh '${{ matrix.scenario }}'
+  mtls:
+    name: Lab / synthetic mutual TLS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test ephemeral certificate trust
+        run: python3 -m unittest discover -s infrastructure/ansible/lab/tls -v
+
+  falco-runtime:
+    name: Lab / Falco syscall runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise synthetic syscalls on disposable VM
+        run: bash infrastructure/ansible/lab/falco-runtime/run.sh
+  r2-preflight:
+    name: Lab / R2 offline lock qualification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test scope and lock denial with fake S3 client
+        run: python3 -m unittest discover -s infrastructure/ansible/lab/r2 -v
+
+  vector-benchmark:
+    name: Lab / Vector resource benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test benchmark harness
+        run: python3 -m unittest discover -s infrastructure/ansible/lab/vector-benchmark -v
+      - name: Measure bounded synthetic workload
+        run: python3 infrastructure/ansible/lab/vector-benchmark/benchmark_vector.py
+
+  vector-evidence:
+    name: Lab / Vector evidence config and transforms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate candidate with pinned upstream executable
+        run: |
+          image='timberio/vector:0.64.0-debian@sha256:7082f74b3b403057f75fdde4233a61e91c665b3c94106cd1792b86c2a5042a63'
+          docker pull --platform linux/amd64 "$image"
+          python3 -m unittest discover -s infrastructure/ansible/evidence/vector/diagnostics -v
+          bash infrastructure/ansible/evidence/vector/validate-vector.sh "$image"
+
+  worker-evidence:
+    name: Lab / Worker R2 ingestion contract (offline)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test ingestion, auth, bounded schema, retry and storage failure
+        run: node --test infrastructure/ansible/evidence/vector/worker.test.mjs infrastructure/ansible/evidence/vector/heartbeat-observer.test.mjs infrastructure/ansible/evidence/vector/login-observer.test.mjs infrastructure/ansible/evidence/vector/queue-watch.test.mjs infrastructure/ansible/evidence/vector/presence-worker.test.mjs

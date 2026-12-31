@@ -1,0 +1,89 @@
+---
+- name: Review a fresh auditd installation without changing host state
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  environment:
+    LC_ALL: C
+  tasks:
+    - name: Require one reviewed host, exact package version and check mode
+      ansible.builtin.assert:
+        that:
+          - ansible_check_mode
+          - ansible_limit is defined
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - auditd_plan_approved | default(false) | bool
+          - auditd_package_version | default('') is match('^[0-9][A-Za-z0-9.+:~\\-]{0,127}$')
+        fail_msg: Auditd preflight is check-only and requires a reviewed package version and host.
+    - name: Gather host facts after authorization
+      ansible.builtin.setup:
+    - name: Require Ubuntu 24.04
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+    - name: Check package database has no pending corrective action
+      ansible.builtin.command:
+        argv: [dpkg, --audit]
+      check_mode: false
+      changed_when: false
+      register: dpkg_audit
+    - name: Require consistent package database
+      ansible.builtin.assert:
+        that:
+          - dpkg_audit.stdout | trim == ""
+        fail_msg: Pending package state requires separate review.
+    - name: Detect existing auditd installation or residual configuration
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - '-f=${db:Status-Abbrev}'
+          - auditd
+      changed_when: false
+      check_mode: false
+      register: auditd_before
+      failed_when: auditd_before.rc not in [0, 1]
+    - name: Refuse to adopt or replace an existing auditd package state
+      ansible.builtin.assert:
+        that:
+          - auditd_before.rc == 1
+          - auditd_before.stdout | trim == ""
+          - "'no packages found matching auditd' in auditd_before.stderr"
+        fail_msg: Auditd already has a package record; review existing policies or residual state separately.
+    - name: Read package policy from local cached indices
+      ansible.builtin.command:
+        argv: [apt-cache, policy, auditd]
+      changed_when: false
+      check_mode: false
+      register: auditd_policy
+    - name: Require reviewed version to match candidate
+      ansible.builtin.assert:
+        that:
+          - "auditd_policy.stdout is regex('(?m)^ +Candidate: ' ~ (auditd_package_version | regex_escape) ~ '$', match_type='search')"
+        fail_msg: Local package candidate differs from the reviewed version; stop.
+    - name: Simulate exact package installation without refreshing caches
+      ansible.builtin.command:
+        argv:
+          - apt-get
+          - -s
+          - --no-install-recommends
+          - install
+          - "auditd={{ auditd_package_version }}"
+      changed_when: false
+      check_mode: false
+      register: auditd_simulation
+    - name: Reject package removals and upgrades
+      ansible.builtin.assert:
+        that:
+          - auditd_simulation.stdout_lines | select('match', '^(Remv|Purg) ') | list | length == 0
+          - auditd_simulation.stdout_lines | select('match', '^Inst \\S+ \\[') | list | length == 0
+          - auditd_simulation.stdout_lines | select('match', '^Inst auditd ') | list | length == 1
+        fail_msg: Unexpected package transaction; inspect and review locally.
+    - name: Report planned package additions for private review
+      ansible.builtin.debug:
+        msg:
+          status: review_only
+          new_packages: "{{ auditd_simulation.stdout_lines | select('match', '^Inst ') | list }}"
+          reminder: No package or rules were installed. Review source trust, disk and recovery before separate approval.

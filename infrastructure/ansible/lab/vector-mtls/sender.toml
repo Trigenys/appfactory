@@ -1,0 +1,30 @@
+data_dir = "/var/lib/vector"
+
+[sources.fixture]
+type = "stdin"
+decoding.codec = "json"
+
+[transforms.allowlist]
+type = "remap"
+inputs = ["fixture"]
+source = '''
+. = {
+  "source": "synthetic-mtls-lab",
+  "event": string!(.event),
+  "seq": int!(.seq)
+}
+'''
+drop_on_error = true
+
+[sinks.forward]
+type = "vector"
+inputs = ["allowlist"]
+address = "https://127.0.0.1:6000"
+batch.max_events = 1
+healthcheck.enabled = true
+tls.enabled = true
+tls.verify_certificate = true
+tls.verify_hostname = true
+tls.ca_file = "/lab/ca.pem"
+tls.crt_file = "/lab/source.pem"
+tls.key_file = "/lab/source.key"

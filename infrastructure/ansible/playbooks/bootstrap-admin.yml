@@ -41,6 +41,60 @@
           - existing_admin.rc == 2 or (marker.stat.exists and marker.stat.isreg and marker.stat.uid == 0 and marker.stat.mode == '0600')
           - existing_admin.rc == 0 or not marker.stat.exists
         fail_msg: Unmanaged or inconsistent account requires reviewed adoption.
+    - name: Verify previously managed identity before any replay
+      when: existing_admin.rc == 0
+      block:
+        - name: Check account home and shell
+          ansible.builtin.assert:
+            that:
+              - existing_admin.stdout.split(':')[2] | int > 0
+              - existing_admin.stdout.split(':')[5] == '/home/trigenys-admin'
+              - existing_admin.stdout.split(':')[6] == '/bin/bash'
+        - name: Read managed marker
+          ansible.builtin.slurp:
+            src: /var/lib/trigenys-admin-bootstrap/managed
+          register: marker_content
+        - name: Verify exact ownership marker
+          ansible.builtin.assert:
+            that: marker_content.content | b64decode == 'trigenys-admin:v1\n'
+        - name: Inspect existing SSH key file
+          ansible.builtin.stat:
+            path: /home/trigenys-admin/.ssh/authorized_keys
+            follow: false
+          register: existing_key
+        - name: Refuse missing or irregular managed SSH key file
+          ansible.builtin.assert:
+            that:
+              - existing_key.stat.exists
+              - existing_key.stat.isreg | default(false)
+              - existing_key.stat.uid == existing_admin.stdout.split(':')[2] | int
+              - existing_key.stat.mode == '0600'
+        - name: Read existing managed SSH key privately
+          ansible.builtin.slurp:
+            src: /home/trigenys-admin/.ssh/authorized_keys
+          register: existing_key_data
+          no_log: true
+        - name: Refuse key replacement without a distinct rotation procedure
+          ansible.builtin.assert:
+            that: existing_key_data.content | b64decode == admin_public_key ~ '\n'
+            fail_msg: Managed SSH key differs; stop and review a separate key rotation.
+          no_log: true
+    - name: Check unclaimed home and marker directory before new account creation
+      when: existing_admin.rc == 2
+      block:
+        - ansible.builtin.stat:
+            path: /home/trigenys-admin
+            follow: false
+          register: unclaimed_home
+        - ansible.builtin.stat:
+            path: /var/lib/trigenys-admin-bootstrap
+            follow: false
+          register: unclaimed_marker_dir
+        - ansible.builtin.assert:
+            that:
+              - not unclaimed_home.stat.exists
+              - not unclaimed_marker_dir.stat.exists
+            fail_msg: Existing filesystem state requires manual review; no account adoption.
     - name: Create locked-password administrator
       ansible.builtin.user:
         name: "{{ admin_name }}"
@@ -48,6 +102,7 @@
         create_home: true
         password_lock: "{{ true if existing_admin.rc == 2 else omit }}"
         state: present
+      when: existing_admin.rc == 2
     - name: Create SSH directory
       ansible.builtin.file:
         path: "/home/{{ admin_name }}/.ssh"
@@ -55,7 +110,7 @@
         owner: "{{ admin_name }}"
         group: "{{ admin_name }}"
         mode: '0700'
-      when: not ansible_check_mode
+      when: not ansible_check_mode and existing_admin.rc == 2
     - name: Install reviewed public key
       ansible.builtin.copy:
         content: "{{ admin_public_key }}\n"
@@ -63,7 +118,7 @@
         owner: "{{ admin_name }}"
         group: "{{ admin_name }}"
         mode: '0600'
-      when: not ansible_check_mode
+      when: not ansible_check_mode and existing_admin.rc == 2
     - name: Create root-owned ownership directory
       ansible.builtin.file:
         path: /var/lib/trigenys-admin-bootstrap
@@ -71,7 +126,7 @@
         owner: root
         group: root
         mode: '0700'
-      when: not ansible_check_mode
+      when: not ansible_check_mode and existing_admin.rc == 2
     - name: Record managed identity
       ansible.builtin.copy:
         content: "trigenys-admin:v1\n"
@@ -79,7 +134,7 @@
         owner: root
         group: root
         mode: '0600'
-      when: not ansible_check_mode
+      when: not ansible_check_mode and existing_admin.rc == 2
     - name: Report next manual gate
       ansible.builtin.debug:
         msg: Test independent SSH login; configure sudo through a separately reviewed procedure. Root access remains unchanged.

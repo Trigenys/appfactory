@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'infrastructure/ansible/**'
+      - '.gitattributes'
+      - 'scripts/finops/**'
+      - 'test/finops-*.test.mjs'
       - '.github/workflows/ansible-adoption.yml'
   workflow_dispatch:
 permissions:
@@ -23,6 +26,48 @@ jobs:
       - name: Syntax validation
         run: |
           "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, playbooks/adopt-audit.yml --syntax-check
+      - name: Validate shell EOL policy and SEC-02 review-only playbooks
+        run: |
+          set -euo pipefail
+          git check-attr eol -- tools/run-security-audit-local.sh | grep -F 'eol: lf'
+          bash -n tools/run-security-audit-local.sh
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          for play in inspect-root-restriction inspect-ssh-throttle plan-auditd plan-crowdsec; do
+            "$ap" -i localhost, "playbooks/$play.yml" --syntax-check
+            if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost --check; then exit 1; fi
+            if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost; then exit 1; fi
+          done
+      - name: Validate SEC-02B staged apply syntax and denied gates
+        run: |
+          set -euo pipefail
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          "$ap" -i localhost, playbooks/apply-root-restriction.yml --syntax-check
+          for action in policy retire_key rollback; do
+            if "$ap" -i localhost, -c local playbooks/apply-root-restriction.yml --limit localhost --check -e "sec02b_action=$action"; then exit 1; fi
+            if "$ap" -i localhost, -c local playbooks/apply-root-restriction.yml --limit localhost -e "sec02b_action=$action"; then exit 1; fi
+          done
+      - name: Validate SEC-02C staged apply syntax, denied gates and local burst tests
+        run: |
+          set -euo pipefail
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          "$ap" -i localhost, playbooks/apply-ssh-throttle.yml --syntax-check
+          for action in apply rollback; do
+            if "$ap" -i localhost, -c local playbooks/apply-ssh-throttle.yml --limit localhost --check -e "sec02c_action=$action"; then exit 1; fi
+            if "$ap" -i localhost, -c local playbooks/apply-ssh-throttle.yml --limit localhost -e "sec02c_action=$action"; then exit 1; fi
+          done
+          python3 -m unittest discover -s tools -p 'test_ssh_burst.py' -v
+      - name: Validate staged CrowdSec, Auditd and private overhead candidates
+        run: |
+          set -euo pipefail
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          bash -n playbooks/files/crowdsec-native-transaction.sh
+          python3 -m py_compile tools/auditd-owned-rules.py tools/auditd-install-state.py
+          python3 tools/test_auditd_owned_rules.py
+          for play in deploy-crowdsec install-auditd manage-auditd-rules recover-auditd-install audit-secops-overhead; do
+            "$ap" -i localhost, "playbooks/$play.yml" --syntax-check
+            if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost --check; then exit 1; fi
+            if "$ap" -i localhost, -c local "playbooks/$play.yml" --limit localhost; then exit 1; fi
+          done
       - name: Reject missing explicit host limit
         run: |
           set +e
@@ -50,6 +95,9 @@ jobs:
           ! getent passwd trigenys-admin
           ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/adoption-test-key"
           printf 'approved_host_id: localhost\nbootstrap_admin_approved: true\nadmin_public_key: "%s"\n' "$(cat "$RUNNER_TEMP/adoption-test-key.pub")" > "$RUNNER_TEMP/admin-vars.yml"
+          "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, -c local playbooks/bootstrap-admin.yml --limit localhost -e @"$RUNNER_TEMP/admin-vars.yml" --check
+          ! getent passwd trigenys-admin
+          sudo test ! -e /var/lib/trigenys-admin-bootstrap/managed
           for pass in 1 2; do
             "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, -c local playbooks/bootstrap-admin.yml --limit localhost -e @"$RUNNER_TEMP/admin-vars.yml" | tee "$RUNNER_TEMP/admin-pass-$pass.log"
           done
@@ -57,6 +105,31 @@ jobs:
           sudo cmp "$RUNNER_TEMP/adoption-test-key.pub" /home/trigenys-admin/.ssh/authorized_keys
           test "$(sudo stat -c '%a:%u' /var/lib/trigenys-admin-bootstrap/managed)" = 600:0
           test "$(sudo stat -c '%a' /home/trigenys-admin/.ssh/authorized_keys)" = 600
+      - name: Refuse interrupted bootstrap without a committed marker
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          marker=/var/lib/trigenys-admin-bootstrap/managed
+          sudo mv "$marker" "$marker.ci-interrupted"
+          trap 'sudo mv "$marker.ci-interrupted" "$marker"' EXIT
+          if "$ap" -i localhost, -c local playbooks/bootstrap-admin.yml --limit localhost -e @"$RUNNER_TEMP/admin-vars.yml" --check > "$RUNNER_TEMP/interrupted-check.log" 2>&1; then exit 1; fi
+          grep -F 'Unmanaged or inconsistent account requires reviewed adoption' "$RUNNER_TEMP/interrupted-check.log"
+          if "$ap" -i localhost, -c local playbooks/bootstrap-admin.yml --limit localhost -e @"$RUNNER_TEMP/admin-vars.yml" > "$RUNNER_TEMP/interrupted-apply.log" 2>&1; then exit 1; fi
+          grep -F 'Unmanaged or inconsistent account requires reviewed adoption' "$RUNNER_TEMP/interrupted-apply.log"
+          if "$ap" -i localhost, -c local playbooks/stage-admin-sudo.yml --limit localhost --check -e approved_host_id=localhost -e sudo_stage_approved=true; then exit 1; fi
+          sudo test ! -e "$marker"
+          sudo test ! -e /etc/sudoers.d/90-trigenys-admin
+          sudo cmp "$RUNNER_TEMP/adoption-test-key.pub" /home/trigenys-admin/.ssh/authorized_keys
+          test "$(sudo passwd -S trigenys-admin | awk '{print $2}')" = L
+      - name: Refuse unreviewed key rotation
+        run: |
+          set -euo pipefail
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/other-key"
+          printf 'approved_host_id: localhost\nbootstrap_admin_approved: true\nadmin_public_key: "%s"\n' "$(cat "$RUNNER_TEMP/other-key.pub")" > "$RUNNER_TEMP/other-vars.yml"
+          if "$ap" -i localhost, -c local playbooks/bootstrap-admin.yml --limit localhost -e @"$RUNNER_TEMP/other-vars.yml" --check; then exit 1; fi
+          sudo cmp "$RUNNER_TEMP/adoption-test-key.pub" /home/trigenys-admin/.ssh/authorized_keys
       - name: Qualify sudo staging on disposable runner
         run: |
           set -euo pipefail
@@ -67,6 +140,8 @@ jobs:
           if "$ap" "${args[@]}" > "$RUNNER_TEMP/locked.log" 2>&1; then exit 1; fi
           grep -F 'Set the local password interactively' "$RUNNER_TEMP/locked.log"
           printf 'trigenys-admin:%s\n' "$(openssl rand -hex 32)" | sudo chpasswd
+          "$ap" "${args[@]}" --check
+          sudo test ! -e /etc/sudoers.d/90-trigenys-admin
           "$ap" "${args[@]}"
           "$ap" "${args[@]}" | tee "$RUNNER_TEMP/sudo-second.log"
           grep -E 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/sudo-second.log"
@@ -80,3 +155,61 @@ jobs:
           "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, -c local playbooks/bootstrap-admin.yml --limit localhost -e @"$RUNNER_TEMP/admin-vars.yml" | tee "$RUNNER_TEMP/admin-replay.log"
           grep -E 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/admin-replay.log"
           test "$(sudo passwd -S trigenys-admin | awk '{print $2}')" = P
+      - name: Validate runtime audit syntax
+        run: |
+          "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, playbooks/audit-runtime.yml --syntax-check
+      - name: Exercise read-only runtime audit
+        run: |
+          set -euo pipefail
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          if "$ap" -i localhost, -c local playbooks/audit-runtime.yml --limit localhost > "$RUNNER_TEMP/runtime-denied.log" 2>&1; then exit 1; fi
+          grep -F 'Require reviewed single host' "$RUNNER_TEMP/runtime-denied.log"
+          "$ap" -i localhost, -c local playbooks/audit-runtime.yml --limit localhost -e approved_host_id=localhost --check | tee "$RUNNER_TEMP/runtime-audit.log"
+          grep -E 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/runtime-audit.log"
+          grep -F 'cgroup2fs' "$RUNNER_TEMP/runtime-audit.log"
+      - name: Qualify redacted security audit on disposable runner
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          "$ap" -i localhost, playbooks/audit-security.yml --syntax-check
+          args=(-i localhost, -c local playbooks/audit-security.yml --limit localhost -e approved_host_id=localhost -e security_audit_approved=true)
+          if "$ap" "${args[@]}" > "$RUNNER_TEMP/security-denied.log" 2>&1; then exit 1; fi
+          grep -F 'Require approved single host and check mode' "$RUNNER_TEMP/security-denied.log"
+          if "$ap" -i localhost, -c local playbooks/audit-security.yml --limit localhost --check -e approved_host_id=localhost > "$RUNNER_TEMP/security-unapproved.log" 2>&1; then exit 1; fi
+          grep -F 'Require approved single host and check mode' "$RUNNER_TEMP/security-unapproved.log"
+          "$ap" "${args[@]}" --check | tee "$RUNNER_TEMP/security-audit.log"
+          grep -E 'changed=0 +unreachable=0 +failed=0' "$RUNNER_TEMP/security-audit.log"
+          grep -F 'not_qualified' "$RUNNER_TEMP/security-audit.log"
+          python3 -m unittest discover -s tools -p 'test_security_*.py' -v
+          python3 -m unittest discover -s tools -p 'test_evidence_*.py' -v
+          python3 -m unittest discover -s tools -p 'test_custody_record.py' -v
+          python3 tools/security_exercise.py
+      - name: Verify private operator observation export on disposable runner
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          ap="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          export ANSIBLE_CALLBACK_PLUGINS="$PWD/callback_plugins"
+          export ANSIBLE_STDOUT_CALLBACK=trigenys_security_export
+          export TRIGENYS_EXPORT_HOST=localhost
+          export TRIGENYS_EXPORT_FILE="$RUNNER_TEMP/security-private-observation.json"
+          if "$ap" -i localhost, -c local playbooks/audit-security.yml --limit localhost --check -e approved_host_id=localhost; then exit 1; fi
+          test ! -e "$TRIGENYS_EXPORT_FILE"
+          "$ap" -i localhost, -c local playbooks/audit-security.yml --limit localhost --check -e approved_host_id=localhost -e security_audit_approved=true
+          test "$(stat -c '%a' "$TRIGENYS_EXPORT_FILE")" = 600
+          python3 -c 'import json,os; r=json.load(open(os.environ["TRIGENYS_EXPORT_FILE"])); assert r["schema"]=="trigenys.security.observation.v1" and r["verdict"]=="not_qualified"'
+          rm -f "$TRIGENYS_EXPORT_FILE"
+      - name: Test resource admission policy
+        run: python3 -m unittest discover -s tools -p 'test_resource_*.py' -v
+
+  finops:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Validate offline FinOps contracts
+        run: node --test test/finops-*.test.mjs

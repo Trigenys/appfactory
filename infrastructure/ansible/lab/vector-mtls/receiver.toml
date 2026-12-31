@@ -1,0 +1,17 @@
+data_dir = "/var/lib/vector"
+
+[sources.inbound]
+type = "vector"
+address = "127.0.0.1:6000"
+version = "2"
+tls.enabled = true
+tls.verify_certificate = true
+tls.ca_file = "/lab/ca.pem"
+tls.crt_file = "/lab/collector.pem"
+tls.key_file = "/lab/collector.key"
+
+[sinks.received]
+type = "console"
+inputs = ["inbound"]
+target = "stdout"
+encoding.codec = "json"

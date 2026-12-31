@@ -188,3 +188,35 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Prevention rule:** the two allowlists change together. Guard: `test/typescript-staging-recipe.test.mjs` runs the same logo archive through both, and refuses scripts, HTML, nested, hidden and traversal paths.
 
 **Generalized lesson:** a repeated `*_UNAVAILABLE` on the same revision is a deterministic refusal until proven otherwise; replay the real artifact locally instead of rerunning. The masked code itself is unchanged here.
+
+## 2026-12-30 — Alerting candidates that passed their tests but could not alert
+
+**What happened:** offline qualification of SEC-04A, before any activation, found alerts that would never arrive. The 85 % buffer alert was computed on the configured size, but Vector blocks the source at 75 % of it. A fixed 60-second retry lost a login alert after about five minutes of Notify outage, in a DLQ nobody watched. The heartbeat accepted a 200 from Healthchecks for a deleted check, and `redirect: "error"` threw before any request on older Workers compatibility dates.
+
+**Root cause:** unit tests used mocks that agreed with the code's assumptions (configured capacity, status 200 = success, short outage) instead of the real program's limits.
+
+**Resolution:** usable capacity as denominator, long capped backoff, strict `OK` body, independent queue watch, recovery messages.
+
+**Prevention:** tests now cover each case (`diagnostics/test_diagnostics.py`, `*-observer.test.mjs`, `queue-watch.test.mjs`). Before activating any alert, make the real condition happen (buffer actually full, receiver down longer than all retries, check deleted) and require the message to arrive.
+
+### Follow-up on disposable cloud queues, same day
+
+**What happened:** the deployed login observer got 404 from a Worker of the same account on `workers.dev` (error 1042, third occurrence), and the queue watch could not get a cron trigger because the account already used the five of the free plan.
+
+**Root cause:** the candidate shipped code without a Worker configuration, so the existing blueprint guard did not cover it. Account limits were not checked.
+
+**Resolution:** with the flag, the waiting alerts were delivered on their third attempt, none lost. The watch now runs inside the presence Worker, after the presence messages are settled, so it needs no cron trigger.
+
+**Prevention:** `login-observer.wrangler.example.json` carries the flag and `login-observer.test.mjs` fails without it. Any candidate Worker ships with a guarded example configuration and is tried once against the real platform.
+
+### Queue operations counted before activation, same day
+
+**What happened:** two consumers each had their own queue for the same stored objects. At the observed rate this would have exceeded the free daily queue operations, after which the provider refuses operations until midnight UTC and alerts stop.
+
+**Root cause:** operations are billed per message, not per batch, and the design was not costed with the real object rate.
+
+**Resolution:** one object queue, read and verified once, with two independent actions. A refused presence ping is no longer retried, because an outage of the monitor alone could have used up the same allowance.
+
+**Prevention:** `presence-worker.test.mjs` requires a single object consumer, a single read per object and isolation in both directions. For any metered alert path, compute the daily operations in the normal case and during an outage before activation, and check what the provider does beyond the limit.
+
+**Found by replaying a burst on the real queues:** the watch, now running right after the alerts are queued, raised a false failure. The provider already counted the messages but did not know their age yet, and the code read "unknown" as "too old". Unknown now sends nothing and the watch runs again on the next batch; `queue-watch.test.mjs` covers it. General rule: an unknown measurement is a third state, never success nor failure.

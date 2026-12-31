@@ -1,0 +1,73 @@
+---
+- name: SEC-02B inspect candidate root SSH restriction and X11 forwarding without mutation
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require approved single-host check and reviewed SSH contexts
+      ansible.builtin.assert:
+        that:
+          - ansible_check_mode
+          - ansible_limit is defined
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - root_restriction_review_approved | default(false) | bool
+          - ssh_root_context | default('') is match('^user=root,')
+          - ssh_admin_context | default('') is match('^user=trigenys-admin,')
+          - "'addr=' in ssh_root_context and 'host=' in ssh_root_context and 'laddr=' in ssh_root_context and 'lport=' in ssh_root_context"
+          - "'addr=' in ssh_admin_context and 'host=' in ssh_admin_context and 'laddr=' in ssh_admin_context and 'lport=' in ssh_admin_context"
+        fail_msg: Require check-only approval and private reviewed contexts.
+      no_log: true
+    - name: Inspect current SSH config and candidate without reload
+      become: true
+      block:
+        - name: Verify current configuration
+          ansible.builtin.command:
+            argv: [/usr/sbin/sshd, -t]
+          check_mode: false
+          changed_when: false
+          no_log: true
+        - name: Inspect current administrator context
+          ansible.builtin.command:
+            argv: [/usr/sbin/sshd, -T, -C, "{{ ssh_admin_context }}"]
+          check_mode: false
+          changed_when: false
+          register: admin_current
+          no_log: true
+        - name: Inspect current root context
+          ansible.builtin.command:
+            argv: [/usr/sbin/sshd, -T, -C, "{{ ssh_root_context }}"]
+          check_mode: false
+          changed_when: false
+          no_log: true
+        - name: Preview root policy in root context
+          ansible.builtin.command:
+            argv: [/usr/sbin/sshd, -T, -C, "{{ ssh_root_context }}", -o, PermitRootLogin=no, -o, X11Forwarding=no]
+          check_mode: false
+          changed_when: false
+          register: root_candidate
+          no_log: true
+        - name: Preview root policy in administrator context
+          ansible.builtin.command:
+            argv: [/usr/sbin/sshd, -T, -C, "{{ ssh_admin_context }}", -o, PermitRootLogin=no, -o, X11Forwarding=no]
+          check_mode: false
+          changed_when: false
+          register: admin_candidate
+          no_log: true
+        - name: Require candidate root and X11 denial and preserve administrator key-only policy
+          ansible.builtin.assert:
+            that:
+              - "'permitrootlogin no' in root_candidate.stdout_lines"
+              - "'permitrootlogin no' in admin_candidate.stdout_lines"
+              - "'x11forwarding no' in root_candidate.stdout_lines"
+              - "'x11forwarding no' in admin_candidate.stdout_lines"
+              - "'pubkeyauthentication yes' in admin_current.stdout_lines"
+              - "'passwordauthentication no' in admin_current.stdout_lines"
+              - "'kbdinteractiveauthentication no' in admin_current.stdout_lines"
+              - "'pubkeyauthentication yes' in admin_candidate.stdout_lines"
+              - "'passwordauthentication no' in admin_candidate.stdout_lines"
+              - "'kbdinteractiveauthentication no' in admin_candidate.stdout_lines"
+          no_log: true
+        - name: Report limited preview
+          ansible.builtin.debug:
+            msg: CLI candidate accepted. This is not proof of merged Include/Match policy, working SSH or apply approval. No file or service changed.
