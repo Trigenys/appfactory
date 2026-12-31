@@ -8,7 +8,7 @@ offline executable tests, the second stage has a source candidate and a separate
 
 ## 0. Direct alerts through Notify (optional, off by default)
 
-The ingestion Worker (`worker.mjs`) can call Notify `POST /v1/alerts` itself.
+The ingestion Worker (`worker.mjs`) can alert through Notify `POST /v1/alerts`.
 Nothing is sent, and no extra binding is needed, unless `NOTIFY_ALERTS` is the
 exact string `true`.
 
@@ -20,32 +20,70 @@ exact string `true`.
 | `host.tamper` | `auditd_tamper` | critical |
 | `host.falco` | `falco_alert` above `notice` | critical |
 
-- One message per kind per 15 minutes: the `dedup_key` carries the time bucket
-  and Notify suppresses the rest. A message holds a code and a count only, never
-  an address, account, rule key or path. CrowdSec alerts and refused logins are
-  not sent. A message means "go and read the evidence" ([READ-EVIDENCE.md](READ-EVIDENCE.md)).
-- Best effort: the sender is acknowledged once the evidence is stored. A refused
-  or lost event alert is logged (`alert not delivered`) and not retried until a
-  later batch of the same kind arrives. A `202` from Notify is not proof of
-  receipt. Section 2 is the retried, receipt-based path for SSH logins; do not
-  enable both, or each login is reported twice.
-- Silence: each heartbeat moves the alarm of one Durable Object (`HostSilence`,
-  SQLite backend) ten minutes ahead. It takes no scheduled-task slot. A refused
-  silence alert is retried every minute. At one heartbeat per minute this is
-  about 1,440 rows written per day, against 100,000 on the free plan
-  (documented 2026-12-31). The watch starts with the first heartbeat received
-  after activation, and it shares the Cloudflare failure domain of the Worker:
-  only the external check of section 1 covers an outage there.
-- Rejected alternative: the cron of Notify's WAHA watchdog. It needs a Notify
-  change and a D1 migration, every merge there deploys production, and its
-  5-minute step delays the alert.
+A message holds a code, a count and the time of the first occurrence, never an
+address, account, rule key or path. CrowdSec alerts and refused logins are not
+sent. A message means "go and read the evidence"
+([READ-EVIDENCE.md](READ-EVIDENCE.md)). Do not enable it together with the SSH
+login observer of section 2, or each login is reported twice.
 
-Activation, each step approved by the owner:
+### Delivery
+
+After the evidence is stored in R2, the Worker records the batch in one Durable
+Object (`HostAlerts`, `host-alerts.mjs`, SQLite backend) before it replies. Only
+that object calls Notify, from its alarm, so Notify never delays or fails the
+ingestion. It uses the confirmed receipts of section 2
+(`confirmed-group-v1`, `notify-receipts.mjs`): an alert is cleared only when
+Notify answers `sent` for its `dedup_key`.
+
+| Answer | Effect |
+|---|---|
+| `sent` | cleared; the next message of this kind waits 15 minutes and counts what happened meanwhile |
+| timeout, network, 5xx, 429, unreadable, `202` or `200` without receipt | kept; same key and body after 1, 2, 4, 8, then every 15 minutes, without limit |
+| `waiting` | kept; repeated when Notify says |
+| other 4xx, or no usable token | kept and logged (`alert refused by Notify, kept`); tried again every 6 hours |
+| `unresolved` for 30 minutes, or `conflict` | not resent, since it may have arrived; logged, and a new message states how many occurrences were not confirmed |
+
+A reply lost after delivery is answered `sent` on the next attempt, so it gives
+no duplicate. The state survives a restart of the Worker or of the object. For
+each kind it holds at most one message in flight and one counter, so a long
+outage does not grow it: on return, one message holds what was frozen at the
+first attempt and the next one, 15 minutes later, everything else.
+
+Limits:
+
+- A receipt means Telegram accepted the message, not that someone read it.
+- While Notify is down, nothing reports it except the Worker logs
+  (`alert not delivered, will retry`). The heartbeat check of section 1 is the
+  independent path.
+- If the Durable Object cannot be written, the batch is still stored and
+  acknowledged, the log says `alert not recorded` and this alert is lost. The
+  evidence is not.
+- Free plan (documented 2026-12-31): 100,000 rows written and 100,000 requests
+  per day, shared by the account; above them the objects stop answering until
+  00:00 UTC, which is the case above. One heartbeat per minute costs about 1,440
+  requests and 2,880 rows per day.
+- Notify keeps receipts 30 days: an outage longer than that, after a lost reply,
+  could repeat one message.
+- After an `unresolved` or `conflict` answer for a message that only announced
+  unconfirmed occurrences, the count stays stored until the next event of that
+  kind.
+- The silence watch starts with the first heartbeat received after activation and
+  shares the Cloudflare failure domain of the Worker: only the external check of
+  section 1 covers an outage there.
+
+Rejected alternative: the cron of Notify's WAHA watchdog. It needs a Notify
+change and a D1 migration, every merge there deploys production, and its
+5-minute step delays the alert.
+
+### Activation, each step approved by the owner
 
 1. Register a dedicated Notify caller for this Worker and provision its token as
    the `NOTIFY_CALLER_TOKEN` secret through AppFactory. AppFactory has no
    inter-service contract for this pair yet: build it first. Nobody creates or
-   copies the token by hand.
+   copies the token by hand. On the Notify side this is configuration, not code:
+   the caller in `NOTIFY_API_CALLERS_JSON`, its `NOTIFY_CALLER_<NAME>_TOKEN`
+   secret, and its name in `NOTIFY_CONFIRMED_ALERT_CALLERS_JSON`. Without the
+   last one Notify answers 403 and the alerts wait.
 2. Add to the Worker's **existing** configuration the entries below. This is a
    fragment: deploying it alone would drop the R2 binding and the variables.
 
@@ -53,17 +91,17 @@ Activation, each step approved by the owner:
    {
      "vars": { "NOTIFY_ALERTS": "true" },
      "services": [{ "binding": "NOTIFY", "service": "REPLACE-notify-worker" }],
-     "durable_objects": { "bindings": [{ "name": "SILENCE", "class_name": "HostSilence" }] },
-     "migrations": [{ "tag": "host-silence-v1", "new_sqlite_classes": ["HostSilence"] }]
+     "durable_objects": { "bindings": [{ "name": "HOST_ALERTS", "class_name": "HostAlerts" }] },
+     "migrations": [{ "tag": "host-alerts-v1", "new_sqlite_classes": ["HostAlerts"] }]
    }
    ```
 
 3. Trigger one SSH login and one silence on purpose, and check both arrive.
 
-Rollback: set `NOTIFY_ALERTS` to `false` (a pending alarm then ends without
-sending). Keep the code and the class: Cloudflare does not roll back across a
-Durable Object class migration, so decide on this before step 2 if a version
-rollback must stay possible.
+Rollback: set `NOTIFY_ALERTS` to `false` (pending alerts stay stored, the silence
+watch is disarmed). Keep the code and the class: Cloudflare does not roll back
+across a Durable Object class migration, so decide on this before step 2 if a
+version rollback must stay possible.
 
 ## 1. Dead-man switch: heartbeat (first)
 

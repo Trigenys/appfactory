@@ -1,4 +1,6 @@
 // SEC-04 ingestion only. No public read/list/delete, no real account configuration.
+import {HostAlerts} from "./host-alerts.mjs";
+export {HostAlerts};
 const MAX_BYTES = 131072;
 const MAX_EVENTS = 100;
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -7,18 +9,8 @@ const SSH_TYPES = ["ssh_auth_success", "ssh_auth_success_password", "ssh_auth_su
 // Only these need an observer. Other batches, such as refused logins, are retained without any queue operation.
 const OBSERVED = new Set(["heartbeat", "ssh_auth_success_password", "ssh_auth_success_interactive"]);
 const SEND_ATTEMPTS = 3;
-// Optional direct alerts through Trigenys Notify, off unless NOTIFY_ALERTS is "true". CrowdSec and refused logins are
-// left out: they are frequent and already handled on the host.
-const SILENCE_MS = 10 * 60000;
-const REPEAT_MS = 60 * 60000;
-const RETRY_MS = 60000;
-const GROUP_MS = 15 * 60000;
-const ALERTS = {
-  ssh_success: ["warning", "successful SSH authentication(s)"],
-  change: ["warning", "change(s) on watched accounts, keys, tasks, services or binaries"],
-  tamper: ["critical", "change(s) of the audit rules or audit service"],
-  falco: ["critical", "Falco runtime alert(s)"]
-};
+// Optional direct alerts through Trigenys Notify (host-alerts.mjs), off unless NOTIFY_ALERTS is "true". CrowdSec and
+// refused logins are left out: they are frequent and already handled on the host.
 const QUIET_FALCO = new Set(["notice", "informational", "debug"]);
 function alertKind(e) {
   if (e.event_type.startsWith("ssh_auth_success")) return "ssh_success";
@@ -149,50 +141,18 @@ async function announce(queue, bucket, key) {
 }
 
 /**
- * Best effort: one message per kind and 15 minutes (Notify suppresses the same key). Never logs the token, the
- * content or the exception; the evidence is already retained when this runs.
+ * Hands one retained batch to the alert outbox. Awaited so that an interrupted request is sent again by its sender;
+ * Notify is only called by the outbox, so its outage never delays or fails the ingestion.
  */
-async function notify(env, kind, severity, summary) {
-  const id = "host." + kind + ":" + env.SECOPS_SOURCE_ID + ":" + Math.floor(Date.now() / GROUP_MS);
-  try {
-    const response = await env.NOTIFY.fetch("https://notify/v1/alerts", {
-      method: "POST",
-      headers: { authorization: "Bearer " + env.NOTIFY_CALLER_TOKEN, "content-type": "application/json", "x-request-id": id },
-      body: JSON.stringify({ severity, code: "host." + kind, summary, dedup_key: id }),
-      signal: AbortSignal.timeout(10000)
-    });
-    if (response.ok) return true;
-  } catch { /* reported below with a fixed text */ }
-  console.error("alert not delivered");
-  return false;
-}
-
-async function report(env, { alerts, heartbeat }) {
-  if (heartbeat && env.SILENCE) {
-    try { await env.SILENCE.get(env.SILENCE.idFromName(env.SECOPS_SOURCE_ID)).fetch("https://silence/"); }
-    catch { console.error("silence watch not armed"); }
+async function record(outbox, source, batch) {
+  for (let attempt = 1; attempt <= SEND_ATTEMPTS; attempt++) {
+    try {
+      const answer = await outbox.get(outbox.idFromName(source))
+        .fetch("https://alerts/record", { method: "POST", body: JSON.stringify(batch) });
+      if (answer.ok) return;
+    } catch { /* retried below; the exception is never logged */ }
   }
-  for (const [kind, occurrences] of Object.entries(alerts)) {
-    const [severity, label] = ALERTS[kind];
-    await notify(env, kind, severity, occurrences + " " + label + ". Later ones are grouped for 15 minutes.");
-  }
-}
-
-/** Dead-man switch without a cron trigger: each heartbeat pushes the alarm back. Armed by the first heartbeat. */
-export class HostSilence {
-  constructor(state, env) {
-    this.state = state;
-    this.env = env;
-  }
-  async fetch() {
-    await this.state.storage.setAlarm(Date.now() + SILENCE_MS);
-    return reply(204);
-  }
-  async alarm() {
-    if (this.env.NOTIFY_ALERTS !== "true") return;
-    const sent = await notify(this.env, "silent", "critical", "No heartbeat from the monitored host for 10 minutes.");
-    await this.state.storage.setAlarm(Date.now() + (sent ? REPEAT_MS : RETRY_MS));
-  }
+  console.error("alert not recorded");
 }
 
 async function retained(bucket, key, body, checksum) {
@@ -246,7 +206,10 @@ export default {
     if (!await retained(env.EVIDENCE, key, body, checksum)) return reply(503);
     // Optional: without the binding, this Worker only retains evidence.
     if (env.OBJECT_QUEUE && observed) context.waitUntil(announce(env.OBJECT_QUEUE, env.SECOPS_BUCKET_NAME, key));
-    if (env.NOTIFY_ALERTS === "true") context.waitUntil(report(env, batch));
+    const { heartbeat, alerts } = batch;
+    if (env.NOTIFY_ALERTS === "true" && (heartbeat || Object.keys(alerts).length)) {
+      await record(env.HOST_ALERTS, env.SECOPS_SOURCE_ID, { batch: hex(checksum), heartbeat, alerts });
+    }
     return reply(204);
   }
 };

@@ -158,7 +158,8 @@ replaced after two refusals.
    read it back and verify its exact bytes/hash after the denied/no-op delete;
    record the API result and check separately that the lock remains configured.
    Never test destruction on real evidence.
-3. Deploy the reviewed Worker code in `worker.mjs` into a disposable Worker
+3. Deploy the reviewed Worker code in `worker.mjs`, with the two modules it
+   imports (`host-alerts.mjs`, `notify-receipts.mjs`), into a disposable Worker
    using the Cloudflare dashboard or a new `cf` project
    (https://developers.cloudflare.com/r2/get-started/workers-api/).
    Set compatibility date 2026-12-29; bind private test bucket as

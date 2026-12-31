@@ -240,3 +240,11 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Resolution:** the helper that verifies the state is replaced before the state. Found by the test, never on a host.
 
 **Prevention:** `test_auditd_owned_rules.py` interrupts the upgrade at each write and requires both completion and revert. For any owned upgrade, install the reader before the data it checks.
+
+### Alert forwarded without a durable outbox, 2026-12-31
+
+**What happened:** the first version of the direct host alerts called Notify once and grouped by a 15-minute key, so an alert raised during a Notify outage, or after a refused one in the same interval, was never delivered. Found in review, never activated.
+
+**Root cause:** a sent request was treated as a delivered alert.
+
+**Prevention:** `host-alerts.test.mjs` requires delivery after each kind of outage and a restart. Any path to Notify that must not lose alerts uses `notify-receipts.mjs` and keeps the alert until `sent`.
