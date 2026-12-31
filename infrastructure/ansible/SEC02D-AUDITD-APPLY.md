@@ -146,12 +146,20 @@ symlink, including when the leaf does not exist yet, so that its creation is see
 | `trigenys_modules` | module configuration, plus module load or unload by a login session |
 | `trigenys_binaries` | `/usr/local/bin`, `/usr/local/sbin` |
 | `trigenys_audit` | `/etc/audit`, `/usr/local/libexec`, the evidence sender configuration |
+| `trigenys_runner` | `runsvc.sh`, `svc.sh`, `.env`, `.path`, `.runner`, `.credentials*` of each self-hosted runner |
 
 Home directories are not watched recursively (CI workspaces would flood the log).
 Before installing or upgrading, create any missing `~/.ssh` (mode 0700, owned by the
 account): a directory created later is only recorded as created until auditd is next
 restarted. An account added later is watched after `upgrade` is run again. Custom
-`AuthorizedKeysFile` locations and CI runner installation directories are not covered.
+`AuthorizedKeysFile` locations are not covered.
+
+Runner directories are read from `WorkingDirectory` in
+`/etc/systemd/system/actions.runner.*.service`; run `upgrade` again after adding a runner.
+Only the fixed files above are watched: `bin`, `externals` and the work directory are not.
+A runner self-update rewrites `runsvc.sh` and is recorded too, so a `trigenys_runner`
+event is a record to read, not a verdict. Telling an update from a job is left to the
+runtime sensor.
 
 `upgrade` moves an active installation to the current helper and rules without
 restarting auditd; `revert` restores the previous helper, state and rules. Both take

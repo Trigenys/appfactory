@@ -63,6 +63,11 @@ USER_WATCHES = (
     (".profile", "trigenys_profile"),
     (".bash_profile", "trigenys_profile"),
 )
+# Self-hosted CI runners, found through the root-owned units their svc.sh installs. Only the
+# fixed files a job can rewrite to persist: self-update replaces bin and externals, and the
+# work directory belongs to jobs.
+RUNNER_UNITS = Path("/etc/systemd/system")
+RUNNER_FILES = ("runsvc.sh", "svc.sh", ".env", ".path", ".runner", ".credentials", ".credentials_rsaparams")
 # Module loads by a logged-in session. Written exactly as `auditctl -l` prints them.
 SYSCALL_RULES = tuple(
     f"-a always,exit -F arch={arch} -S init_module,delete_module,finit_module -F auid!=-1 -F key=trigenys_modules"
@@ -165,9 +170,17 @@ def watchable(path):
     return not any(part.is_symlink() for part in (current, *current.parents))
 
 
+def runner_dirs():
+    return sorted({line.split("=", 1)[1].strip()
+                   for unit in RUNNER_UNITS.glob("actions.runner.*.service")
+                   for line in unit.read_text(errors="replace").splitlines()
+                   if line.startswith("WorkingDirectory=")})
+
+
 def desired_rules():
     optional = list(SYSTEM_WATCHES)
     optional += [(f"{home}/{name}", key) for home in account_homes() for name, key in USER_WATCHES]
+    optional += [(f"{directory}/{name}", "trigenys_runner") for directory in runner_dirs() for name in RUNNER_FILES]
     rules = required_rules() + [watch_line(path, key) for path, key in optional if watchable(path)]
     return list(dict.fromkeys(rules + list(SYSCALL_RULES)))
 
