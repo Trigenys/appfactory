@@ -24,6 +24,7 @@
     "test:infrastructure-environments": "node --test test/infrastructure-environments.test.mjs test/typescript-staging-recipe.test.mjs",
     "test:database-lease": "node --test test/database-lease.test.mjs",
     "test:lab-secrets": "node --test test/lab-secrets.test.mjs",
+    "test:host-secrets": "node --test test/host-secrets.test.mjs",
     "test:neon-provisioning": "node --test test/neon-provisioning.test.mjs",
     "test:typescript-worker-runtime": "node --test test/typescript-worker-runtime.test.mjs",
     "test:r2-provisioning": "node --test test/r2-provisioning.test.mjs",
@@ -37,8 +38,11 @@
     "test:d1-worker-build": "node --test test/d1-worker-build.test.mjs"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "5.20261026.1",
     "typescript": "^5.8.0",
-    "wrangler": "4.152.0",
-    "@cloudflare/workers-types": "5.20261026.1"
+    "wrangler": "4.152.0"
+  },
+  "dependencies": {
+    "age-encryption": "0.4.0"
   }
 }

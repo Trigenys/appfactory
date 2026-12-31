@@ -16,9 +16,12 @@ import { StudioQualificationPhaseError, prepareStudioStagingReadiness, prepareSt
 import { hasEmptyRequestBody } from "./empty-request-body";
 import { probeStudioRuntime,StudioRuntimeProbeError } from "./studio-runtime-probe";
 import { provisionApprovedNeon, NeonProvisioningError } from "./neon-provisioning";
-import { listSecretNames, putSecret } from "./brownfield-worker";
+import { listSecretNames, putSecret, deleteSecret } from "./brownfield-worker";
 import { authenticateLabSecrets } from "./auth";
 import { provisionLabSecrets, LabSecretsError } from "./lab-secrets";
+import { authenticateHostSecretsOperator } from "./auth";
+import { handleHostSecrets, isHostSecretsPath } from "./host-secrets";
+import { HOST_SECRETS_CATALOG } from "./host-secrets-catalog";
 import {provisionInterserviceSecret,InterserviceSecretError} from "./interservice-secret";
 import { ensurePagesProject, pagesProjectUrl, triggerPagesDeployment } from "./cloudflare";
 import { findReusablePagesDeployment } from "./deployment-idempotency";
@@ -1450,6 +1453,13 @@ export default {
         // Provider errors may contain credentials: do not log or return details.
         return json({error:"HYPERDRIVE_STAGING_PREPARATION_FAILED"},502);
       }
+    }
+
+    if (isHostSecretsPath(url.pathname)) {
+      return handleHostSecrets(request, env, HOST_SECRETS_CATALOG, {
+        authenticateOperator: authenticateHostSecretsOperator, listSecretNames, putSecret, deleteSecret,
+        fetch: (input, init) => fetch(input, init)
+      });
     }
 
     if (request.method === "POST" && url.pathname === "/infrastructure/lab-secrets") {

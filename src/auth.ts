@@ -19,6 +19,7 @@ export interface GitHubOidcClaims {
   sha?: string;
   run_id?: string;
   run_attempt?: string;
+  runner_environment?: string;
 }
 
 interface GitHubJwk extends JsonWebKey {
@@ -622,6 +623,19 @@ export async function authenticateLabSecrets(request:Request,env:Env):Promise<Gi
   const {claims,expectedRef}=await verifyOidcToken(request,{...env,ENVIRONMENT:"production",
     GITHUB_OIDC_AUDIENCE:"appfactory-lab-secrets",GITHUB_OIDC_REF:"refs/heads/main"});
   authorizeLabSecretsClaims(claims,expectedRef);
+  return claims;
+}
+
+export function authorizeHostSecretsClaims(claims:GitHubOidcClaims,expectedRef:string):void{
+  if(claims.repository!=="Trigenys/appfactory"||claims.event_name!=="workflow_dispatch"||
+    claims.runner_environment!=="github-hosted"||
+    claims.workflow_ref!=="Trigenys/appfactory/.github/workflows/host-secrets.yml@"+expectedRef)
+    throw new AuthenticationError(403,"HOST_SECRETS_CALLER_FORBIDDEN","Only the exact manual host secrets workflow on main is allowed.");
+}
+export async function authenticateHostSecretsOperator(request:Request,env:Env):Promise<GitHubOidcClaims>{
+  const {claims,expectedRef}=await verifyOidcToken(request,{...env,ENVIRONMENT:"production",
+    GITHUB_OIDC_AUDIENCE:"appfactory-host-secrets",GITHUB_OIDC_REF:"refs/heads/main"});
+  authorizeHostSecretsClaims(claims,expectedRef);
   return claims;
 }
 

@@ -7,3 +7,4 @@ infrastructure/ansible/**/*.py text eol=lf
 infrastructure/ansible/**/*.rules text eol=lf
 infrastructure/ansible/**/*.conf text eol=lf
 infrastructure/ansible/evidence/vector/e2e/journalctl text eol=lf
+infrastructure/host-secrets/** text eol=lf
