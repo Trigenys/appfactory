@@ -240,3 +240,11 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Resolution:** the helper that verifies the state is replaced before the state. Found by the test, never on a host.
 
 **Prevention:** `test_auditd_owned_rules.py` interrupts the upgrade at each write and requires both completion and revert. For any owned upgrade, install the reader before the data it checks.
+
+### A backup job that reported success on a partial backup, 2026-12-31
+
+**What happened:** review of the host backup job, before any installation, found three silent gaps: only the container's default database was dumped, a symbolic link listed as a source was stored as a link, and a duplicate database label overwrote the first dump.
+
+**Root cause:** the restore drill only compared what had been configured, with one database and plain directories.
+
+**Resolution and prevention:** every database of a container is dumped, the two other cases are refused; the drill and the playbook check cover them. General rule: a backup test must include something the configuration did not name.
