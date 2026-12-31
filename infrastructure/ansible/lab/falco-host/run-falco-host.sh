@@ -57,6 +57,7 @@ falco_apply_approved: true
 falco_console_verified: true
 falco_ci_user: ci-runner
 falco_metrics_interval: 15s
+falco_memory_max: 2G
 falco_extra_secret_files: [/srv/tg-lab/secret.conf]
 VARS
 
@@ -93,6 +94,13 @@ absent() {
 prop() { systemctl show "$1" -p "$2" --value; }
 exercise() { sudo -n env TG_FALCO_LAB=disposable python3 "$here/exercise.py" "$1"; }
 
+memory_report() {
+  local cg
+  cg=/sys/fs/cgroup$(prop falco-modern-bpf.service ControlGroup)
+  echo "CPUS possible=$(cat /sys/devices/system/cpu/possible) online=$(nproc)"
+  echo "MEMORY peak=$(prop falco-modern-bpf.service MemoryPeak) $(grep -E '^(anon|file|kernel|percpu|vmalloc|slab|shmem) ' "$cg/memory.stat" | tr '\n' ' ')"
+}
+
 phase=simulation
 play install --check
 absent
@@ -123,7 +131,8 @@ echo 'PASS: activation and replays converge'
 phase=limits
 pid=$(prop falco-modern-bpf.service MainPID)
 [[ $(awk '/^CapEff:/ {print $2}' "/proc/$pid/status") == 000000c001080004 ]]
-[[ $(prop falco-modern-bpf.service MemoryMax) == 536870912 ]]
+[[ $(prop falco-modern-bpf.service MemoryMax) == 2147483648 ]]
+memory_report
 [[ $(prop falco-modern-bpf.service MemorySwapMax) == 0 ]]
 [[ $(prop falco-modern-bpf.service CPUQuotaPerSecUSec) == 1s ]]
 [[ $(prop falco-modern-bpf.service TasksMax) == 256 ]]
