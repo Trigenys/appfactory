@@ -4,6 +4,9 @@ const MAX_EVENTS = 100;
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const HEX = /^[a-f0-9]{64}$/;
 const TYPES = new Set(["ssh_auth_success", "ssh_auth_success_password", "ssh_auth_success_interactive", "ssh_auth_failure", "ssh_other", "heartbeat"]);
+// Only these need an observer. Other batches, such as refused logins, are retained without any queue operation.
+const OBSERVED = new Set(["heartbeat", "ssh_auth_success_password", "ssh_auth_success_interactive"]);
+const SEND_ATTEMPTS = 3;
 const FIELDS = ["source_id", "source_timestamp", "event_id", "event_type", "observed_ip"];
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -76,7 +79,24 @@ function canonicalBatch(body, source) {
   const lines = body.split("\n");
   if (lines.at(-1) === "") lines.pop(); // Vector may terminate its last line.
   if (!lines.length || lines.length > MAX_EVENTS) throw new Error("batch");
-  return encoder.encode(lines.map(line => JSON.stringify(event(JSON.parse(line), source))).join("\n") + "\n");
+  const events = lines.map(line => event(JSON.parse(line), source));
+  return {
+    body: encoder.encode(events.map(e => JSON.stringify(e)).join("\n") + "\n"),
+    observed: events.some(e => OBSERVED.has(e.event_type))
+  };
+}
+
+/**
+ * Same message as an R2 object notification, so the consumer is unchanged. Runs after the evidence is retained and
+ * never changes the reply: a queue outage must not stop the evidence. If it lasts, heartbeats are missing too and the
+ * external monitor reports it.
+ */
+async function announce(queue, bucket, key) {
+  for (let attempt = 1; attempt <= SEND_ATTEMPTS; attempt++) {
+    try { return await queue.send({ bucket, action: "PutObject", object: { key } }); }
+    catch { /* retried below; the exception is never logged */ }
+  }
+  console.error("observed batch not queued");
 }
 
 async function retained(bucket, key, body, checksum) {
@@ -103,24 +123,29 @@ async function retained(bucket, key, body, checksum) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, context) {
     const url = new URL(request.url);
     if (url.protocol !== "https:" || url.pathname !== "/v1/ingest" || url.search) return reply(404);
     if (request.method !== "POST") return reply(405);
     if (!env.EVIDENCE || typeof env.SECOPS_SOURCE_ID !== "string" ||
         !ID.test(env.SECOPS_SOURCE_ID) || typeof env.SECOPS_INGEST_TOKEN !== "string" ||
-        !HEX.test(env.SECOPS_INGEST_TOKEN)) return reply(503);
+        !HEX.test(env.SECOPS_INGEST_TOKEN) ||
+        (env.OBJECT_QUEUE && !env.SECOPS_BUCKET_NAME)) return reply(503);
     if (!await authorized(request.headers.get("authorization"), env.SECOPS_INGEST_TOKEN)) return reply(401);
     const type = (request.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
     if (!["application/json", "application/x-ndjson", "application/ndjson"].includes(type) ||
         !["", "identity"].includes((request.headers.get("content-encoding") ?? "").toLowerCase())) return reply(415);
-    let body;
-    try { body = canonicalBatch(await boundedBody(request), env.SECOPS_SOURCE_ID); }
+    let batch;
+    try { batch = canonicalBatch(await boundedBody(request), env.SECOPS_SOURCE_ID); }
     catch (error) { return reply(error instanceof RangeError ? 413 : 400); }
+    const { body, observed } = batch;
     const checksum = await digest(body);
     const key = "evidence/v1/" + env.SECOPS_SOURCE_ID + "/" + hex(checksum) + ".jsonl";
     // 204 is emitted only after durable R2 success or verified exact replay.
     // No response discloses object key, content, IP, raw exception or token.
-    return reply(await retained(env.EVIDENCE, key, body, checksum) ? 204 : 503);
+    if (!await retained(env.EVIDENCE, key, body, checksum)) return reply(503);
+    // Optional: without the binding, this Worker only retains evidence.
+    if (env.OBJECT_QUEUE && observed) context.waitUntil(announce(env.OBJECT_QUEUE, env.SECOPS_BUCKET_NAME, key));
+    return reply(204);
   }
 };

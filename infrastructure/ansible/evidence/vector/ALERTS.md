@@ -1,7 +1,8 @@
 # SEC-04A — external alerting, staged candidate
 
 No real identities, credentials or results in Git. This does not deploy
-anything. Keep the existing ingestion Worker and sender unchanged. Enable
+anything. Keep the sender unchanged; the ingestion Worker changes only through the
+optional sorting described in section 1. Enable
 each stage in order with explicit owner authorization; the first stage has
 offline executable tests, the second stage has a source candidate and a separate Notify dependency, the remaining stages are design/acceptance tasks.
 
@@ -28,6 +29,20 @@ receives evidence records or source addresses; send an empty HTTPS ping only.
   appropriate to provider limits; verify delivery and queue lag on lab first.
   One object per wake-up bounds the CPU time (free plan: 10 ms) and costs no extra
   queue operation, since these are billed per message.
+- **Sorting at ingestion** replaces the event rule. With the optional binding
+  `OBJECT_QUEUE` and the variable `SECOPS_BUCKET_NAME`, `worker.mjs` queues the
+  object itself, and only when the batch holds a heartbeat or a login that must be
+  reported. Other batches, such as refused logins, are retained without any queue
+  operation, so a brute-force burst no longer uses up the daily allowance.
+  The message has the format of the event rule: the consumer is unchanged.
+  Never keep both: each object would be queued twice, at twice the cost.
+  The evidence comes first: the object is queued after it is retained, with three
+  attempts, and a queue failure never changes the reply to the sender. A lasting
+  failure also stops the heartbeats, so the external monitor reports it; a login
+  alert that fails three times is lost, but its evidence is not.
+  Without the binding, the Worker only retains evidence, as before.
+  Order: deploy the consumer first, then add the binding. A queue without a consumer
+  only fills up. Rollback: remove the binding and deploy again.
 - Only verified bytes with matching SHA-256 key and metadata, a fresh source
   heartbeat and fresh independent R2 upload/receipt reset the check. SSH
   activity alone never does. Source/receipt/upload freshness: 90 seconds,

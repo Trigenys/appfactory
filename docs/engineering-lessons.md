@@ -220,3 +220,13 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Prevention:** `presence-worker.test.mjs` requires a single object consumer, a single read per object and isolation in both directions. For any metered alert path, compute the daily operations in the normal case and during an outage before activation, and check what the provider does beyond the limit.
 
 **Found by replaying a burst on the real queues:** the watch, now running right after the alerts are queued, raised a false failure. The provider already counted the messages but did not know their age yet, and the code read "unknown" as "too old". Unknown now sends nothing and the watch runs again on the next batch; `queue-watch.test.mjs` covers it. General rule: an unknown measurement is a third state, never success nor failure.
+
+### Queue messages for objects nobody acts on, 2026-12-31
+
+**What happened:** every stored object cost at least three queue operations, even when it only held refused logins. The daily allowance therefore depended on how hard the server was attacked.
+
+**Root cause:** the storage event rule can filter on a name, not on content.
+
+**Resolution:** the ingestion Worker, which has already parsed the batch, queues only the objects an observer acts on. The evidence is retained first and a queue failure never changes the reply.
+
+**Prevention:** `worker.test.mjs` compares the sorted types with the types the observers really act on, so a new alert type cannot be forgotten. General rule: an attacker must not control the volume of a metered alert path.

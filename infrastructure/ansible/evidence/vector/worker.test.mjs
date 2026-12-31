@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, timingSafeEqual } from "node:crypto";
 import worker from "./worker.mjs";
+import { verifyStoredBatch } from "./heartbeat-observer.mjs";
+import { classify } from "./login-observer.mjs";
 
 // Cloudflare extension; Node's native constant-time primitive is used in this
 // offline harness. No Cloudflare account, R2 credentials, or network.
@@ -141,4 +143,70 @@ test("password and interactive successes retain distinct event types", async () 
   assert.equal(stored.observed_ip, "192.0.2.10");
   const second = JSON.parse(new TextDecoder().decode([...bucket.objects.values()][0].bytes).split("\n")[1]);
   assert.equal(second.event_type, "ssh_auth_success_interactive");
+});
+
+const ALL = ["heartbeat", "ssh_auth_success", "ssh_auth_success_password", "ssh_auth_success_interactive", "ssh_auth_failure", "ssh_other"];
+const typed = type => fixture({ event_type: type, ...(["heartbeat", "ssh_other"].includes(type) ? { observed_ip: "" } : {}) });
+function sorting(fail = () => false) {
+  const bucket = new Bucket(), sent = [], pending = [];
+  let attempts = 0;
+  const env = { EVIDENCE: bucket, SECOPS_SOURCE_ID: "synthetic-ci", SECOPS_INGEST_TOKEN: TOKEN, SECOPS_BUCKET_NAME: "bucket-ci",
+    OBJECT_QUEUE: { send: async message => { if (fail(++attempts)) throw Error("synthetic queue failure"); sent.push(message); } } };
+  const send = async (...events) => {
+    const response = await worker.fetch(new Request(url, { method: "POST", body: events.map(e => JSON.stringify(e)).join("\n"),
+      headers: { "content-type": "application/x-ndjson", authorization: "Bearer " + TOKEN } }), env, { waitUntil: p => pending.push(p) });
+    await Promise.all(pending);
+    return response.status;
+  };
+  return { bucket, env, sent, send, attempts: () => attempts };
+}
+test("sorting: every type an observer acts on is queued, every other type is only retained", async () => {
+  for (const type of ALL) {
+    const { bucket, sent, send } = sorting();
+    assert.equal(await send(typed(type)), 204);
+    assert.equal(bucket.objects.size, 1);
+    const acts = type === "heartbeat" || (await classify({ events: [typed(type)], received: Date.now() })).length > 0;
+    assert.equal(sent.length, acts ? 1 : 0, type);
+  }
+});
+test("sorting: one message per mixed batch, accepted by the unchanged object verifier", async () => {
+  const { bucket, env, sent, send } = sorting();
+  assert.equal(await send(typed("ssh_auth_failure"), typed("heartbeat"), typed("ssh_auth_success_password")), 204);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0], { bucket: "bucket-ci", action: "PutObject", object: { key: [...bucket.objects.keys()][0] } });
+  const stored = [...bucket.objects.values()][0];
+  stored.uploaded = new Date();
+  assert.equal((await verifyStoredBatch(sent[0], env)).events.length, 3);
+});
+test("sorting: a replay is queued again, so a lost reply cannot lose an alert", async () => {
+  const { bucket, sent, send } = sorting();
+  await send(typed("ssh_auth_success_password"));
+  await send(typed("ssh_auth_success_password"));
+  assert.equal(bucket.objects.size, 1);
+  assert.equal(sent.length, 2);
+});
+test("sorting: nothing is queued when the evidence is refused or not retained", async () => {
+  const { bucket, sent, send } = sorting();
+  bucket.fail = true;
+  assert.equal(await send(typed("ssh_auth_success_password")), 503);
+  assert.equal(await send({ ...typed("heartbeat"), source_id: "other" }), 400);
+  assert.equal(sent.length, 0);
+});
+test("sorting: a queue failure is retried and never stops the evidence", async t => {
+  const logged = t.mock.method(console, "error", () => {});
+  const brief = sorting(n => n < 3);
+  assert.equal(await brief.send(typed("ssh_auth_success_password")), 204);
+  assert.equal(brief.sent.length, 1);
+  assert.equal(logged.mock.callCount(), 0);
+  const lasting = sorting(() => true);
+  assert.equal(await lasting.send(typed("ssh_auth_success_password")), 204);
+  assert.equal(lasting.bucket.objects.size, 1);
+  assert.equal(lasting.attempts(), 3);
+  assert.deepEqual(logged.mock.calls.map(c => c.arguments), [["observed batch not queued"]]);
+});
+test("sorting: a queue without a bucket name is refused before any write", async () => {
+  const { bucket, env, send } = sorting();
+  delete env.SECOPS_BUCKET_NAME;
+  assert.equal(await send(typed("heartbeat")), 503);
+  assert.equal(bucket.puts, 0);
 });
