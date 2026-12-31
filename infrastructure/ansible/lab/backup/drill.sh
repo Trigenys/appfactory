@@ -35,7 +35,7 @@ fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 pg_ctlcluster 16 main start
 sql() { runuser -u postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -d "$1" -c "$2"; }
 sql postgres "CREATE DATABASE shop"
-sql shop "CREATE TABLE ledger AS SELECT g AS id, md5(g::text) AS reference, (g * 7919) % 100003 AS amount FROM generate_series(1, ${db_rows}) g"
+sql shop "CREATE TABLE ledger AS SELECT g AS id, md5(g::text) AS reference, (g::bigint * 7919) % 100003 AS amount FROM generate_series(1, ${db_rows}) g"
 data="$work/data"
 mkdir -p "$data/volume" "$data/config"
 for i in $(seq 1 16); do head -c "$((files_mib * 65536))" /dev/urandom >"$data/volume/blob-$i"; done
