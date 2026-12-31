@@ -230,3 +230,15 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Resolution:** the ingestion Worker, which has already parsed the batch, queues only the objects an observer acts on. The evidence is retained first and a queue failure never changes the reply.
 
 **Prevention:** `worker.test.mjs` compares the sorted types with the types the observers really act on, so a new alert type cannot be forgotten. General rule: an attacker must not control the volume of a metered alert path.
+
+## 2026-12-31 — Falco host lab: a ceiling copied from the container bench killed the native sensor
+
+**What happened:** the native unit was given the 512 MiB limit of the container syscall bench. On the hosted VM the OOM killer stopped it while the probe was loading, although it uses about 50 MiB afterwards (peak 550 MiB). The activation check caught it; nothing was installed on a server.
+
+**Root cause:** the bench loads a few synthetic rules without the packaged plugin and configuration, so its limit said nothing about the packaged service. The start-up peak itself is not explained.
+
+**Resolution:** 1 GiB ceiling; the host lab prints the cgroup peak and breakdown, and runs the real unit with the real limits.
+
+**Prevention:** `lab/falco-host/run-falco-host.sh` asserts the limits, `NRestarts=0` and an active sensor after load. General rule: a resource ceiling is measured on the unit that will run, including its start, not on a smaller rehearsal.
+
+**Near miss in the same work:** `! command` does not trip `set -e`, so negative assertions written that way would have passed silently. The lab uses an explicit `refute` helper.
