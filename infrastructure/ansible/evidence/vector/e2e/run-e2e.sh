@@ -20,7 +20,7 @@ trap cleanup EXIT
 cp "$here/collector.mjs" "$here/journal.jsonl" "$work/"
 tr -d '\r' < "$here/journalctl" > "$work/journalctl"
 chmod 0755 "$work" "$work/journalctl"
-cp "$here/../worker.mjs" "$work/worker.mjs"
+cp "$here/../worker.mjs" "$here/../host-alerts.mjs" "$here/../notify-receipts.mjs" "$work/"
 tr -d '\r' < "$sender" \
   | sed -e '/^\[sources\.\(ssh\|host\)\]$/a journalctl_path = "/e2e/journalctl"' > "$work/sender.toml"
 sources=all

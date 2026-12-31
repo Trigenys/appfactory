@@ -323,6 +323,28 @@ assert_eq!(.uid, 0)
 '''
 
 [[tests]]
+name = "runner file key is kept"
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-2r"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "audit"
+_AUDIT_TYPE = "1300"
+message = '''SYSCALL arch=c000003e syscall=257 success=no exit=3 a0=ffffff9c a1=1 a2=441 a3=1b6 items=2 ppid=1200 pid=1201 auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=3 comm="SYNTHETIC_CMD" exe="/usr/sbin/SYNTHETIC_EXE" subj=unconfined key="trigenys_runner"'''
+[[tests.outputs]]
+extract_from = "host_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.rule_key, "trigenys_runner")
+assert_eq!(.result, "failed")
+assert_eq!(.auid, -1)
+assert_eq!(.uid, 0)
+'''
+
+[[tests]]
 name = "removed watch is reported as tampering"
 [[tests.inputs]]
 insert_at = "host_allowlist"

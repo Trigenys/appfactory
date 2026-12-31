@@ -268,3 +268,11 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Root cause:** exclusions were expressed as "where the CI account may write", with no list of what the CI account must never change.
 
 **Prevention:** runners are declared (`falco_ci_runners`, `install` refuses an empty list); `lab/falco-host/runners.py` checks detections and the silence of normal jobs and of the real self-update script on the real runner package. General rule: for any broad exclusion, name the protected files inside it and test them.
+
+### Alert forwarded without a durable outbox, 2026-12-31
+
+**What happened:** the first version of the direct host alerts called Notify once and grouped by a 15-minute key, so an alert raised during a Notify outage, or after a refused one in the same interval, was never delivered. Found in review, never activated.
+
+**Root cause:** a sent request was treated as a delivered alert.
+
+**Prevention:** `host-alerts.test.mjs` requires delivery after each kind of outage and a restart. Any path to Notify that must not lose alerts uses `notify-receipts.mjs` and keeps the alert until `sent`.

@@ -109,7 +109,7 @@ if ._TRANSPORT == "audit" {
     found, err = parse_regex(message, r' key="(?P<key>trigenys_[a-z]+)"')
     if err != null { abort }
     rule_key = string!(found.key)
-    if !includes(["trigenys_identity", "trigenys_privilege", "trigenys_ssh", "trigenys_authkeys", "trigenys_persistence", "trigenys_preload", "trigenys_profile", "trigenys_modules", "trigenys_binaries", "trigenys_audit"], rule_key) {
+    if !includes(["trigenys_identity", "trigenys_privilege", "trigenys_ssh", "trigenys_authkeys", "trigenys_persistence", "trigenys_preload", "trigenys_profile", "trigenys_modules", "trigenys_binaries", "trigenys_runner", "trigenys_audit"], rule_key) {
       rule_key = "trigenys_other"
     }
     result = "success"

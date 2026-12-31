@@ -216,7 +216,7 @@ const host = (type, fields, changes = {}) => ({
   event_id: "d".repeat(64), event_type: type, ...fields, ...changes
 });
 const HOST = {
-  auditd_change: { rule_key: "trigenys_identity", result: "success", uid: 0, auid: 1000, count: 3 },
+  auditd_change: { rule_key: "trigenys_runner", result: "success", uid: 0, auid: 1000, count: 3 },
   auditd_tamper: { action: "rule_removed", result: "success", auid: -1, count: 1 },
   crowdsec_alert: { scenario: "crowdsecurity/ssh-bf", observed_ip: "192.0.2.10", count: 2 },
   falco_alert: { rule: "Terminal shell in container", priority: "warning", count: 1 }
