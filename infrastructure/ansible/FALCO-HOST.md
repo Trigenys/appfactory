@@ -198,7 +198,14 @@ carries the host name and the addresses of every network interface**, and Falco
 - A write through a symbolic link into an installation is **not** reported
   (measured): only the creation of the link is. A link whose target does not name
   the installation (relative, or through another link) may escape both (not tested). Auditd
-  watches follow the file, so they cover the fixed runner files.
+  watches follow the file, so they cover the fixed runner files. A write through
+  such a link into `bin` or `externals` is seen by neither control.
+- Only declared runners are watched. After adding, moving or removing a runner,
+  update `falco_ci_runners` and run `install` again; nothing reports a runner
+  that was not declared.
+- Proven with stand-in runner binaries on a hosted VM. The real runners, a real
+  runner release upgrade and the kernel of the target are checked only at
+  installation.
 - Renaming a parent directory of an installation is not matched.
 - Persistence detection covers the listed paths and commands, for the CI account
   only. Auditd and integrity checks remain separate controls.
