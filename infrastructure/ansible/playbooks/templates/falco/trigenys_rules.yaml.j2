@@ -1,0 +1,363 @@
+# Managed by playbooks/manage-falco.yml. Alert only. Loaded after the upstream
+# stable rules shipped by the pinned package (falco-rules 5.2.0, checksum enforced).
+
+# Upstream stable rules print command lines and arguments, which can carry
+# tokens. Replace every upstream output with fields that do not. An upstream
+# rule renamed by a future release makes validation fail instead of leaking.
+{% for name in [
+  'Directory traversal monitored file read',
+  'Read sensitive file trusted after startup',
+  'Read sensitive file untrusted',
+  'Run shell untrusted',
+  'System user interactive',
+  'Terminal shell in container',
+  'Contact K8S API Server From Container',
+  'Netcat Remote Code Execution in Container',
+  'Search Private Keys or Passwords',
+  'Clear Log Activities',
+  'Remove Bulk Data from Disk',
+  'Create Symlink Over Sensitive Files',
+  'Create Hardlink Over Sensitive Files',
+  'Packet socket created in container',
+  'Redirect STDOUT/STDIN to Network Connection in Container',
+  'Linux Kernel Module Injection Detected',
+  'Debugfs Launched in Privileged Container',
+  'Detect release_agent File Container Escapes',
+  'PTRACE attached to process',
+  'PTRACE anti-debug attempt',
+  'Find AWS Credentials',
+  'Execution from /dev/shm',
+  'Drop and execute new binary in container',
+  'Disallowed SSH Connection Non Standard Port',
+  'Fileless execution via memfd_create',
+] %}
+
+- rule: {{ name }}
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname file=%fd.name fdtype=%fd.type container=%container.id
+    image=%container.image.repository
+  override:
+    output: replace
+{% endfor %}
+
+- macro: tg_ci_process
+  condition: (user.uid={{ falco_ci_uid }} and container.id=host)
+
+- list: tg_ci_write_dirs
+  items: [{{ falco_ci_write_dirs | map('to_json') | join(', ') }}]
+
+# --- Miners (lists and stratum condition reused from falco-sandbox-rules 6.2.0,
+# Apache-2.0). Pool domains are deliberately not used: they would make Falco
+# resolve miner pool names in DNS from this host.
+- list: tg_miner_binaries
+  items: [xmrig, xmr-stak, minerd, minergate, cpuminer, ccminer, ethminer,
+          cgminer, bfgminer, sgminer, claymore, nbminer, t-rex, gminer,
+          lolminer, phoenixminer, teamredminer, nanominer, bminer, wildrig,
+          srbminer]
+
+- list: tg_miner_pool_ports
+  items: [3333, 3334, 3335, 3336, 4444, 5555, 7777, 7778, 14433, 14444, 45560, 45700]
+
+- rule: TG Known miner process
+  desc: A process whose name is a known miner was executed.
+  condition: spawned_process and proc.name in (tg_miner_binaries)
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname container=%container.id
+  priority: CRITICAL
+  tags: [trigenys, miner]
+
+- rule: TG Stratum protocol on command line
+  desc: A command line carries a stratum pool URL.
+  condition: >
+    spawned_process and
+    (proc.cmdline contains "stratum+tcp" or proc.cmdline contains "stratum2+tcp" or
+     proc.cmdline contains "stratum+ssl" or proc.cmdline contains "stratum2+ssl")
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname container=%container.id
+  priority: CRITICAL
+  tags: [trigenys, miner]
+
+- rule: TG Outbound connection to a usual mining pool port
+  desc: Outbound connection on a port commonly used by mining pools.
+  condition: evt.type=connect and outbound and fd.sport in (tg_miner_pool_ports)
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname remote_ip=%fd.sip remote_port=%fd.sport container=%container.id
+  priority: WARNING
+  tags: [trigenys, miner, network]
+
+# --- Execution from world-writable temporary directories (/dev/shm is covered by
+# the upstream rule "Execution from /dev/shm").
+- macro: tg_known_temp_exec
+  condition: >
+    ((proc.exepath startswith "/tmp/go-build" and proc.pname=go) or
+     (user.uid=0 and proc.exepath startswith "/tmp/" and proc.exepath contains ".config." and
+      proc.aname in (apt, apt-get, apt-config, dpkg, debconf, frontend, unattended-upgr, dpkg-preconfigu)))
+
+- rule: TG Execution from a temporary directory
+  desc: A binary or shell script was started from /tmp or /var/tmp.
+  condition: >
+    spawned_process and
+    (proc.exepath startswith "/tmp/" or proc.exepath startswith "/var/tmp/" or
+     (shell_procs and (proc.args startswith "/tmp/" or proc.args startswith "/var/tmp/" or
+                       proc.args startswith "-e /tmp/" or proc.args startswith "-e /var/tmp/")))
+    and not tg_known_temp_exec
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname container=%container.id
+  priority: WARNING
+  tags: [trigenys, execution]
+
+# --- Reverse shell. Upstream only covers containers. Only stdin is matched:
+# "echo > /dev/tcp/..." health checks redirect stdout, a shell needs stdin.
+- rule: TG Standard input redirected to a network connection
+  desc: A socket to a non-loopback address became the standard input of a process.
+  condition: >
+    evt.type in (dup, dup2, dup3) and evt.rawres=0 and fd.type in (ipv4, ipv6)
+    and not fd.sip in ("127.0.0.1", "::1")
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname remote_ip=%fd.sip remote_port=%fd.sport container=%container.id
+  priority: CRITICAL
+  tags: [trigenys, reverse_shell]
+
+# --- Declared runner installations (falco_ci_runners). Everything under a runner
+# directory is its installation, except its work and diagnostic directories.
+{% macro installed(field, runner) -%}
+(({{ field }} startswith "{{ runner.dir }}/" and not {{ field }} startswith "{{ runner.work }}/" and not {{ field }} startswith "{{ runner.dir }}/_diag/" and {{ field }}!="{{ runner.work }}" and {{ field }}!="{{ runner.dir }}/_diag") or {{ field }}="{{ runner.dir }}")
+{%- endmacro %}
+{% macro anywhere(field, runner) -%}
+({{ field }} startswith "{{ runner.dir }}/" or {{ field }}="{{ runner.dir }}" or {{ field }} startswith "{{ runner.work }}/")
+{%- endmacro %}
+
+- macro: tg_path_move
+  condition: >
+    (evt.type in (rename, renameat, renameat2, link, linkat, symlink, symlinkat) and evt.failed=false)
+
+- macro: tg_path_remove
+  condition: (evt.type in (unlink, unlinkat, rmdir) and evt.failed=false)
+
+- macro: tg_runner_tree
+  condition: >
+    ({% for r in falco_runners %}{{ 'or ' if not loop.first }}fd.name startswith "{{ r.dir }}/" {% endfor %})
+
+{% for r in falco_runners %}
+# The listener started by the service wrapper of this runner, never from a job.
+- macro: tg_runner{{ loop.index0 }}_listener
+  condition: >
+    (proc.exepath startswith "{{ r.dir }}/bin" and proc.exepath endswith "/Runner.Listener" and
+     proc.pexepath startswith "{{ r.dir }}/externals" and proc.args startswith "run" and
+     not proc.aexepath endswith "/Runner.Worker")
+
+# The self-update script the listener generates replaces the bin and externals
+# links and rewrites runsvc.sh after the listener has exited. Only those changes.
+- macro: tg_runner{{ loop.index0 }}_update_step
+  condition: >
+    (((proc.name=bash and proc.args="{{ r.work }}/_update.sh") or
+      proc.pcmdline="bash {{ r.work }}/_update.sh") and
+     not proc.aexepath endswith "/Runner.Worker" and
+     ((open_write and (fd.name="{{ r.dir }}/runsvc.sh" or fd.name="{{ r.dir }}/update.finished")) or
+{% for link in ['bin', 'externals'] %}
+      (tg_path_move and (fs.path.source="{{ r.dir }}/{{ link }}" or fs.path.target="{{ r.dir }}/{{ link }}") and
+       (fs.path.source startswith "{{ r.dir }}/{{ link }}." or fs.path.target startswith "{{ r.dir }}/{{ link }}.")) or
+      (tg_path_remove and fs.path.name="{{ r.dir }}/{{ link }}"){{ ' or' if not loop.last }}
+{% endfor %}
+     ))
+
+- macro: tg_runner{{ loop.index0 }}_install_change
+  condition: >
+    ((open_write and {{ installed('fd.name', r) }}) or
+     (tg_path_move and ({{ installed('fs.path.source', r) }} or {{ installed('fs.path.target', r) }})) or
+     (tg_path_remove and {{ installed('fs.path.name', r) }}))
+
+- macro: tg_runner{{ loop.index0 }}_update_script_change
+  condition: >
+    ((open_write and fd.name="{{ r.work }}/_update.sh") or
+     (tg_path_move and (fs.path.source in ("{{ r.work }}", "{{ r.work }}/_update.sh") or
+                        fs.path.target in ("{{ r.work }}", "{{ r.work }}/_update.sh"))))
+
+# A process of this runner: its service cgroup (survives detaching) or its ancestry.
+- macro: tg_runner{{ loop.index0 }}_process
+  condition: >
+    ({% if r.unit %}thread.cgroups contains "/{{ r.unit }}" or {% endif %}proc.exepath startswith "{{ r.dir }}/" or proc.aexepath startswith "{{ r.dir }}/")
+
+{% endfor %}
+- rule: TG Runner installation modified
+  desc: A runner installation was changed by something else than its own listener or self-update.
+  condition: >
+{% for r in falco_runners %}
+    (tg_runner{{ loop.index0 }}_install_change and not tg_runner{{ loop.index0 }}_listener
+     and not tg_runner{{ loop.index0 }}_update_step){{ ' or' if not loop.last }}
+{% endfor %}
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname file=%fd.name path=%fs.path.name source=%fs.path.source
+    target=%fs.path.target container=%container.id
+  priority: CRITICAL
+  tags: [trigenys, ci, runner]
+
+- rule: TG Runner update script changed outside self-update
+  desc: The self-update script or its directory was written or replaced by another process than the listener.
+  condition: >
+{% for r in falco_runners %}
+    (tg_runner{{ loop.index0 }}_update_script_change and not tg_runner{{ loop.index0 }}_listener){{ ' or' if not loop.last }}
+{% endfor %}
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname file=%fd.name target=%fs.path.target container=%container.id
+  priority: CRITICAL
+  tags: [trigenys, ci, runner]
+
+- rule: TG Runner update script started outside self-update
+  desc: A shell was started on a runner self-update script by another process than the listener.
+  condition: >
+    spawned_process and proc.name in (bash, sh, dash) and
+    ({% for r in falco_runners %}{{ 'or ' if not loop.first }}(proc.args contains "{{ r.work }}/_update.sh" and
+     not (proc.pexepath startswith "{{ r.dir }}/bin" and proc.pexepath endswith "/Runner.Listener" and
+          not proc.aexepath endswith "/Runner.Worker")){% endfor %})
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname container=%container.id
+  priority: CRITICAL
+  tags: [trigenys, ci, runner]
+
+- list: tg_runner_credential_files
+  items: [{% for r in falco_runners %}{% for f in ['.credentials', '.credentials_migrated', '.credentials_rsaparams', '.credential_store'] %}{{ (r.dir ~ '/' ~ f) | to_json }}, {% endfor %}{% endfor %}]
+
+- rule: TG Runner credential read
+  desc: A runner registration credential was read by another process than that runner itself.
+  condition: >
+    open_read and (
+{% for r in falco_runners %}
+    (fd.name startswith "{{ r.dir }}/" and fd.name in (tg_runner_credential_files) and
+     not (proc.exepath startswith "{{ r.dir }}/bin" and
+          (proc.exepath endswith "/Runner.Worker" or proc.exepath endswith "/Runner.PluginHost" or
+           (proc.exepath endswith "/Runner.Listener" and not proc.aexepath endswith "/Runner.Worker")))){{ ' or' if not loop.last }}
+{% endfor %}
+    )
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname file=%fd.name container=%container.id
+  priority: CRITICAL
+  tags: [trigenys, ci, runner, secrets]
+
+{% if falco_runners | length > 1 %}
+- rule: TG Runner process accessed another runner
+  desc: A process of one runner read or changed files of another runner, work directory included.
+  condition: >
+    (open_read or open_write or tg_path_move or tg_path_remove) and (
+{% for b in falco_runners %}
+{% set outer = loop %}
+    (({% for a in falco_runners if a.dir != b.dir %}{{ 'or ' if not loop.first }}tg_runner{{ falco_runners.index(a) }}_process {% endfor %}) and
+     ({{ anywhere('fd.name', b) }} or {{ anywhere('fs.path.name', b) }} or
+      {{ anywhere('fs.path.source', b) }} or {{ anywhere('fs.path.target', b) }})){{ ' or' if not outer.last }}
+{% endfor %}
+    )
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname file=%fd.name path=%fs.path.name source=%fs.path.source
+    target=%fs.path.target container=%container.id
+  priority: CRITICAL
+  tags: [trigenys, ci, runner]
+
+{% endif %}
+# --- CI runner account: persistence.
+- macro: tg_persist_name
+  condition: >
+    (fd.name endswith "/.ssh/authorized_keys" or fd.name endswith "/.ssh/authorized_keys2" or
+     fd.name endswith "/.ssh/rc" or fd.name endswith "/.ssh/environment" or
+     fd.name endswith "/.bashrc" or fd.name endswith "/.bash_profile" or
+     fd.name endswith "/.bash_login" or fd.name endswith "/.bash_logout" or
+     fd.name endswith "/.bash_aliases" or fd.name endswith "/.profile" or
+     fd.name endswith "/.zshrc" or fd.name contains "/.config/systemd/user/" or
+     fd.name contains "/.local/share/systemd/user/" or fd.name contains "/.config/autostart/" or
+     fd.name startswith "/var/spool/cron/" or fd.name startswith "/var/spool/at/" or
+     ((fd.name endswith "/run.sh" or fd.name endswith "/runsvc.sh" or fd.name endswith "/.env"
+       or fd.name endswith "/.path") and fd.name pmatch (tg_ci_write_dirs)
+      and not fd.name contains "/_work/" and not fd.name pmatch (/tmp, /var/tmp, /dev/shm)
+      and not tg_runner_tree))
+
+- macro: tg_persist_target
+  condition: >
+    (fs.path.target endswith "/.ssh/authorized_keys" or fs.path.target endswith "/.ssh/authorized_keys2" or
+     fs.path.target endswith "/.ssh/rc" or fs.path.target endswith "/.bashrc" or
+     fs.path.target endswith "/.bash_profile" or fs.path.target endswith "/.profile" or
+     fs.path.target contains "/.config/systemd/user" or fs.path.target contains "/.config/autostart/" or
+     fs.path.target startswith "/var/spool/cron/")
+
+- rule: TG CI account wrote a persistence file
+  desc: The CI runner account wrote a startup, key, cron or user unit file.
+  condition: open_write and tg_ci_process and tg_persist_name
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname file=%fd.name container=%container.id
+  priority: CRITICAL
+  tags: [trigenys, ci, persistence]
+
+- rule: TG CI account moved or linked a file onto a persistence path
+  desc: The CI runner account renamed or linked a file over a persistence path.
+  condition: >
+    evt.type in (rename, renameat, renameat2, link, linkat, symlink, symlinkat)
+    and evt.failed=false and tg_ci_process and tg_persist_target
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname file=%fs.path.target container=%container.id
+  priority: CRITICAL
+  tags: [trigenys, ci, persistence]
+
+- rule: TG CI account scheduled or enabled a task
+  desc: The CI runner account used crontab, at, or enabled a user service or lingering.
+  condition: >
+    spawned_process and tg_ci_process and
+    ((proc.name=crontab and not proc.args="-l") or proc.name in (at, batch) or
+     (proc.name=systemd-run and proc.args contains "--user") or
+     (proc.name=systemctl and proc.args contains "--user" and
+      (proc.args contains "enable" or proc.args contains "link")) or
+     (proc.name=loginctl and proc.args contains "enable-linger"))
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname container=%container.id
+  priority: CRITICAL
+  tags: [trigenys, ci, persistence]
+
+- rule: TG CI account wrote outside its work and temporary directories
+  desc: The CI runner account successfully wrote a file outside its allowed directories.
+  condition: >
+    open_write and tg_ci_process and fd.name startswith "/"
+    and not fd.name pmatch (tg_ci_write_dirs) and not tg_runner_tree
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname file=%fd.name container=%container.id
+  priority: WARNING
+  tags: [trigenys, ci, filesystem]
+
+# --- SSH private keys, runner registration secrets and service secret files.
+- macro: tg_secret_file
+  condition: >
+    ((fd.name contains "/.ssh/id_" and not fd.name endswith ".pub") or
+     (fd.name startswith "/etc/ssh/ssh_host_" and fd.name endswith "_key") or
+     fd.name endswith "/.credentials" or fd.name endswith "/.credentials_rsaparams" or
+     (fd.name startswith "/etc/" and fd.name endswith ".env"){% for path in falco_extra_secret_files %} or fd.name={{ path | to_json }}{% endfor %})
+
+- macro: tg_expected_secret_reader
+  condition: >
+    (proc.exepath startswith "/usr/lib/systemd/" or
+     proc.exepath in (/usr/sbin/sshd, /usr/lib/openssh/sshd-session, /usr/lib/openssh/sshd-auth,
+                      /usr/bin/ssh, /usr/bin/ssh-add, /usr/bin/ssh-agent, /usr/bin/ssh-keygen) or
+     ((fd.name endswith "/.credentials" or fd.name endswith "/.credentials_rsaparams") and
+      (proc.exepath endswith "/Runner.Listener" or proc.exepath endswith "/Runner.Worker" or
+       proc.exepath endswith "/Runner.PluginHost")))
+
+- rule: TG Private key or secret file read
+  desc: A private key, runner credential or service secret file was opened for reading.
+  condition: >
+    open_read and tg_secret_file and not tg_expected_secret_reader
+    and not fd.name in (tg_runner_credential_files)
+  output: >-
+    evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
+    parent=%proc.pname file=%fd.name container=%container.id
+  priority: WARNING
+  tags: [trigenys, secrets]

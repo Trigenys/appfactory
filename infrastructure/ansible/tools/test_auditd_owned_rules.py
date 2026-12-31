@@ -320,6 +320,23 @@ class RuleSelection(unittest.TestCase):
             self.assertFalse(any("/.ssh" in line for line in desired))
             self.assertEqual(desired[:8], rules.required_rules())
 
+    def test_runner_fixed_files_are_watched_from_their_units_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            units = Path(tmp).resolve()
+            runner = units / "runner"
+            runner.mkdir()
+            (units / "actions.runner.example.service").write_text(f"[Service]\nWorkingDirectory={runner}\n")
+            (units / "actions.runner.gone.service").write_text(f"[Service]\nWorkingDirectory={units}/gone\n")
+            (units / "actions.runner.odd.service").write_text("[Service]\nWorkingDirectory=-~\n")
+            (units / "other.service").write_text(f"[Service]\nWorkingDirectory={units}\n")
+            with mock.patch.object(rules, "RUNNER_UNITS", units), \
+                    mock.patch.object(rules, "account_homes", return_value=[]), \
+                    mock.patch.object(rules, "SYSTEM_WATCHES", ()):
+                desired = rules.desired_rules()
+        watched = [line for line in desired if line.endswith("-k trigenys_runner")]
+        self.assertEqual(watched, [rules.watch_line(f"{runner}/{name}", "trigenys_runner")
+                                   for name in rules.RUNNER_FILES])
+
 
 class RuleLoading(unittest.TestCase):
     def setUp(self):

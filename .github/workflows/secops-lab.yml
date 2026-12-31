@@ -12,6 +12,9 @@ on:
       - 'infrastructure/ansible/tools/test_auditd_owned_rules.py'
       - 'infrastructure/ansible/tools/auditd-owned-rules.py'
       - 'infrastructure/ansible/evidence/vector/**'
+      - 'infrastructure/ansible/playbooks/manage-falco.yml'
+      - 'infrastructure/ansible/playbooks/templates/falco/**'
+      - 'infrastructure/ansible/playbooks/files/falco-preflight.sh'
       - '.github/workflows/secops-lab.yml'
   workflow_dispatch:
 permissions:
@@ -103,6 +106,16 @@ jobs:
           persist-credentials: false
       - name: Exercise synthetic syscalls on disposable VM
         run: bash infrastructure/ansible/lab/falco-runtime/run.sh
+  falco-host:
+    name: Lab / Falco native host lifecycle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise the operator playbook, rules and rollback on a disposable VM
+        run: bash infrastructure/ansible/lab/falco-host/run-falco-host.sh
   r2-preflight:
     name: Lab / R2 offline lock qualification
     runs-on: ubuntu-24.04
