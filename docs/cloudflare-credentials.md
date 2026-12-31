@@ -41,6 +41,8 @@ Scope: entire designated AppFactory account. No expiration; all IP addresses all
 
 - Workers R2 Storage Write
 
+Also the parent of the one-hour, read-only, single-prefix credentials issued to [lab Workers](lab-secrets.md); no other token is used for that.
+
 ### AppFactory Workers Builds
 
 Source: owner-provided Cloudflare Token Summary, 2026-12-09.

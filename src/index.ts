@@ -17,6 +17,8 @@ import { hasEmptyRequestBody } from "./empty-request-body";
 import { probeStudioRuntime,StudioRuntimeProbeError } from "./studio-runtime-probe";
 import { provisionApprovedNeon, NeonProvisioningError } from "./neon-provisioning";
 import { listSecretNames, putSecret } from "./brownfield-worker";
+import { authenticateLabSecrets } from "./auth";
+import { provisionLabSecrets, LabSecretsError } from "./lab-secrets";
 import {provisionInterserviceSecret,InterserviceSecretError} from "./interservice-secret";
 import { ensurePagesProject, pagesProjectUrl, triggerPagesDeployment } from "./cloudflare";
 import { findReusablePagesDeployment } from "./deployment-idempotency";
@@ -1447,6 +1449,27 @@ export default {
           error.code === "CLOUDFLARE_TOKEN_PERMISSION_REQUIRED" ? 502 : 409);
         // Provider errors may contain credentials: do not log or return details.
         return json({error:"HYPERDRIVE_STAGING_PREPARATION_FAILED"},502);
+      }
+    }
+
+    if (request.method === "POST" && url.pathname === "/infrastructure/lab-secrets") {
+      const receipt = (body: unknown, status: number) => new Response(JSON.stringify(body), {
+        status, headers: {"content-type":"application/json; charset=utf-8","cache-control":"no-store, private",
+          "x-content-type-options":"nosniff"}
+      });
+      try {
+        await authenticateLabSecrets(request, env);
+        let body: unknown;
+        try { body = await request.json(); }
+        catch { return receipt({error:"INVALID_JSON"},400); }
+        return receipt(await provisionLabSecrets(env, body, {
+          fetch: (input, init) => fetch(input, init), listSecretNames, putSecret
+        }), 200);
+      } catch (error) {
+        if (error instanceof AuthenticationError || error instanceof LabSecretsError)
+          return receipt({error:error.code},error.status);
+        // Provider errors may contain credentials: do not log or return details.
+        return receipt({error:"LAB_SECRETS_FAILED"},502);
       }
     }
 

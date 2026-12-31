@@ -99,6 +99,8 @@ export interface Env {
   STUDIO_STAGING_NEON_HOST?: string;
   /** One-time Neon account key, stored only as an AppFactory Cloudflare Worker secret. */
   NEON_API_KEY?: string;
+  /** Healthchecks project key (read-write), stored only as an AppFactory Worker secret. */
+  HEALTHCHECKS_API_KEY?: string;
   /** Optional allowlist of additional repo-scoped Neon provisioning targets. */
   APPFACTORY_NEON_TARGETS?: string;
   OPENPAGE_GENERATOR_URL?: string;
