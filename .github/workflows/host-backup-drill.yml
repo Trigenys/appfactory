@@ -1,0 +1,76 @@
+name: Host backup restore drill
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/host-backup-drill.yml'
+      - 'infrastructure/ansible/lab/backup/**'
+      - 'infrastructure/ansible/playbooks/install-host-backup.yml'
+      - 'infrastructure/ansible/playbooks/files/host-backup.sh'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/host-backup-drill.yml'
+      - 'infrastructure/ansible/lab/backup/**'
+      - 'infrastructure/ansible/playbooks/install-host-backup.yml'
+      - 'infrastructure/ansible/playbooks/files/host-backup.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  drill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore exercise in a disposable container
+        run: |
+          docker run --rm --memory 2g --cpus 2 -v "$PWD/infrastructure/ansible:/src:ro" \
+            ubuntu:24.04 bash /src/lab/backup/drill.sh
+
+  playbook:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Ansible
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install --quiet -r infrastructure/ansible/requirements.txt
+      - name: Disabled by default and idempotent
+        working-directory: infrastructure/ansible
+        run: |
+          set -euo pipefail
+          apply() { sudo "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, -c local playbooks/install-host-backup.yml "$@"; }
+          if apply; then echo "unapproved apply succeeded"; exit 1; fi
+          apply -e backup_install_approved=true
+          apply -e backup_install_approved=true | tee second.log
+          grep -E 'changed=0 .*failed=0' second.log
+          test "$(systemctl is-enabled trigenys-backup.timer)" = disabled
+          test "$(systemctl is-active trigenys-backup.timer)" = inactive
+          if apply -e backup_install_approved=true -e backup_enabled=true; then echo "enabled without configuration"; exit 1; fi
+      - name: Enabled service backs up a container database
+        working-directory: infrastructure/ansible
+        run: |
+          set -euo pipefail
+          docker run -d --name drill-pg --memory 512m -e POSTGRES_PASSWORD="$(openssl rand -hex 16)" postgres:16-alpine >/dev/null
+          timeout 60 sh -c 'until docker exec drill-pg pg_isready -q -h 127.0.0.1; do sleep 1; done'
+          docker exec drill-pg psql -q -U postgres -c 'CREATE TABLE probe AS SELECT generate_series(1,1000) AS id'
+          sudo mkdir -m 700 /etc/drill
+          openssl rand -base64 32 | sudo tee /etc/drill/password >/dev/null
+          sudo chmod 600 /etc/drill/password
+          sudo restic -r /var/drill-repo --password-file /etc/drill/password init >/dev/null
+          sudo "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i localhost, -c local playbooks/install-host-backup.yml \
+            -e '{"backup_install_approved":true,"backup_enabled":true,"backup_repository":"/var/drill-repo","backup_password_file":"/etc/drill/password","backup_databases":["probe=docker:drill-pg"],"backup_paths":["/etc/drill"]}'
+          test "$(systemctl is-enabled trigenys-backup.timer)" = enabled
+          sudo systemctl start trigenys-backup.service
+          sudo test -s /var/lib/trigenys-backup/last-success
+          sudo /usr/local/sbin/trigenys-host-backup /etc/trigenys-backup/backup.conf restore /var/drill-restored >/dev/null
+          sudo cat /var/drill-restored/var/lib/trigenys-backup/stage/probe.dump \
+            | docker exec -i drill-pg sh -c 'createdb -U postgres again && pg_restore -U postgres -d again --exit-on-error'
+          test "$(docker exec drill-pg psql -qAt -U postgres -d again -c 'SELECT sum(id) FROM probe')" = 500500
