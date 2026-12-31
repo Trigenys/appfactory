@@ -16,3 +16,15 @@ Second canary run 46693800290 observed 2 history entries for 1 expected request,
 
 ## ZAP third canary — separate internal records from HTTP evidence
 Run 46698011435 confirmed historyTypes 0:1, 1:1, pending=0, enabled=62. The strict validator rejected a record before counting it, but prior logging did not identify the predicate. Temporary history records are not HTTP coverage evidence and need not contain a complete HTTP response. Validate only the actual proxied rows for exact approved path and successful HTTP response; keep unique IDs, reject unexpected types, require exact independent fixture request count and drained queue. Add reason codes for each rejection, without logging raw request/response content. The specific malformed field in the third run remains unconfirmed; require real canary success.
+
+## Build gate for product images
+
+`.github/actions/container-gate` runs the same pinned Trivy inside the job that built the image, so nothing is uploaded and the scanned image is the built one. It does not use `aquasecurity/trivy-action`: the release archive is checksum-verified from runtime-lock.json, which matters after the March 2026 compromise of Trivy release tags ([GHSA-69fq-xp46-6x23](https://github.com/advisories/GHSA-69fq-xp46-6x23)).
+
+```yaml
+- uses: Trigenys/appfactory/.github/actions/container-gate@<reviewed commit sha>
+  with:
+    image: product:${{ github.sha }}
+```
+
+Blocking: CRITICAL and HIGH vulnerabilities that have a published fix (exit 10) and end-of-life base systems (exit 11). Unfixed vulnerabilities do not block. Exceptions go through `ignore_file`, a reviewed file in the product repository. The vulnerability database is downloaded at run time, so the same image can pass today and fail tomorrow. Scope: OS and library packages only; no secret, configuration or IaC scan. Trivy is bumped by changing runtime-lock.json after reading its advisories.

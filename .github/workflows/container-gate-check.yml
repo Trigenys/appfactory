@@ -1,0 +1,51 @@
+name: Container gate check
+
+on:
+  pull_request:
+    paths:
+      - '.github/actions/container-gate/**'
+      - '.github/workflows/container-gate-check.yml'
+      - 'security-assurance/install-runtime-scanners.sh'
+      - 'security-assurance/runtime-lock.json'
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare a package-free image and public images
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          echo ok > "$fixture/marker"
+          printf '%s\n' 'FROM scratch' 'COPY marker /marker' > "$fixture/Dockerfile"
+          docker build --network=none -t gate-clean:local "$fixture"
+          docker pull -q alpine@sha256:8a1f59ffb675680d47db6337b49d22281a139e9d709335b492be023728e11715
+          docker tag alpine@sha256:8a1f59ffb675680d47db6337b49d22281a139e9d709335b492be023728e11715 gate-outdated:local
+          docker pull -q postgres:16-alpine
+      - name: Package-free image passes
+        uses: ./.github/actions/container-gate
+        with:
+          image: gate-clean:local
+      - name: Outdated public image is refused
+        id: outdated
+        continue-on-error: true
+        uses: ./.github/actions/container-gate
+        with:
+          image: gate-outdated:local
+      - name: Require the refusal to come from findings
+        env:
+          OUTCOME: ${{ steps.outdated.outcome }}
+          CODE: ${{ steps.outdated.outputs.exit_code }}
+        run: test "$OUTCOME" = failure && test "$CODE" = 10
+      - name: Current database image, report only
+        continue-on-error: true
+        uses: ./.github/actions/container-gate
+        with:
+          image: postgres:16-alpine

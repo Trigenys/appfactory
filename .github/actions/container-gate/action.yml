@@ -1,0 +1,47 @@
+name: Container vulnerability gate
+description: Fails the job when a local image has fixable vulnerabilities at the blocking severities, using the checksum-pinned Trivy of this repository.
+
+inputs:
+  image:
+    description: Image reference present in the local Docker daemon, typically the one just built.
+    required: true
+  severity:
+    description: Blocking severities.
+    default: CRITICAL,HIGH
+  ignore_file:
+    description: Reviewed exception list (.trivyignore format), relative to the workspace. Empty means no exception.
+    default: ''
+
+outputs:
+  exit_code:
+    description: 0 clean, 10 blocking findings, 11 end-of-life system, anything else means no conclusion.
+    value: ${{ steps.scan.outputs.exit_code }}
+
+runs:
+  using: composite
+  steps:
+    - id: scan
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        SEVERITY: ${{ inputs.severity }}
+        IGNORE_FILE: ${{ inputs.ignore_file }}
+      run: |
+        set -euo pipefail
+        tools="$RUNNER_TEMP/container-gate"
+        [[ -x "$tools/trivy" ]] || bash "$GITHUB_ACTION_PATH/../../../security-assurance/install-runtime-scanners.sh" "$tools" trivy
+        work="$(mktemp -d)"
+        printf '{}\n' > "$work/config.yaml"
+        : > "$work/ignore"
+        ignore="$work/ignore"
+        [[ -z "$IGNORE_FILE" ]] || ignore="$(realpath -e -- "$GITHUB_WORKSPACE/$IGNORE_FILE")"
+        started=$SECONDS
+        code=0
+        (cd "$work" && "$tools/trivy" --config "$work/config.yaml" image --image-src docker \
+          --scanners vuln --severity "$SEVERITY" --ignore-unfixed --ignorefile "$ignore" \
+          --exit-code 10 --exit-on-eol 11 --cache-dir "$tools/cache" --timeout 5m --no-progress \
+          -- "$IMAGE") || code=$?
+        rm -rf -- "$work"
+        echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+        echo "Scanned $(docker image inspect --format '{{.Id}}' "$IMAGE") in $((SECONDS - started))s, exit $code."
+        exit "$code"
