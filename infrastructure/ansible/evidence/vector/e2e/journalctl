@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stand-in for journalctl: replays synthetic records once, then follows silently.
+case " $* " in *" --version "*) echo "systemd 255 (255.4)"; exit 0 ;; esac
+cat /e2e/journal.jsonl
+exec sleep 3600

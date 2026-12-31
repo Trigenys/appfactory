@@ -10,6 +10,15 @@ include_units = ["ssh.service", "sshd.service"]
 current_boot_only = true
 emit_cursor = true
 
+# Kernel audit records, CrowdSec and Falco. Reading them needs no privilege beyond
+# the systemd-journal group. The two filters are alternatives, not a conjunction.
+[sources.host]
+type = "journald"
+include_matches._TRANSPORT = ["audit"]
+include_matches._SYSTEMD_UNIT = ["crowdsec.service", "falco-modern-bpf.service"]
+current_boot_only = true
+emit_cursor = true
+
 [sources.heartbeat]
 type = "exec"
 mode = "scheduled"
@@ -73,6 +82,119 @@ if !match(source_id, r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') { abort }
 }
 '''
 
+# Closed vocabulary, mirrored by the Worker. No command line, path, file content,
+# account name or raw message leaves the host: every field is rebuilt here.
+[transforms.host_allowlist]
+type = "remap"
+inputs = ["host"]
+drop_on_error = true
+drop_on_abort = true
+source = '''
+source_id = get_env_var!("SECOPS_SOURCE_ID")
+if !match(source_id, r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') { abort }
+cursor = string!(.__CURSOR)
+source_timestamp = parse_timestamp!(.timestamp, format: "%+")
+message = string!(.message)
+event_type = ""
+fields = {}
+if ._TRANSPORT == "audit" {
+  auid = -1
+  found, err = parse_regex(message, r' auid=(?P<n>\d{1,10})(?: |$)')
+  if err == null {
+    n = to_int(found.n) ?? -1
+    if n < 4294967295 { auid = n }
+  }
+  # Kernel record types only: a process cannot forge 1300 or 1305.
+  if ._AUDIT_TYPE == "1300" {
+    found, err = parse_regex(message, r' key="(?P<key>trigenys_[a-z]+)"')
+    if err != null { abort }
+    rule_key = string!(found.key)
+    if !includes(["trigenys_identity", "trigenys_privilege", "trigenys_ssh", "trigenys_authkeys", "trigenys_persistence", "trigenys_preload", "trigenys_profile", "trigenys_modules", "trigenys_binaries", "trigenys_audit"], rule_key) {
+      rule_key = "trigenys_other"
+    }
+    result = "success"
+    if contains(message, " success=no ") { result = "failed" }
+    uid = -1
+    found, err = parse_regex(message, r' uid=(?P<n>\d{1,10})(?: |$)')
+    if err == null {
+      n = to_int(found.n) ?? -1
+      if n < 4294967295 { uid = n }
+    }
+    event_type = "auditd_change"
+    fields = {"rule_key": rule_key, "result": result, "uid": uid, "auid": auid}
+  } else if ._AUDIT_TYPE == "1305" {
+    action = ""
+    if contains(message, " op=remove_rule ") && match(message, r' key="trigenys_[a-z]+"') {
+      action = "rule_removed"
+    } else if match(message, r' audit_enabled=0(?: |$)') {
+      action = "audit_disabled"
+    } else if match(message, r' audit_pid=0(?: |$)') {
+      action = "auditd_stopped"
+    } else {
+      abort
+    }
+    result = "success"
+    if match(message, r' res=0(?: |$)') { result = "failed" }
+    event_type = "auditd_tamper"
+    fields = {"action": action, "result": result, "auid": auid}
+  } else {
+    abort
+  }
+} else if ._SYSTEMD_UNIT == "crowdsec.service" {
+  # Anchored on the overflow line CrowdSec 1.4.6 prints for every alert.
+  found, err = parse_regex(message, r'^time="[^"]*" level=info msg="(?P<scope>Ip|Range) (?P<value>[^ ]{1,64}) performed \x27(?P<scenario>[^\x27]{1,200})\x27 \([0-9]+ events over ')
+  if err != null { abort }
+  scenario = string!(found.scenario)
+  if !match(scenario, r'^[A-Za-z0-9_.-]{1,64}(?:/[A-Za-z0-9_.-]{1,64})?$') { scenario = "unrecognized" }
+  observed_ip = ""
+  if found.scope == "Ip" {
+    candidate = string!(found.value)
+    if is_ipv4(candidate) || is_ipv6(candidate) { observed_ip = candidate }
+  }
+  event_type = "crowdsec_alert"
+  fields = {"scenario": scenario, "observed_ip": observed_ip}
+} else if ._SYSTEMD_UNIT == "falco-modern-bpf.service" {
+  alert, err = parse_json(message)
+  if err != null { abort }
+  rule, err = to_string(alert.rule)
+  if err != null || rule == "" || rule == "Falco internal: metrics snapshot" { abort }
+  if !match(rule, r'^[A-Za-z0-9][A-Za-z0-9 _.,:()/-]{0,127}$') { rule = "unrecognized" }
+  priority = downcase(to_string(alert.priority) ?? "")
+  if !includes(["emergency", "alert", "critical", "error", "warning", "notice", "informational", "debug"], priority) {
+    priority = "warning"
+  }
+  event_type = "falco_alert"
+  fields = {"rule": rule, "priority": priority}
+} else {
+  abort
+}
+. = merge({
+  "source_id": source_id,
+  "source_timestamp": source_timestamp,
+  "event_id": sha2(cursor, variant: "SHA-256"),
+  "event_type": event_type,
+  "count": 1
+}, fields)
+'''
+
+# A burst becomes one event per identical tuple and window, with its count: nothing
+# is sampled or dropped. The first timestamp and cursor identify the group.
+[transforms.host_grouped]
+type = "reduce"
+inputs = ["host_allowlist"]
+group_by = ["event_type", "rule_key", "action", "result", "uid", "auid", "observed_ip", "scenario", "rule", "priority"]
+expire_after_ms = 5000
+end_every_period_ms = 30000
+max_events = 10000
+
+[transforms.host_grouped.merge_strategies]
+source_id = "discard"
+source_timestamp = "discard"
+event_id = "discard"
+uid = "discard"
+auid = "discard"
+count = "sum"
+
 # One-way HTTPS ingestion; the Worker returns 2xx only after R2 commit.
 [sinks.forward]
 type = "http"
@@ -103,3 +225,34 @@ request.rate_limit_duration_secs = 60
 [sinks.forward.retry_strategy]
 type = "custom"
 status_codes = [401, 403, 404, 408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]
+
+# Separate channel so SSH evidence and heartbeats never wait behind host events.
+# At most 6 requests a minute; a longer burst queues on disk.
+[sinks.forward_host]
+type = "http"
+inputs = ["host_grouped"]
+uri = "${SECOPS_COLLECTOR_URL:?private Worker HTTPS ingestion URL required}"
+method = "post"
+auth.strategy = "bearer"
+auth.token = "${SECOPS_INGEST_TOKEN:?private dedicated ingestion token required}"
+encoding.codec = "json"
+framing.method = "newline_delimited"
+compression = "none"
+batch.max_events = 100
+batch.max_bytes = 32768
+batch.timeout_secs = 30
+healthcheck.enabled = false
+acknowledgements.enabled = true
+buffer.type = "disk"
+buffer.max_size = 268435488
+buffer.when_full = "block"
+tls.verify_certificate = true
+tls.verify_hostname = true
+request.timeout_secs = 30
+request.rate_limit_num = 6
+request.rate_limit_duration_secs = 60
+# 400 is retried here: a Worker older than this sender refuses the new types, and
+# the events must survive until it is upgraded.
+[sinks.forward_host.retry_strategy]
+type = "custom"
+status_codes = [400, 401, 403, 404, 408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]

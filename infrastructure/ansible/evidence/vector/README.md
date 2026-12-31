@@ -9,10 +9,10 @@ mTLS receiver files are retained for optional lab use; see the earlier design in
 
 ## Contract and boundaries
 
-- Scope initially unchanged: redacted SSH authentication metadata and 60-second
-  heartbeat from one registered source; no raw journals, usernames, keys,
-  credentials, application payloads or auditd records. Auditd/CrowdSec/Falco
-  ingestion is a later explicit allowlist, not implied by this change.
+- Scope: redacted SSH authentication metadata, 60-second heartbeat and the
+  closed host event types below, from one registered source; no raw journals,
+  command lines, file contents or paths, usernames, keys, credentials or
+  application payloads.
 - Vector sends HTTPS POST batches to `/v1/ingest` (newline-delimited UTF-8 JSON,
   at most 100 events, no compression, sender 32 KiB batch target, Worker hard
   128 KiB body limit). Strict TLS certificate/hostname validation, dedicated
@@ -81,7 +81,64 @@ mTLS receiver files are retained for optional lab use; see the earlier design in
   differently batched objects: deduplicate by source_id + event_id at read time.
   Do not feed IRO admission from this MVP.
 
+## Host events: auditd, CrowdSec, Falco
+
+| `event_type` | Added fields | Local source |
+| --- | --- | --- |
+| `auditd_change` | `rule_key`, `result`, `uid`, `auid`, `count` | journal `_TRANSPORT=audit`, SYSCALL records carrying a `trigenys_*` rule key |
+| `auditd_tamper` | `action` (`rule_removed`, `audit_disabled`, `auditd_stopped`), `result`, `auid`, `count` | same, CONFIG_CHANGE records |
+| `crowdsec_alert` | `scenario`, `observed_ip`, `count` | journal of `crowdsec.service`, overflow lines |
+| `falco_alert` | `rule`, `priority`, `count` | JSON output of `falco-modern-bpf.service` |
+
+Every event also has `source_id`, `source_timestamp` and `event_id`, the SHA-256
+of the journal cursor (the cursor itself is not sent). `uid` and `auid` are
+numbers, -1 when unset. `observed_ip` follows the SSH policy: the observed
+address is kept as evidence, it is not attribution.
+
+- The sender reads only the journal, with the `systemd-journal` group it already
+  needs for SSH: no root, no audit log file access, no CrowdSec API or database.
+- Identical events of a 30-second window (closed after 5 quiet seconds) become
+  one event with a `count`; the timestamp and `event_id` are the first ones.
+  Nothing is sampled or dropped.
+- At most 6 requests per minute, about 260 000 R2 writes a month in the worst
+  case, plus the heartbeats (about 43 000); the free plan includes one million
+  Class A operations. A longer burst waits in its own 256 MiB disk buffer, then
+  blocks the journal reader. It never competes with the SSH sink for its buffer;
+  check the free disk for both buffers (768 MiB).
+- The vocabularies are closed on both sides: add a value to the Worker and deploy
+  it before a sender emits it. An unknown `trigenys_*` rule key is sent as
+  `trigenys_other`, an unsafe Falco rule name as `unrecognized`.
+- A refusal shows up in the sender journal and as `authenticated batch rejected`
+  in the Worker log. A refused host batch (400) is retried without end and never
+  dropped; it keeps its room in the host buffer until the Worker accepts it.
+
+Not covered: events of a previous boot not read before the reboot, journal
+rotation, records journald itself drops under load, a silent host channel (only
+the SSH channel has a heartbeat) and the diagnostics timer, which watches the
+`forward` sink only. An earlier audit rule outside our set can match first and
+keep its own key, so the change is not reported.
+
+### Deployment order and rollback (owner approval at each step)
+
+First run `check-host-sources.sh` on the host (read only, states and counts).
+
+1. Worker. It accepts the current sender unchanged and stores the same bytes.
+2. Audit rules: create any missing `~/.ssh`, then `upgrade`
+   (see [SEC02D](../../SEC02D-AUDITD-APPLY.md)).
+3. Sender configuration: `vector validate`, restart the sender, check a fresh
+   heartbeat and the sender journal.
+
+Rollback in reverse: previous sender configuration, then `revert` of the audit
+rules, then the previous Worker only if needed. Keep the new Worker while host
+events are still buffered: an older one refuses them. `upgrade` and `revert`
+change audit rules, so `rule_removed` events are expected during these steps.
+
 ## Lab and qualification (no automatic deployment)
+
+`bash e2e/run-e2e.sh <vector-image@sha256> [previous-worker.mjs] [sender.toml]`
+runs the real Vector binary and the real Worker code on a synthetic journal, in
+an internal Docker network. With a previous Worker, it answers first and is
+replaced after two refusals.
 
 1. Run offline `node --test worker.test.mjs` (Node 24), then
    `bash validate-vector.sh <approved-digest-pinned-vector-image>`.

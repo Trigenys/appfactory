@@ -8,7 +8,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from types import SimpleNamespace
 from unittest import mock
 
@@ -259,6 +259,211 @@ class DurableWrites(unittest.TestCase):
             self.assertIn(stat.S_IFREG, types)
             self.assertIn(stat.S_IFDIR, types)
             self.assertLess(types.index(stat.S_IFREG), len(types) - 1 - types[::-1].index(stat.S_IFDIR))
+
+
+class FakeKernelRules:
+    """Just enough of auditctl: -w/-W and -a/-d round-trip through the canonical listing."""
+
+    def __init__(self):
+        self.loaded = set()
+        self.calls = []
+        self.fail_on = None
+
+    def run(self, *args):
+        self.calls.append(args)
+        if args[0] != "/usr/sbin/auditctl":
+            raise AssertionError(f"Unexpected or unsafe command: {args}")
+        flag = args[1]
+        line = " ".join(({"-W": "-w", "-d": "-a"}.get(flag, flag),) + args[2:])
+        if flag in ("-w", "-a"):
+            if self.fail_on and self.fail_on in line:
+                raise RuntimeError("command failed: auditctl")
+            self.loaded.add(line)
+        else:
+            self.loaded.remove(line)
+        return ""
+
+
+class RuleSelection(unittest.TestCase):
+    def test_legacy_state_owns_exactly_the_eight_mandatory_watches(self):
+        self.assertEqual(rules.recorded_rules({}), rules.required_rules())
+        self.assertEqual(len(rules.required_rules()), 8)
+
+    def test_recorded_rules_reject_foreign_entries(self):
+        for value in (["-w /etc/passwd -p wa -k other"], ["-D"], "trigenys_", [1]):
+            with self.assertRaises(RuntimeError):
+                rules.recorded_rules({"rules": value})
+
+    def test_paths_cover_every_requested_persistence_surface(self):
+        paths = {path for path, _ in rules.SYSTEM_WATCHES}
+        self.assertTrue({"/etc/shadow", "/etc/gshadow", "/etc/crontab", "/etc/cron.daily", "/var/spool/cron",
+                         "/etc/systemd/user", "/usr/lib/systemd/system", "/etc/ld.so.preload",
+                         "/etc/profile.d", "/etc/modprobe.d", "/usr/local/bin", "/usr/local/sbin"} <= paths)
+        self.assertFalse(paths & {path for path, _ in rules.WATCHES})
+        self.assertEqual(len(rules.SYSCALL_RULES), 2)
+
+    def test_missing_leaf_is_watched_but_missing_parent_and_symlinks_are_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve() / "home"
+            home.mkdir()
+            (home / "target").mkdir()
+            (home / ".ssh").symlink_to(home / "target")
+            self.assertTrue(rules.watchable(str(home / ".bashrc")))
+            self.assertFalse(rules.watchable(str(home / ".config" / "systemd")))
+            self.assertFalse(rules.watchable(str(home / ".ssh")))
+            self.assertFalse(rules.watchable(str(home / ".ssh" / "authorized_keys")))
+            self.assertFalse(rules.watchable(str(home / "with space")))
+            with mock.patch.object(rules, "account_homes", return_value=[str(home)]), \
+                    mock.patch.object(rules, "SYSTEM_WATCHES", ()):
+                desired = rules.desired_rules()
+            self.assertIn(rules.watch_line(f"{home}/.bashrc", "trigenys_profile"), desired)
+            self.assertFalse(any("/.ssh" in line for line in desired))
+            self.assertEqual(desired[:8], rules.required_rules())
+
+
+class RuleLoading(unittest.TestCase):
+    def setUp(self):
+        self.kernel = FakeKernelRules()
+        for name, value in {"run": self.kernel.run, "canonical_rules": lambda: set(self.kernel.loaded),
+                            "watchable": lambda _path: True}.items():
+            patcher = mock.patch.object(rules, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.optional = rules.watch_line("/home/fixture/.ssh", "trigenys_authkeys")
+
+    def test_boot_tolerates_an_optional_failure_but_qualification_does_not(self):
+        self.kernel.fail_on = "/home/fixture"
+        wanted = rules.required_rules() + [self.optional]
+        with redirect_stderr(io.StringIO()) as errors:
+            rules.add_rules(wanted, strict=False)
+        self.assertEqual(self.kernel.loaded, set(rules.required_rules()))
+        self.assertIn('"count": 1', errors.getvalue())
+        self.kernel.loaded.clear()
+        with self.assertRaises(RuntimeError):
+            rules.add_rules(wanted, strict=True)
+        self.assertEqual(self.kernel.loaded, set())
+
+    def test_mandatory_failure_stops_even_at_boot_and_removes_what_was_added(self):
+        self.kernel.fail_on = "/etc/sudoers.d"
+        with self.assertRaises(RuntimeError):
+            rules.add_rules(rules.required_rules(), strict=False)
+        self.assertEqual(self.kernel.loaded, set())
+
+    def test_syscall_rules_are_removed_with_delete_syntax(self):
+        rules.add_rules(list(rules.SYSCALL_RULES), strict=True)
+        rules.remove_rules(rules.SYSCALL_RULES)
+        self.assertEqual(self.kernel.loaded, set())
+        self.assertEqual([call[1] for call in self.kernel.calls], ["-a", "-a", "-d", "-d"])
+
+
+class UpgradeAndRevert(unittest.TestCase):
+    OLD_HELPER = b"previous helper\n"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.state_path = base / "rules.json"
+        self.helper = base / "installed-helper"
+        self.config = base / "auditd.conf"
+        self.before_state = base / "rules.json.before"
+        self.before_helper = base / "helper.before"
+        self.config.write_text("fixture config")
+        self.helper.write_bytes(self.OLD_HELPER)
+        self.original = json.dumps({"helper_sha256": rules.sha(self.OLD_HELPER), "initial_enabled": 1,
+                                    "config_sha256": rules.sha(self.config.read_bytes())}).encode() + b"\n"
+        self.state_path.write_bytes(self.original)
+        self.kernel = FakeKernelRules()
+        self.kernel.loaded = set(rules.required_rules())
+        self.desired = rules.required_rules() + [rules.watch_line("/etc/shadow", "trigenys_identity"),
+                                                 *rules.SYSCALL_RULES]
+        for name, value in {
+            "STATE": self.state_path, "HELPER": self.helper, "CONFIG": self.config,
+            "MARKER": base / "installed.json",
+            "BEFORE_STATE": self.before_state, "BEFORE_HELPER": self.before_helper,
+            "marker": lambda: {"initial_enabled": 1},
+            "owned_state": lambda _data: json.loads(self.state_path.read_bytes()),
+            "owned_file": lambda path, mode=0o600: path.read_bytes(),
+            "write_new": lambda path, data, mode: path.write_bytes(data),
+            "fsync_dir": lambda _path: None, "mask_state": lambda: False,
+            "verify_owned_unit": lambda _state: None, "require_owned_daemon": lambda: None,
+            "validate_paths": lambda: None, "audit_config": lambda: {},
+            "verify_log_paths": lambda strict=False: None, "watchable": lambda _path: True,
+            "desired_rules": lambda: list(self.desired),
+            "run": self.kernel.run, "canonical_rules": lambda: set(self.kernel.loaded),
+        }.items():
+            patcher = mock.patch.object(rules, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def call(self, function, check=False):
+        with redirect_stdout(io.StringIO()) as output:
+            function(check)
+        return json.loads(output.getvalue().splitlines()[-1])
+
+    def state(self):
+        return json.loads(self.state_path.read_bytes())
+
+    def assert_previous_installation(self):
+        self.assertEqual(self.kernel.loaded, set(rules.required_rules()))
+        self.assertEqual(self.helper.read_bytes(), self.OLD_HELPER)
+        self.assertEqual(self.state_path.read_bytes(), self.original)
+
+    def test_check_is_read_only_then_upgrade_is_idempotent_and_reversible(self):
+        plan = self.call(rules.upgrade, check=True)
+        self.assertEqual((plan["changed"], plan["add"], plan["remove"]), (False, 3, 0))
+        self.assert_previous_installation()
+        self.assertFalse(self.before_state.exists())
+
+        self.assertTrue(self.call(rules.upgrade)["changed"])
+        self.assertEqual(self.kernel.loaded, set(self.desired))
+        self.assertEqual(self.state()["rules"], self.desired)
+        self.assertEqual(self.helper.read_bytes(), Path(rules.__file__).read_bytes())
+        self.kernel.calls.clear()
+        self.assertFalse(self.call(rules.upgrade)["changed"])
+        self.assertEqual(self.kernel.calls, [])
+
+        self.assertTrue(self.call(rules.revert)["changed"])
+        self.assert_previous_installation()
+        self.assertFalse(self.before_state.exists())
+        self.assertFalse(self.call(rules.revert)["changed"])
+
+    def test_failed_rule_load_restores_the_previous_installation(self):
+        self.kernel.fail_on = "init_module"
+        with self.assertRaisesRegex(RuntimeError, "previous rules restored"):
+            self.call(rules.upgrade)
+        self.assert_previous_installation()
+
+    def test_interrupted_upgrade_resumes_and_keeps_the_first_revert_point(self):
+        replace = rules.replace_file
+
+        def interrupted(path, data, mode):
+            if path == self.state_path and self.helper.read_bytes() != self.OLD_HELPER:
+                raise KeyboardInterrupt
+            replace(path, data, mode)
+
+        with mock.patch.object(rules, "replace_file", interrupted), self.assertRaises(KeyboardInterrupt):
+            self.call(rules.upgrade)
+        self.assertEqual(self.state_path.read_bytes(), self.original)
+        self.assertTrue(self.call(rules.upgrade)["changed"])
+        self.assertEqual(self.kernel.loaded, set(self.desired))
+        self.assertEqual(self.before_state.read_bytes(), self.original)
+        self.call(rules.revert)
+        self.assert_previous_installation()
+
+    def test_account_removed_later_drops_its_rules(self):
+        extra = rules.watch_line("/home/fixture/.ssh", "trigenys_authkeys")
+        self.desired.append(extra)
+        self.call(rules.upgrade)
+        self.desired.remove(extra)
+        self.assertEqual(self.call(rules.upgrade)["removed"], 1)
+        self.assertNotIn(extra, self.kernel.loaded)
+
+    def test_unmanaged_rule_stops_upgrade_without_change(self):
+        self.kernel.loaded.add("-w /tmp/foreign -p wa -k foreign")
+        with self.assertRaisesRegex(RuntimeError, "unmanaged"):
+            self.call(rules.upgrade)
+        self.assertEqual(self.helper.read_bytes(), self.OLD_HELPER)
 
 
 if __name__ == "__main__":

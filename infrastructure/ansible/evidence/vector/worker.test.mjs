@@ -210,3 +210,72 @@ test("sorting: a queue without a bucket name is refused before any write", async
   assert.equal(await send(typed("heartbeat")), 503);
   assert.equal(bucket.puts, 0);
 });
+
+const host = (type, fields, changes = {}) => ({
+  source_id: "synthetic-ci", source_timestamp: "2026-01-01T00:00:00.123456789Z",
+  event_id: "d".repeat(64), event_type: type, ...fields, ...changes
+});
+const HOST = {
+  auditd_change: { rule_key: "trigenys_identity", result: "success", uid: 0, auid: 1000, count: 3 },
+  auditd_tamper: { action: "rule_removed", result: "success", auid: -1, count: 1 },
+  crowdsec_alert: { scenario: "crowdsecurity/ssh-bf", observed_ip: "192.0.2.10", count: 2 },
+  falco_alert: { rule: "Terminal shell in container", priority: "warning", count: 1 }
+};
+const stored = bucket => new TextDecoder().decode([...bucket.objects.values()][0].bytes);
+
+test("host events: closed shapes are stored in canonical field order", async () => {
+  for (const [type, fields] of Object.entries(HOST)) {
+    const { bucket, send } = setup();
+    const shuffled = Object.fromEntries(Object.entries(host(type, fields)).reverse());
+    assert.equal((await send(JSON.stringify(shuffled))).status, 204, type);
+    assert.equal(stored(bucket), JSON.stringify(host(type, fields)) + "\n");
+  }
+});
+
+test("host events: anything outside the closed vocabulary is refused without a write", async t => {
+  t.mock.method(console, "error", () => {});
+  const refused = [
+    ["auditd_change", { cmdline: "cat /etc/shadow" }], ["auditd_change", { user: "someone" }],
+    ["auditd_change", { observed_ip: "" }], ["auditd_change", { rule_key: "trigenys_unknown" }],
+    ["auditd_change", { rule_key: "identity" }], ["auditd_change", { result: "yes" }],
+    ["auditd_change", { uid: "0" }], ["auditd_change", { uid: -2 }], ["auditd_change", { auid: 4294967295 }],
+    ["auditd_change", { auid: 1.5 }], ["auditd_change", { count: 0 }], ["auditd_change", { count: 1000001 }],
+    ["auditd_change", { count: "1" }], ["auditd_tamper", { action: "rule_added" }],
+    ["auditd_tamper", { uid: 0 }], ["crowdsec_alert", { scenario: "a b" }],
+    ["crowdsec_alert", { scenario: "a/b/c" }], ["crowdsec_alert", { scenario: ["crowdsecurity/ssh-bf"] }],
+    ["crowdsec_alert", { observed_ip: "not-an-address" }], ["falco_alert", { priority: "Warning" }],
+    ["falco_alert", { rule: "x\ny" }], ["falco_alert", { rule: "a".repeat(129) }],
+    ["falco_alert", { output: "proc.cmdline=..." }]
+  ];
+  for (const [type, changes] of refused) {
+    const { bucket, send } = setup();
+    assert.equal((await send(JSON.stringify(host(type, HOST[type], changes)))).status, 400, type + JSON.stringify(changes));
+    assert.equal(bucket.puts, 0);
+  }
+  for (const type of Object.keys(HOST)) {
+    for (const field of Object.keys(HOST[type])) {
+      const { bucket, send } = setup();
+      const event = host(type, HOST[type]);
+      delete event[field];
+      assert.equal((await send(JSON.stringify(event))).status, 400, type + " without " + field);
+      assert.equal(bucket.puts, 0);
+    }
+  }
+  const ssh = setup();
+  assert.equal((await ssh.send(JSON.stringify(fixture({ count: 1 })))).status, 400);
+  assert.equal(ssh.bucket.puts, 0);
+});
+
+test("a refused authenticated batch leaves a fixed, content-free trace", async t => {
+  const logged = t.mock.method(console, "error", () => {});
+  const { send } = setup();
+  assert.equal((await send(JSON.stringify(host("auditd_change", HOST.auditd_change, { cmdline: "secret" })))).status, 400);
+  assert.deepEqual(logged.mock.calls.map(c => c.arguments), [["authenticated batch rejected"]]);
+});
+
+test("host batches are retained and never queued for the SSH observers", async () => {
+  const { bucket, sent, send } = sorting();
+  assert.equal(await send(...Object.entries(HOST).map(([type, fields]) => host(type, fields))), 204);
+  assert.equal(bucket.objects.size, 1);
+  assert.equal(sent.length, 0);
+});
