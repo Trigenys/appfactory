@@ -101,6 +101,14 @@ steps run as root are not concerned), use `crontab`, or edit shell profiles
 (tool installers often append to `.bashrc`). Tune with one narrow exception per
 observed case, never by disabling a rule.
 
+Runner rules, with two stand-in runners installed from the real runner package
+(its binaries are replaced by a stand-in that follows the same process tree, and
+the real update script is run): **no local or upstream alert** during jobs (npm,
+C, git, venv, tar) and three consecutive self-updates; every positive and
+negative runner case passed, including attribution by service cgroup alone. The
+probe used 3.6 % of one core and 51 MiB under that load. A real listener, a real
+release upgrade and the target's own jobs are not proven.
+
 ## Before touching a server
 
 Run `playbooks/files/falco-preflight.sh` as root on the target (read-only). It
@@ -187,9 +195,10 @@ carries the host name and the addresses of every network interface**, and Falco
 - A job that detaches itself and starts its own `_update.sh` gets the exception
   of the update steps; the two update script rules still report the replacement
   and the start.
-- A write through a symbolic link into an installation may be reported under the
-  link's path: the creation of the link is what is reported for sure. Auditd
-  watches, which follow the file, cover the fixed runner files better.
+- A write through a symbolic link into an installation is **not** reported
+  (measured): only the creation of the link is. A link whose target does not name
+  the installation (relative, or through another link) would escape both. Auditd
+  watches follow the file, so they cover the fixed runner files.
 - Renaming a parent directory of an installation is not matched.
 - Persistence detection covers the listed paths and commands, for the CI account
   only. Auditd and integrity checks remain separate controls.
