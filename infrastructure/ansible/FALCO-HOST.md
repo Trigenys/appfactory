@@ -197,7 +197,7 @@ carries the host name and the addresses of every network interface**, and Falco
   and the start.
 - A write through a symbolic link into an installation is **not** reported
   (measured): only the creation of the link is. A link whose target does not name
-  the installation (relative, or through another link) would escape both. Auditd
+  the installation (relative, or through another link) may escape both (not tested). Auditd
   watches follow the file, so they cover the fixed runner files.
 - Renaming a parent directory of an installation is not matched.
 - Persistence detection covers the listed paths and commands, for the CI account
