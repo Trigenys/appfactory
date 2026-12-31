@@ -199,6 +199,7 @@ def hostile():
         ("externals directory moved away", CHANGED, f"{a}/externals", "mv", True),
         ("symlink into the installation", CHANGED, f"{a}/externals", "ln", True),
         ("hard link into the installation", CHANGED, f"{a}/run-helper.sh.template", "ln", True),
+        ("link later written through", CHANGED, f"{a}/svc-target", "ln", True),
         ("root write into an installation", CHANGED, f"{b}/env.sh", "bash", True),
         ("job reads its runner credential", CREDENTIAL, f"{a}/.credentials_rsaparams", "cat", True),
         ("job writes the update script", SCRIPT, f"{a}/_work/_update.sh", "bash", True),
@@ -226,6 +227,9 @@ def hostile():
     print(f"INFO: write through a link into the installation reported as: {', '.join(through) or 'nothing'}")
     if failed:
         show(alerts)
+        for x in alerts:
+            if (x.get("output_fields") or {}).get("proc.name") == "ln":
+                print(f"SEEN: {x['rule']}: {x['output_fields']}")
     return failed
 
 

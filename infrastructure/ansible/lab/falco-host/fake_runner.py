@@ -28,8 +28,11 @@ def install_stand_ins(bin_dir):
 
 
 def worker(job):
-    # The .NET worker starts its steps from pool threads, not its main thread.
-    step = threading.Thread(target=subprocess.run, args=(["/bin/bash", job],),
+    # Like the real worker: the step script is run from _work/_temp, never from /tmp, and
+    # started from a pool thread rather than the main thread.
+    os.makedirs("_work/_temp", exist_ok=True)
+    script = shutil.copy(job, os.path.abspath("_work/_temp/tg-step.sh"))
+    step = threading.Thread(target=subprocess.run, args=(["/bin/bash", script],),
                             kwargs={"cwd": "_work", "stdin": subprocess.DEVNULL, "check": False})
     step.start()
     step.join()
