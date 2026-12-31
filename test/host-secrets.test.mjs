@@ -236,6 +236,25 @@ test("a provider failure exposes only a code and can be retried immediately", as
   assertNoValueLeaked(l, value);
 });
 
+test("a rotation interrupted after a Worker received the new value is finished by reconcile", async () => {
+  const l = lab();
+  await l.operate("reconcile");
+  await l.ack(alpha, "notify-token");
+  const put = l.deps.putSecret;
+  l.deps.putSecret = async (env, worker, name, value) => {
+    await put(env, worker, name, value);
+    if (worker === "client") throw Error("reply lost");
+  };
+  assert.deepEqual(await l.operate("rotate", { secret: "notify-token" }), { error: "HOST_SECRETS_FAILED" });
+  l.deps.putSecret = put;
+  assert.equal(results(await l.operate("reconcile"))["notify-token"], "ISSUED");
+  const value = await alpha.open((await l.secret(alpha, "notify-token")).sealed);
+  assert.equal(l.cloud.secrets.get("client/PRESENTED_TOKEN"), value);
+  assert.ok(slots(l).includes(value));
+  assert.equal(results(await l.operate("reconcile"))["notify-token"], "UNCHANGED");
+  assertNoValueLeaked(l, value);
+});
+
 test("a concurrent issue is refused while the first one holds its claim", async () => {
   const l = lab(); const put = l.deps.putSecret; let nested;
   l.deps.putSecret = async (...args) => {

@@ -232,6 +232,9 @@ async function needsIssue(c: Context, secret: SecretDefinition): Promise<boolean
   if (!current) return true;
   if (current.recipients !== recipientsOf(await liveHosts(c, secret))) return true;
   if (expiring(c, secret, current)) return true;
+  // An interrupted issue may already have replaced the value of a Worker: finish it.
+  if (await c.db.prepare("SELECT 1 AS x FROM appfactory_host_secret_versions WHERE secret_id=? AND version>? AND state='issuing'")
+    .bind(secret.id, current.version).first()) return true;
   for (const target of secret.workers) {
     // A value removed outside this broker cannot be restored, only replaced.
     if (!(await c.deps.listSecretNames(c.env, target.worker)).has(slot(target.bindings, current.version))) return true;
