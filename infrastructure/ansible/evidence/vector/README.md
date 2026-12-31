@@ -26,8 +26,9 @@ mTLS receiver files are retained for optional lab use; see the earlier design in
   (`ssh_auth_success_password`, `ssh_auth_success_interactive`) from generic
   successful authentication. These are high-priority alert candidates on an
   intentionally key-only server; interactive authentication can also involve
-  MFA, so retain its separate type. The Worker stores the types but does not
-  itself send notifications. SSH failure includes authenticating-user
+  MFA, so retain its separate type. The Worker stores the types and sends no
+  notification unless the direct alerts of [ALERTS.md](ALERTS.md) are enabled
+  (off by default). SSH failure includes authenticating-user
   connection close/reset/disconnect and maximum-attempt messages. The sender
   extracts the terminal endpoint from recognized SSH log syntax, not a
   username-controlled embedded endpoint; unrecognized suffixes yield an empty

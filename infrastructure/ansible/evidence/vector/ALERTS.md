@@ -2,9 +2,68 @@
 
 No real identities, credentials or results in Git. This does not deploy
 anything. Keep the sender unchanged; the ingestion Worker changes only through the
-optional sorting described in section 1. Enable
+optional sorting described in section 1 and the direct alerts of section 0. Enable
 each stage in order with explicit owner authorization; the first stage has
 offline executable tests, the second stage has a source candidate and a separate Notify dependency, the remaining stages are design/acceptance tasks.
+
+## 0. Direct alerts through Notify (optional, off by default)
+
+The ingestion Worker (`worker.mjs`) can call Notify `POST /v1/alerts` itself.
+Nothing is sent, and no extra binding is needed, unless `NOTIFY_ALERTS` is the
+exact string `true`.
+
+| Code | Sent for | Severity |
+|---|---|---|
+| `host.silent` | no heartbeat for 10 minutes, repeated hourly | critical |
+| `host.ssh_success` | successful SSH authentication | warning |
+| `host.change` | `auditd_change` | warning |
+| `host.tamper` | `auditd_tamper` | critical |
+| `host.falco` | `falco_alert` above `notice` | critical |
+
+- One message per kind per 15 minutes: the `dedup_key` carries the time bucket
+  and Notify suppresses the rest. A message holds a code and a count only, never
+  an address, account, rule key or path. CrowdSec alerts and refused logins are
+  not sent. A message means "go and read the evidence" ([READ-EVIDENCE.md](READ-EVIDENCE.md)).
+- Best effort: the sender is acknowledged once the evidence is stored. A refused
+  or lost event alert is logged (`alert not delivered`) and not retried until a
+  later batch of the same kind arrives. A `202` from Notify is not proof of
+  receipt. Section 2 is the retried, receipt-based path for SSH logins; do not
+  enable both, or each login is reported twice.
+- Silence: each heartbeat moves the alarm of one Durable Object (`HostSilence`,
+  SQLite backend) ten minutes ahead. It takes no scheduled-task slot. A refused
+  silence alert is retried every minute. At one heartbeat per minute this is
+  about 1,440 rows written per day, against 100,000 on the free plan
+  (documented 2026-12-31). The watch starts with the first heartbeat received
+  after activation, and it shares the Cloudflare failure domain of the Worker:
+  only the external check of section 1 covers an outage there.
+- Rejected alternative: the cron of Notify's WAHA watchdog. It needs a Notify
+  change and a D1 migration, every merge there deploys production, and its
+  5-minute step delays the alert.
+
+Activation, each step approved by the owner:
+
+1. Register a dedicated Notify caller for this Worker and provision its token as
+   the `NOTIFY_CALLER_TOKEN` secret through AppFactory. AppFactory has no
+   inter-service contract for this pair yet: build it first. Nobody creates or
+   copies the token by hand.
+2. Add to the Worker's **existing** configuration the entries below. This is a
+   fragment: deploying it alone would drop the R2 binding and the variables.
+
+   ```json
+   {
+     "vars": { "NOTIFY_ALERTS": "true" },
+     "services": [{ "binding": "NOTIFY", "service": "REPLACE-notify-worker" }],
+     "durable_objects": { "bindings": [{ "name": "SILENCE", "class_name": "HostSilence" }] },
+     "migrations": [{ "tag": "host-silence-v1", "new_sqlite_classes": ["HostSilence"] }]
+   }
+   ```
+
+3. Trigger one SSH login and one silence on purpose, and check both arrive.
+
+Rollback: set `NOTIFY_ALERTS` to `false` (a pending alarm then ends without
+sending). Keep the code and the class: Cloudflare does not roll back across a
+Durable Object class migration, so decide on this before step 2 if a version
+rollback must stay possible.
 
 ## 1. Dead-man switch: heartbeat (first)
 

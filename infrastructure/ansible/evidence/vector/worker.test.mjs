@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, timingSafeEqual } from "node:crypto";
-import worker from "./worker.mjs";
+import worker, { HostSilence } from "./worker.mjs";
 import { verifyStoredBatch } from "./heartbeat-observer.mjs";
 import { classify } from "./login-observer.mjs";
 
@@ -278,4 +278,86 @@ test("host batches are retained and never queued for the SSH observers", async (
   assert.equal(await send(...Object.entries(HOST).map(([type, fields]) => host(type, fields))), 204);
   assert.equal(bucket.objects.size, 1);
   assert.equal(sent.length, 0);
+});
+
+function alerting(vars = {}, status = 202) {
+  const { bucket, env } = setup();
+  const calls = [], armed = [], pending = [];
+  Object.assign(env, {
+    NOTIFY_ALERTS: "true", NOTIFY_CALLER_TOKEN: "t".repeat(48),
+    NOTIFY: { fetch: async (url, init) => { calls.push({ url, ...init, alert: JSON.parse(init.body) }); return new Response(null, { status }); } },
+    SILENCE: { idFromName: name => name, get: () => ({ fetch: async () => armed.push(true) }) }
+  }, vars);
+  const send = async (...events) => {
+    const response = await worker.fetch(new Request(url, { method: "POST",
+      headers: { "content-type": "application/x-ndjson", authorization: "Bearer " + TOKEN },
+      body: events.map(x => JSON.stringify(x)).join("\n") }), env, { waitUntil: p => pending.push(p) });
+    await Promise.all(pending);
+    return response.status;
+  };
+  return { bucket, env, calls, armed, pending, send };
+}
+const NOISY = [fixture(), host("crowdsec_alert", HOST.crowdsec_alert),
+  host("falco_alert", { ...HOST.falco_alert, priority: "notice" })];
+
+test("alerts are off unless explicitly enabled", async () => {
+  for (const value of [undefined, "false", "TRUE"]) {
+    const { calls, armed, pending, send } = alerting({ NOTIFY_ALERTS: value });
+    assert.equal(await send(fixture({ event_type: "ssh_auth_success" }), fixture({ event_type: "heartbeat", observed_ip: "" })), 204);
+    assert.deepEqual([calls.length, armed.length, pending.length], [0, 0, 0]);
+  }
+});
+
+test("sensitive events are grouped by kind, without their content", async () => {
+  const { calls, armed, send } = alerting();
+  assert.equal(await send(
+    fixture({ event_type: "ssh_auth_success" }), fixture({ event_type: "ssh_auth_success_password" }),
+    host("auditd_change", { ...HOST.auditd_change, count: 4 }), host("auditd_tamper", HOST.auditd_tamper),
+    host("falco_alert", HOST.falco_alert), ...NOISY), 204);
+  assert.deepEqual(calls.map(c => [c.alert.code, c.alert.severity, c.alert.summary.split(" ")[0]]), [
+    ["host.ssh_success", "warning", "2"], ["host.change", "warning", "4"],
+    ["host.tamper", "critical", String(HOST.auditd_tamper.count)], ["host.falco", "critical", String(HOST.falco_alert.count)]
+  ]);
+  for (const call of calls) {
+    assert.equal(call.method, "POST");
+    assert.equal(new URL(call.url).pathname, "/v1/alerts");
+    assert.match(call.alert.dedup_key, /^[A-Za-z0-9_.:@-]{1,160}$/);
+    assert.match(call.alert.code, /^[a-z][a-z0-9_.:-]{0,63}$/);
+    assert.equal(call.headers["x-request-id"], call.alert.dedup_key);
+    assert.doesNotMatch(call.body, /192\.0\.2|203\.0\.113|trigenys_|ssh-bf/);
+  }
+  assert.equal(armed.length, 0);
+});
+
+test("quiet batches send nothing and a heartbeat only arms the silence watch", async () => {
+  const { calls, armed, send } = alerting();
+  assert.equal(await send(...NOISY), 204);
+  assert.equal(await send(fixture({ event_type: "heartbeat", observed_ip: "" })), 204);
+  assert.deepEqual([calls.length, armed.length], [0, 1]);
+});
+
+test("a Notify or watch failure never changes the reply and logs fixed text only", async t => {
+  const logged = t.mock.method(console, "error", () => {});
+  const broken = () => { throw Error("secret detail"); };
+  const { bucket, send } = alerting({ NOTIFY: { fetch: broken }, SILENCE: { idFromName: broken } });
+  assert.equal(await send(fixture({ event_type: "ssh_auth_success" }), fixture({ event_type: "heartbeat", observed_ip: "" })), 204);
+  assert.equal(bucket.objects.size, 1);
+  assert.deepEqual(logged.mock.calls.map(c => c.arguments), [["silence watch not armed"], ["alert not delivered"]]);
+});
+
+test("silence alarm: armed ten minutes ahead, repeats hourly, retries a refusal in a minute", async t => {
+  t.mock.method(console, "error", () => {});
+  t.mock.timers.enable({ apis: ["Date"], now: 1000000 });
+  for (const [status, next] of [[202, 3600000], [200, 3600000], [503, 60000]]) {
+    const { env, calls } = alerting({}, status);
+    const alarms = [];
+    const watch = new HostSilence({ storage: { setAlarm: async at => alarms.push(at - Date.now()) } }, env);
+    await watch.fetch();
+    await watch.alarm();
+    assert.deepEqual(alarms, [600000, next]);
+    assert.equal(calls[0].alert.code, "host.silent");
+  }
+  const off = alerting({ NOTIFY_ALERTS: "false" });
+  await new HostSilence({ storage: { setAlarm: async () => assert.fail("armed") } }, off.env).alarm();
+  assert.equal(off.calls.length, 0);
 });
