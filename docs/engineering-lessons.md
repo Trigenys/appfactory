@@ -231,6 +231,16 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 
 **Prevention:** `worker.test.mjs` compares the sorted types with the types the observers really act on, so a new alert type cannot be forgotten. General rule: an attacker must not control the volume of a metered alert path.
 
+### Ownership state written before the helper that reads it, 2026-12-31
+
+**What happened:** in the new in-place upgrade of the owned audit rules, a test that interrupts each write showed an installation that neither the upgrade nor the revert could finish.
+
+**Root cause:** the new state was written first, so the still installed previous helper no longer recognized it.
+
+**Resolution:** the helper that verifies the state is replaced before the state. Found by the test, never on a host.
+
+**Prevention:** `test_auditd_owned_rules.py` interrupts the upgrade at each write and requires both completion and revert. For any owned upgrade, install the reader before the data it checks.
+
 ## 2026-12-31 — Falco host lab: a ceiling copied from the container bench killed the native sensor
 
 **What happened:** the native unit was given the 512 MiB limit of the container syscall bench. On the hosted VM the OOM killer stopped it while the probe was loading, although it uses about 50 MiB afterwards (peak 550 MiB). The activation check caught it; nothing was installed on a server.

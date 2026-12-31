@@ -270,3 +270,287 @@ assert_eq!(.event_id, sha2("synthetic-new-8", variant: "SHA-256"))
 assert!(!exists(.message))
 assert_eq!(length(object!(.)), 5)
 '''
+
+# Host events: realistic record layouts, synthetic values.
+
+[[tests]]
+name = "keyed audit record keeps numbers only"
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-1"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "audit"
+_AUDIT_TYPE = "1300"
+message = '''SYSCALL arch=c000003e syscall=257 success=yes exit=3 a0=ffffff9c a1=1 a2=441 a3=1b6 items=2 ppid=1200 pid=1201 auid=1000 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=3 comm="SYNTHETIC_CMD" exe="/usr/sbin/SYNTHETIC_EXE" subj=unconfined key="trigenys_identity"'''
+[[tests.outputs]]
+extract_from = "host_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "auditd_change")
+assert_eq!(.rule_key, "trigenys_identity")
+assert_eq!(.result, "success")
+assert_eq!(.uid, 0)
+assert_eq!(.auid, 1000)
+assert_eq!(.count, 1)
+assert_eq!(.event_id, sha2("h-1", variant: "SHA-256"))
+assert_eq!(length(object!(.)), 9)
+assert!(!contains(encode_json(.), "SYNTHETIC"))
+'''
+
+[[tests]]
+name = "failed access with unset login uid and unknown key"
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-2"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "audit"
+_AUDIT_TYPE = "1300"
+message = '''SYSCALL arch=c000003e syscall=257 success=no exit=3 a0=ffffff9c a1=1 a2=441 a3=1b6 items=2 ppid=1200 pid=1201 auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=3 comm="SYNTHETIC_CMD" exe="/usr/sbin/SYNTHETIC_EXE" subj=unconfined key="trigenys_future"'''
+[[tests.outputs]]
+extract_from = "host_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.rule_key, "trigenys_other")
+assert_eq!(.result, "failed")
+assert_eq!(.auid, -1)
+assert_eq!(.uid, 0)
+'''
+
+[[tests]]
+name = "removed watch is reported as tampering"
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-3"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "audit"
+_AUDIT_TYPE = "1305"
+message = '''CONFIG_CHANGE auid=1000 ses=3 subj=unconfined op=remove_rule key="trigenys_identity" list=4 res=1'''
+[[tests.outputs]]
+extract_from = "host_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "auditd_tamper")
+assert_eq!(.action, "rule_removed")
+assert_eq!(.result, "success")
+assert_eq!(.auid, 1000)
+assert_eq!(length(object!(.)), 8)
+'''
+
+[[tests]]
+name = "disabled audit is reported"
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-4"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "audit"
+_AUDIT_TYPE = "1305"
+message = '''CONFIG_CHANGE op=set audit_enabled=0 old=1 auid=1000 ses=3 subj=unconfined res=1'''
+[[tests.outputs]]
+extract_from = "host_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.action, "audit_disabled")
+'''
+
+[[tests]]
+name = "stopped audit daemon is reported"
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-5"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "audit"
+_AUDIT_TYPE = "1305"
+message = '''CONFIG_CHANGE op=set audit_pid=0 old=812 auid=4294967295 ses=4294967295 subj=unconfined res=1'''
+[[tests.outputs]]
+extract_from = "host_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.action, "auditd_stopped")
+assert_eq!(.auid, -1)
+'''
+
+[[tests]]
+name = "other audit records are not exported"
+no_outputs_from = ["host_allowlist"]
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-6"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "audit"
+_AUDIT_TYPE = "1305"
+message = '''CONFIG_CHANGE auid=1000 ses=3 subj=unconfined op=updated_rules path="/etc/passwd" key="trigenys_identity" list=4 res=1'''
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-7"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "audit"
+_AUDIT_TYPE = "1300"
+message = '''SYSCALL arch=c000003e syscall=257 success=yes exit=3 a0=ffffff9c a1=1 a2=441 a3=1b6 items=2 ppid=1200 pid=1201 auid=1000 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=3 comm="SYNTHETIC_CMD" exe="/usr/sbin/SYNTHETIC_EXE" subj=unconfined key="local_rule"'''
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-8"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "audit"
+_AUDIT_TYPE = "1130"
+message = '''SERVICE_START pid=1 uid=0 auid=4294967295 msg='unit=cron key="trigenys_identity"''''
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-9"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "ssh.service"
+message = '''SYSCALL arch=c000003e syscall=257 success=yes exit=3 a0=ffffff9c a1=1 a2=441 a3=1b6 items=2 ppid=1200 pid=1201 auid=1000 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=3 comm="SYNTHETIC_CMD" exe="/usr/sbin/SYNTHETIC_EXE" subj=unconfined key="trigenys_identity"'''
+
+[[tests]]
+name = "CrowdSec 1.4.6 overflow line"
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-10"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "crowdsec.service"
+message = '''time="31-12-2026 11:35:00" level=info msg="Ip 203.0.113.5 performed 'crowdsecurity/ssh-bf' (6 events over 0s) at 2026-12-31 11:34:59 +0000 UTC"'''
+[[tests.outputs]]
+extract_from = "host_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "crowdsec_alert")
+assert_eq!(.scenario, "crowdsecurity/ssh-bf")
+assert_eq!(.observed_ip, "203.0.113.5")
+assert_eq!(.count, 1)
+assert_eq!(length(object!(.)), 7)
+'''
+
+[[tests]]
+name = "other CrowdSec lines are not exported"
+no_outputs_from = ["host_allowlist"]
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-11"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "crowdsec.service"
+message = '''time="31-12-2026 11:35:00" level=info msg="(synthetic/crowdsec) crowdsecurity/ssh-bf by ip 203.0.113.5 : 4h ban on Ip 203.0.113.5"'''
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-12"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "crowdsec.service"
+message = '''time="31-12-2026 11:35:00" level=warning msg="x Ip 203.0.113.5 performed 'a/b' (6 events over 0s)"'''
+
+[[tests]]
+name = "Falco alert keeps rule and priority only"
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-13"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "falco-modern-bpf.service"
+message = '''{"priority":"Warning","rule":"Terminal shell in container","source":"syscall","tags":["shell"],"time":"2026-01-01T00:00:00Z","output_fields":{"user.name":"SYNTHETIC_USER","proc.cmdline":"SYNTHETIC_CMD"}}'''
+[[tests.outputs]]
+extract_from = "host_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.event_type, "falco_alert")
+assert_eq!(.rule, "Terminal shell in container")
+assert_eq!(.priority, "warning")
+assert_eq!(length(object!(.)), 7)
+assert!(!contains(encode_json(.), "SYNTHETIC"))
+'''
+
+[[tests]]
+name = "Falco metrics and plain log lines are not exported"
+no_outputs_from = ["host_allowlist"]
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-14"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "falco-modern-bpf.service"
+message = '''{"priority":"Informational","rule":"Falco internal: metrics snapshot"}'''
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-15"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "falco-modern-bpf.service"
+message = '''Fri Jan  1 00:00:00 2026: Falco initialized'''
+
+[[tests]]
+name = "a burst is one counted event"
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-16"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "audit"
+_AUDIT_TYPE = "1300"
+message = '''SYSCALL arch=c000003e syscall=257 success=yes exit=3 a0=ffffff9c a1=1 a2=441 a3=1b6 items=2 ppid=1200 pid=1201 auid=1000 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=3 comm="SYNTHETIC_CMD" exe="/usr/sbin/SYNTHETIC_EXE" subj=unconfined key="trigenys_identity"'''
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-17"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "audit"
+_AUDIT_TYPE = "1300"
+message = '''SYSCALL arch=c000003e syscall=257 success=yes exit=3 a0=ffffff9c a1=1 a2=441 a3=1b6 items=2 ppid=1200 pid=1201 auid=1000 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=3 comm="SYNTHETIC_CMD" exe="/usr/sbin/SYNTHETIC_EXE" subj=unconfined key="trigenys_identity"'''
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "h-18"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "audit"
+_AUDIT_TYPE = "1300"
+message = '''SYSCALL arch=c000003e syscall=257 success=yes exit=3 a0=ffffff9c a1=1 a2=441 a3=1b6 items=2 ppid=1200 pid=1201 auid=1000 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=3 comm="SYNTHETIC_CMD" exe="/usr/sbin/SYNTHETIC_EXE" subj=unconfined key="trigenys_identity"'''
+[[tests.outputs]]
+extract_from = "host_grouped"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.count, 3)
+assert_eq!(.uid, 0)
+assert_eq!(.auid, 1000)
+assert_eq!(.event_id, sha2("h-16", variant: "SHA-256"))
+assert_eq!(length(object!(.)), 9)
+'''

@@ -3,11 +3,22 @@ const MAX_BYTES = 131072;
 const MAX_EVENTS = 100;
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const HEX = /^[a-f0-9]{64}$/;
-const TYPES = new Set(["ssh_auth_success", "ssh_auth_success_password", "ssh_auth_success_interactive", "ssh_auth_failure", "ssh_other", "heartbeat"]);
+const SSH_TYPES = ["ssh_auth_success", "ssh_auth_success_password", "ssh_auth_success_interactive", "ssh_auth_failure", "ssh_other", "heartbeat"];
 // Only these need an observer. Other batches, such as refused logins, are retained without any queue operation.
 const OBSERVED = new Set(["heartbeat", "ssh_auth_success_password", "ssh_auth_success_interactive"]);
 const SEND_ATTEMPTS = 3;
-const FIELDS = ["source_id", "source_timestamp", "event_id", "event_type", "observed_ip"];
+const FIELDS = ["source_id", "source_timestamp", "event_id", "event_type"];
+// Closed vocabularies. A new value is added here, and the Worker deployed, before any sender emits it.
+const RULE_KEYS = new Set(["identity", "privilege", "ssh", "authkeys", "persistence", "preload", "profile",
+  "modules", "binaries", "audit", "other"].map(key => "trigenys_" + key));
+const TAMPER = new Set(["rule_removed", "audit_disabled", "auditd_stopped"]);
+const PRIORITIES = new Set(["emergency", "alert", "critical", "error", "warning", "notice", "informational", "debug"]);
+const SCENARIO = /^[A-Za-z0-9_.-]{1,64}(?:\/[A-Za-z0-9_.-]{1,64})?$/;
+const FALCO_RULE = /^[A-Za-z0-9][A-Za-z0-9 _.,:()\/-]{0,127}$/;
+const count = value => Number.isSafeInteger(value) && value >= 1 && value <= 1000000;
+const account = value => Number.isSafeInteger(value) && value >= -1 && value < 4294967295; // -1: unset
+const result = value => value === "success" || value === "failed";
+const text = pattern => value => typeof value === "string" && pattern.test(value);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const reply = (status) => new Response(null, { status, headers: { "Cache-Control": "no-store" } });
@@ -33,21 +44,33 @@ function validIp(ip) {
   catch { return false; }
 }
 
+// Fields after the four common ones, in stored order. SSH records keep their original five-field bytes.
+const SHAPES = new Map([
+  ...SSH_TYPES.map(type => [type, {
+    observed_ip: ip => validIp(ip) && (ip === "" || (type !== "heartbeat" && type !== "ssh_other"))
+  }]),
+  ["auditd_change", { rule_key: value => RULE_KEYS.has(value), result, uid: account, auid: account, count }],
+  ["auditd_tamper", { action: value => TAMPER.has(value), result, auid: account, count }],
+  ["crowdsec_alert", { scenario: text(SCENARIO), observed_ip: validIp, count }],
+  ["falco_alert", { rule: text(FALCO_RULE), priority: value => PRIORITIES.has(value), count }]
+]);
+
 function event(value, source) {
-  if (!value || typeof value !== "object" || Array.isArray(value) ||
-      Object.keys(value).length !== FIELDS.length ||
-      !FIELDS.every(k => Object.hasOwn(value, k))) throw new Error("schema");
-  const { source_id, source_timestamp, event_id, event_type, observed_ip } = value;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("schema");
+  const { source_id, source_timestamp, event_id, event_type } = value;
+  const shape = SHAPES.get(event_type);
+  if (!shape) throw new Error("schema");
+  const fields = [...FIELDS, ...Object.keys(shape)];
+  if (Object.keys(value).length !== fields.length || !fields.every(k => Object.hasOwn(value, k))) throw new Error("schema");
   if (source_id !== source || typeof source_timestamp !== "string" ||
       !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(source_timestamp) ||
       !Number.isFinite(Date.parse(source_timestamp)) ||
       typeof event_id !== "string" || !HEX.test(event_id) ||
-      !TYPES.has(event_type) || !validIp(observed_ip) ||
-      ((event_type === "heartbeat" || event_type === "ssh_other") && observed_ip !== "")) {
+      !Object.entries(shape).every(([name, valid]) => valid(value[name]))) {
     throw new Error("schema");
   }
   // Fixed keys and order; never persist untrusted raw request JSON.
-  return { source_id: source, source_timestamp, event_id, event_type, observed_ip };
+  return Object.fromEntries(fields.map(name => [name, value[name]]));
 }
 
 async function boundedBody(request) {
@@ -137,7 +160,11 @@ export default {
         !["", "identity"].includes((request.headers.get("content-encoding") ?? "").toLowerCase())) return reply(415);
     let batch;
     try { batch = canonicalBatch(await boundedBody(request), env.SECOPS_SOURCE_ID); }
-    catch (error) { return reply(error instanceof RangeError ? 413 : 400); }
+    catch (error) {
+      // A sender ahead of this Worker must be visible to the operator: fixed text, no content.
+      console.error("authenticated batch rejected");
+      return reply(error instanceof RangeError ? 413 : 400);
+    }
     const { body, observed } = batch;
     const checksum = await digest(body);
     const key = "evidence/v1/" + env.SECOPS_SOURCE_ID + "/" + hex(checksum) + ".jsonl";

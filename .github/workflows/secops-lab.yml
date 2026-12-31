@@ -74,11 +74,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [normal, interrupted]
+        scenario: [normal, interrupted, upgrade]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Exercise exact Auditd operator playbooks on disposable hosted VM
         run: bash infrastructure/ansible/lab/auditd-vm/run-auditd-vm.sh '${{ matrix.scenario }}'
   mtls:
@@ -139,17 +143,28 @@ jobs:
   vector-evidence:
     name: Lab / Vector evidence config and transforms
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Validate candidate with pinned upstream executable
         run: |
           image='timberio/vector:0.64.0-debian@sha256:7082f74b3b403057f75fdde4233a61e91c665b3c94106cd1792b86c2a5042a63'
           docker pull --platform linux/amd64 "$image"
           python3 -m unittest discover -s infrastructure/ansible/evidence/vector/diagnostics -v
           bash infrastructure/ansible/evidence/vector/validate-vector.sh "$image"
+      - name: End to end with real Vector, previous Worker and previous sender
+        run: |
+          image='timberio/vector:0.64.0-debian@sha256:7082f74b3b403057f75fdde4233a61e91c665b3c94106cd1792b86c2a5042a63'
+          # Last revision before host events: the schema running in production.
+          previous=1803fe748712f31c281cd481ec788e44e82fa6ce
+          dir=infrastructure/ansible/evidence/vector
+          git show "$previous:$dir/worker.mjs" > "$RUNNER_TEMP/previous-worker.mjs"
+          git show "$previous:$dir/sender.toml" > "$RUNNER_TEMP/previous-sender.toml"
+          bash "$dir/e2e/run-e2e.sh" "$image" "$RUNNER_TEMP/previous-worker.mjs"
+          bash "$dir/e2e/run-e2e.sh" "$image" '' "$RUNNER_TEMP/previous-sender.toml"
 
   worker-evidence:
     name: Lab / Worker R2 ingestion contract (offline)
