@@ -240,3 +240,9 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Resolution:** the helper that verifies the state is replaced before the state. Found by the test, never on a host.
 
 **Prevention:** `test_auditd_owned_rules.py` interrupts the upgrade at each write and requires both completion and revert. For any owned upgrade, install the reader before the data it checks.
+
+## 2026-12-31: the newest default is not what the target host can read
+
+**What happened:** the first broker tests refused every host. The `age-encryption` package generates a post-quantum identity by default, and the `age` shipped by Ubuntu 24.04 cannot read it.
+
+**Resolution and prevention:** the catalog accepts classic X25519 recipients only, `host-secrets.test.mjs` refuses a post-quantum one, and the `host-secrets-agent` CI job decrypts with the distribution's own `age`. General rule: for a format crossing two implementations, test with the consumer's real version, not only the producer's library.

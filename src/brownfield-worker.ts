@@ -1317,6 +1317,23 @@ export async function putSecret(
   }
 }
 
+export async function deleteSecret(
+  env: Env,
+  workerName: string,
+  name: string
+): Promise<void> {
+  assertCloudflareConfig(env);
+  try {
+    await cloudflareRequest<unknown>(
+      env,
+      `/accounts/${encodeURIComponent(env.CLOUDFLARE_ACCOUNT_ID)}/workers/scripts/${encodeURIComponent(workerName)}/secrets/${encodeURIComponent(name)}`,
+      { method: "DELETE" }
+    );
+  } catch (error) {
+    permissionError(error, "delete Worker secrets", ["Workers Scripts Edit"]);
+  }
+}
+
 function randomBytes(length: number): Uint8Array {
   const bytes = new Uint8Array(length);
   crypto.getRandomValues(bytes);

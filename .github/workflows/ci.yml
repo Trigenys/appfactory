@@ -135,6 +135,8 @@ jobs:
         run: npm run test:neon-provisioning
       - name: Validate lab secrets provisioning
         run: npm run test:lab-secrets
+      - name: Validate host secret delivery broker
+        run: npm run test:host-secrets
       - name: Validate TypeScript/Wrangler Worker runtime
         run: npm run test:typescript-worker-runtime
       - name: Validate reusable R2 provisioning
@@ -149,6 +151,25 @@ jobs:
         run: npm run test:worker-migration-gate
       - name: Validate Worker database readiness gate
         run: npm run test:worker-readiness-gate
+
+  host-secrets-agent:
+    needs: impact
+    if: needs.impact.outputs.core == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Install dependencies
+        run: npm install
+      - name: Validate the host agent against systemd, age and the broker
+        run: |
+          sudo apt-get update -qq
+          sudo env CI=true "$(command -v node)" test/host-secrets/e2e.mjs
 
   android-blueprint:
     needs: impact
