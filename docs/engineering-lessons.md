@@ -240,3 +240,31 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **Resolution:** the helper that verifies the state is replaced before the state. Found by the test, never on a host.
 
 **Prevention:** `test_auditd_owned_rules.py` interrupts the upgrade at each write and requires both completion and revert. For any owned upgrade, install the reader before the data it checks.
+
+### A backup job that reported success on a partial backup, 2026-12-31
+
+**What happened:** review of the host backup job, before any installation, found three silent gaps: only the container's default database was dumped, a symbolic link listed as a source was stored as a link, and a duplicate database label overwrote the first dump.
+
+**Root cause:** the restore drill only compared what had been configured, with one database and plain directories.
+
+**Resolution and prevention:** every database of a container is dumped, the two other cases are refused; the drill and the playbook check cover them. General rule: a backup test must include something the configuration did not name.
+
+## 2026-12-31 — Falco host lab: a ceiling copied from the container bench killed the native sensor
+
+**What happened:** the native unit was given the 512 MiB limit of the container syscall bench. On the hosted VM the OOM killer stopped it while the probe was loading, although it uses about 50 MiB afterwards (peak 550 MiB). The activation check caught it; nothing was installed on a server.
+
+**Root cause:** the bench loads a few synthetic rules without the packaged plugin and configuration, so its limit said nothing about the packaged service. The start-up peak itself is not explained.
+
+**Resolution:** 1 GiB ceiling; the host lab prints the cgroup peak and breakdown, and runs the real unit with the real limits.
+
+**Prevention:** `lab/falco-host/run-falco-host.sh` asserts the limits, `NRestarts=0` and an active sensor after load. General rule: a resource ceiling is measured on the unit that will run, including its start, not on a smaller rehearsal.
+
+**Near miss in the same work:** `! command` does not trip `set -e`, so negative assertions written that way would have passed silently. The lab uses an explicit `refute` helper.
+
+## 2026-12-31 — Excluding the CI workspace also excluded the runner installation
+
+**What happened:** neither the auditd rules nor the Falco rules watched the installation of a self-hosted runner (listener, service script, environment files, registration). A job could rewrite them and persist, or reach another runner sharing the account. Found in review, before any installation.
+
+**Root cause:** exclusions were expressed as "where the CI account may write", with no list of what the CI account must never change.
+
+**Prevention:** runners are declared (`falco_ci_runners`, `install` refuses an empty list); `lab/falco-host/runners.py` checks detections and the silence of normal jobs and of the real self-update script on the real runner package. General rule: for any broad exclusion, name the protected files inside it and test them.

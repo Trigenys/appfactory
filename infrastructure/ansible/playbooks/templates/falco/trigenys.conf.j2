@@ -1,0 +1,11 @@
+# Managed by playbooks/manage-falco.yml.
+[Service]
+# The package unit discards stdout; the JSON alerts must reach journald.
+StandardOutput=journal
+MemoryMax={{ falco_memory_max }}
+MemorySwapMax=0
+CPUQuota={{ falco_cpu_quota }}
+TasksMax=256
+# Modern eBPF (BPF, PERFMON, SYS_RESOURCE), /proc inspection (SYS_PTRACE,
+# DAC_READ_SEARCH). No SYS_ADMIN, no module loading, no DAC override.
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
