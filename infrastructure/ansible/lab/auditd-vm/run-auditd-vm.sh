@@ -323,6 +323,7 @@ if [[ $mode == upgrade ]]; then
   mkdir -p -m 700 -- "$HOME/.ssh"
   # Stand-in for a self-hosted runner: only its unit and directory are needed.
   sudo -n mkdir -p /opt/trg-ci-runner
+  sudo -n touch /opt/trg-ci-runner/runsvc.sh
   printf '[Service]\nWorkingDirectory=/opt/trg-ci-runner\n' |
     sudo -n tee /etc/systemd/system/actions.runner.trg-ci.service >/dev/null
   play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=upgrade
@@ -348,9 +349,12 @@ if [[ $mode == upgrade ]]; then
   # Written through a link elsewhere, which a path match on the opened name would miss.
   ln -s /opt/trg-ci-runner/runsvc.sh "$tmp/through"
   printf '# inert\n' | sudo -n tee "$tmp/through" >/dev/null
+  # The event names the link, so match the inode of the file that was really written.
+  inode=$(sudo -n stat -c %i /opt/trg-ci-runner/runsvc.sh)
   found=false
   for _ in $(seq 1 20); do
-    if sudo -n /usr/sbin/ausearch --input-logs -k trigenys_runner -f /opt/trg-ci-runner/runsvc.sh >"$tmp/event.log" 2>&1; then
+    if sudo -n /usr/sbin/ausearch --input-logs -k trigenys_runner >"$tmp/event.log" 2>&1 &&
+      grep -q "inode=$inode " "$tmp/event.log"; then
       found=true; break
     fi
     sleep 1
