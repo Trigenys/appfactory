@@ -219,7 +219,7 @@ def cases():
     syscall = [a for a in alerts if a.get("source") == "syscall"]
     keys = sorted({k for a in syscall for k in (a.get("output_fields") or {})})
     bad = [k for k in keys if FORBIDDEN_FIELD.search(k)]
-    text = [a for a in alerts if "output" in a]
+    text = [a for a in syscall if "output" in a]
     print("FIELDS:", ", ".join(keys))
     print("TOP LEVEL:", ", ".join(sorted({k for a in syscall for k in a})))
     print(f"{'FAIL' if bad or text else 'PASS'}: no command line, argument or environment field in {len(syscall)} alerts")

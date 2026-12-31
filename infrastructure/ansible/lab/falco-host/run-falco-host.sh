@@ -57,7 +57,6 @@ falco_apply_approved: true
 falco_console_verified: true
 falco_ci_user: ci-runner
 falco_metrics_interval: 15s
-falco_memory_max: 2G
 falco_extra_secret_files: [/srv/tg-lab/secret.conf]
 VARS
 
@@ -131,7 +130,7 @@ echo 'PASS: activation and replays converge'
 phase=limits
 pid=$(prop falco-modern-bpf.service MainPID)
 [[ $(awk '/^CapEff:/ {print $2}' "/proc/$pid/status") == 000000c001080004 ]]
-[[ $(prop falco-modern-bpf.service MemoryMax) == 2147483648 ]]
+[[ $(prop falco-modern-bpf.service MemoryMax) == 1073741824 ]]
 memory_report
 [[ $(prop falco-modern-bpf.service MemorySwapMax) == 0 ]]
 [[ $(prop falco-modern-bpf.service CPUQuotaPerSecUSec) == 1s ]]

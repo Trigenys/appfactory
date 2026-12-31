@@ -19,7 +19,8 @@
     falco_marker_dir: /var/lib/trigenys-falco
     falco_follower_mask: /etc/systemd/system/falcoctl-artifact-follow.service
     falco_dropin_dir: /etc/systemd/system/falco-modern-bpf.service.d
-    falco_memory_max: 512M
+    # Steady use is about 50 MiB; loading the probe peaks above 512 MiB.
+    falco_memory_max: 1G
     falco_cpu_quota: 100%
     falco_metrics_interval: 1h
     falco_ci_extra_write_dirs: []
