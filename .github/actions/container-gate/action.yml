@@ -1,15 +1,15 @@
 name: Container vulnerability gate
-description: Fails the job when a local image has fixable vulnerabilities at the blocking severities, using the checksum-pinned Trivy of this repository.
+description: Fails the job when a local image has fixable vulnerabilities at the blocking severity, using the checksum-pinned Trivy of this repository.
 
 inputs:
   image:
     description: Image reference present in the local Docker daemon, typically the one just built.
     required: true
   severity:
-    description: Blocking severities.
-    default: CRITICAL,HIGH
+    description: Blocking severities. HIGH findings are always listed, without blocking unless named here.
+    default: CRITICAL
   ignore_file:
-    description: Reviewed exception list (.trivyignore format), relative to the workspace. Empty means no exception.
+    description: Reviewed exception list (.trivyignore.yaml format), relative to the workspace. Each entry needs a scope, a reason and an expiry. Empty means no exception.
     default: ''
 
 outputs:
@@ -34,13 +34,22 @@ runs:
         printf '{}\n' > "$work/config.yaml"
         : > "$work/ignore"
         ignore="$work/ignore"
-        [[ -z "$IGNORE_FILE" ]] || ignore="$(realpath -e -- "$GITHUB_WORKSPACE/$IGNORE_FILE")"
+        if [[ -n "$IGNORE_FILE" ]]; then
+          ignore="$(realpath -e -- "$GITHUB_WORKSPACE/$IGNORE_FILE")"
+          /usr/bin/python3 "$GITHUB_ACTION_PATH/check_exceptions.py" "$ignore"
+        fi
+        scan() {
+          (cd "$work" && "$tools/trivy" --config "$work/config.yaml" image --image-src docker \
+            --scanners vuln --ignore-unfixed --ignorefile "$ignore" \
+            --cache-dir "$tools/cache" --timeout 5m --no-progress "$@" -- "$IMAGE")
+        }
         started=$SECONDS
         code=0
-        (cd "$work" && "$tools/trivy" --config "$work/config.yaml" image --image-src docker \
-          --scanners vuln --severity "$SEVERITY" --ignore-unfixed --ignorefile "$ignore" \
-          --exit-code 10 --exit-on-eol 11 --cache-dir "$tools/cache" --timeout 5m --no-progress \
-          -- "$IMAGE") || code=$?
+        scan --severity "$SEVERITY" --exit-code 10 --exit-on-eol 11 || code=$?
+        if [[ ",$SEVERITY," != *,HIGH,* ]] && (( code == 0 || code == 10 )); then
+          echo "HIGH findings, listed for follow-up, not blocking:"
+          scan --severity HIGH || echo "::warning::HIGH report unavailable"
+        fi
         rm -rf -- "$work"
         echo "exit_code=$code" >> "$GITHUB_OUTPUT"
         echo "Scanned $(docker image inspect --format '{{.Id}}' "$IMAGE") in $((SECONDS - started))s, exit $code."

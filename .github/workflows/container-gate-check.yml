@@ -44,8 +44,24 @@ jobs:
           OUTCOME: ${{ steps.outdated.outcome }}
           CODE: ${{ steps.outdated.outputs.exit_code }}
         run: test "$OUTCOME" = failure && test "$CODE" = 10
-      - name: Current database image, report only
+      - name: Exceptions without scope, reason or a near expiry are refused
+        run: |
+          set -euo pipefail
+          check() { /usr/bin/python3 .github/actions/container-gate/check_exceptions.py "$1"; }
+          near="$(date -u -d '+30 days' +%F)"
+          far="$(date -u -d '+200 days' +%F)"
+          write() { printf 'vulnerabilities:\n  - {id: CVE-0000-0001%s}\n' "$1" > case.yaml; }
+          write ", paths: [bin/x], statement: why, expired_at: $near"; check case.yaml
+          for entry in ", statement: why, expired_at: $near" ", paths: [bin/x], expired_at: $near" \
+                       ", paths: [bin/x], statement: why" ", paths: [bin/x], statement: why, expired_at: $far"; do
+            write "$entry"
+            if check case.yaml; then echo "accepted: $entry"; exit 1; fi
+          done
+          printf 'secrets: [{id: anything}]\n' > case.yaml
+          if check case.yaml; then echo "accepted another section"; exit 1; fi
+      - name: Current database image with its documented exception, report only
         continue-on-error: true
         uses: ./.github/actions/container-gate
         with:
           image: postgres:16-alpine
+          ignore_file: .github/actions/container-gate/example.trivyignore.yaml

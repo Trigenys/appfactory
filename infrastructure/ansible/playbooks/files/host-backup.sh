@@ -38,12 +38,19 @@ dump_database() { # label source directory
   [[ "$label" =~ ^[a-z0-9_-]+$ ]] || die "invalid database label"
   case "$origin" in
     docker:*)
-      local box="${origin#docker:}"
+      local box="${origin#docker:}" databases db
+      # Every database of the cluster: one created later must not be left out.
       # shellcheck disable=SC2016 # expanded inside the database container
-      docker exec "$box" sh -c 'exec pg_dump --format=custom -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"' >"$out/$label.dump"
+      databases="$(docker exec "$box" sh -c 'exec psql -XAtq -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate"')"
+      [[ -n "$databases" ]] || die "no database found in $label"
+      while IFS= read -r db; do
+        [[ "$db" =~ ^[A-Za-z0-9_.-]+$ ]] || die "unsupported database name in $label"
+        # shellcheck disable=SC2016
+        docker exec "$box" sh -c 'exec pg_dump --format=custom -U "${POSTGRES_USER:-postgres}" -d "$1"' sh "$db" >"$out/$label.$db.dump"
+        docker exec -i "$box" pg_restore --list <"$out/$label.$db.dump" >/dev/null
+      done <<<"$databases"
       # shellcheck disable=SC2016
       docker exec "$box" sh -c 'exec pg_dumpall --globals-only -U "${POSTGRES_USER:-postgres}"' >"$out/$label.globals.sql"
-      docker exec -i "$box" pg_restore --list <"$out/$label.dump" >/dev/null
       ;;
     local:*)
       runuser -u postgres -- pg_dump --format=custom -d "${origin#local:}" >"$out/$label.dump"
@@ -61,6 +68,13 @@ backup() {
   (( ${#BACKUP_PATHS[@]} + ${#BACKUP_DATABASES[@]} > 0 )) || die "nothing to back up"
   for path in "${BACKUP_PATHS[@]}"; do
     [[ -e "$path" ]] || die "listed path does not exist: $path"
+    # restic would store the link itself and report success.
+    [[ ! -L "$path" ]] || die "listed path is a symbolic link, list its target: $path"
+  done
+  local -A labels=()
+  for entry in "${BACKUP_DATABASES[@]}"; do
+    [[ -z "${labels[${entry%%=*}]:-}" ]] || die "duplicate database label: ${entry%%=*}"
+    labels[${entry%%=*}]=1
   done
 
   rm -rf -- "$stage"
@@ -76,8 +90,11 @@ backup() {
   if [[ "$BACKUP_REPOSITORY" == *'{month}'* ]] && ! restic cat config >/dev/null 2>&1; then
     restic init >/dev/null
   fi
+  # A killed run leaves a lock that would block every later check. Only stale locks are removed.
+  restic unlock >/dev/null
   restic backup --quiet --tag host-backup -- "${BACKUP_PATHS[@]}" "$stage"
-  restic check --quiet
+  # Structure, plus a random part of the stored data actually read back and decrypted.
+  restic check --quiet --read-data-subset=5%
   date -u +%Y-%m-%dT%H:%M:%SZ >"$BACKUP_STATE_DIR/last-success"
 }
 

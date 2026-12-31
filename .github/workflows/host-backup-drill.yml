@@ -60,7 +60,8 @@ jobs:
           set -euo pipefail
           docker run -d --name drill-pg --memory 512m -e POSTGRES_PASSWORD="$(openssl rand -hex 16)" postgres:16-alpine >/dev/null
           timeout 60 sh -c 'until docker exec drill-pg pg_isready -q -h 127.0.0.1; do sleep 1; done'
-          docker exec drill-pg psql -q -U postgres -c 'CREATE TABLE probe AS SELECT generate_series(1,1000) AS id'
+          docker exec drill-pg psql -q -U postgres -c 'CREATE DATABASE later'
+          docker exec drill-pg psql -q -U postgres -d later -c 'CREATE TABLE probe AS SELECT generate_series(1,1000) AS id'
           sudo mkdir -m 700 /etc/drill
           openssl rand -base64 32 | sudo tee /etc/drill/password >/dev/null
           sudo chmod 600 /etc/drill/password
@@ -71,6 +72,6 @@ jobs:
           sudo systemctl start trigenys-backup.service
           sudo test -s /var/lib/trigenys-backup/last-success
           sudo /usr/local/sbin/trigenys-host-backup /etc/trigenys-backup/backup.conf restore /var/drill-restored >/dev/null
-          sudo cat /var/drill-restored/var/lib/trigenys-backup/stage/probe.dump \
+          sudo cat /var/drill-restored/var/lib/trigenys-backup/stage/probe.later.dump \
             | docker exec -i drill-pg sh -c 'createdb -U postgres again && pg_restore -U postgres -d again --exit-on-error'
           test "$(docker exec drill-pg psql -qAt -U postgres -d again -c 'SELECT sum(id) FROM probe')" = 500500

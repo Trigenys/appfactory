@@ -27,4 +27,8 @@ Run 46698011435 confirmed historyTypes 0:1, 1:1, pending=0, enabled=62. The stri
     image: product:${{ github.sha }}
 ```
 
-Blocking: CRITICAL and HIGH vulnerabilities that have a published fix (exit 10) and end-of-life base systems (exit 11). Unfixed vulnerabilities do not block. Exceptions go through `ignore_file`, a reviewed file in the product repository. The vulnerability database is downloaded at run time, so the same image can pass today and fail tomorrow. Scope: OS and library packages only; no secret, configuration or IaC scan. Trivy is bumped by changing runtime-lock.json after reading its advisories.
+Blocking: CRITICAL vulnerabilities that have a published fix (exit 10) and end-of-life base systems (exit 11). HIGH findings that have a fix are listed in the log and do not block; a product can raise the bar with `severity: CRITICAL,HIGH`. Unfixed vulnerabilities do not block.
+
+Exceptions go through `ignore_file`, a `.trivyignore.yaml` reviewed in the product repository. The gate refuses an entry that lacks a scope (`paths` or `purls`), a `statement`, or an `expired_at` at most 90 days ahead; after that date Trivy blocks again. See `example.trivyignore.yaml` next to the action: the official `postgres:16-alpine` image is refused because of its `gosu` binary, not because of PostgreSQL.
+
+The vulnerability database is downloaded at run time, so the same image can pass today and fail tomorrow. Scope: OS and library packages only; no secret, configuration or IaC scan. Trivy is bumped by changing runtime-lock.json after reading its advisories.

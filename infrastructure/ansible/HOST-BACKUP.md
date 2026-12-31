@@ -9,8 +9,11 @@ backup_databases: ["shop=docker:shop-db", "crm=local:crm"]
 backup_paths: ["/srv/shop/uploads", "/etc/caddy", "/srv/shop/compose.yaml"]
 ```
 
-- Databases go through `pg_dump` (custom format, validated with `pg_restore --list`) and `pg_dumpall --globals-only`. Never list a live database directory in `backup_paths`: a file copy of a running database is not consistent. Other engines (including SQLite) need their own dump first.
+- Databases go through `pg_dump` (custom format, validated with `pg_restore --list`) and `pg_dumpall --globals-only`. A `docker:` source dumps every database of the container (`<label>.<database>.dump`); a `local:` source dumps the one named (`<label>.dump`). Never list a live database directory in `backup_paths`: a file copy of a running database is not consistent. Other engines (including SQLite) need their own dump first.
 - Dumps are staged in `/var/lib/trigenys-backup/stage`, removed after the run. Keep free disk space at least equal to the largest dumps.
+- A listed path that is a symbolic link is refused: restic would keep the link, not its content.
+- Each run ends with `restic check --read-data-subset=5%`. This is not a restore: the quarterly restore stays required.
+- A run that could not read a source fails, but restic still keeps the partial snapshot: restore one dated no later than `last-success`.
 - The job writes `last-success`. Nothing alerts yet when it gets old: host monitoring must watch it.
 - The program never runs `forget` or `prune`.
 
@@ -32,6 +35,10 @@ restic: client-side encryption, deduplication, native S3 and REST back ends, pac
 | Not locked | `<month>/locks/` (restic must delete its own lock files) |
 | Purge | lifecycle rule deleting objects after 100 days; no `prune` |
 
+**The lifecycle rule deletes by age whether or not new backups arrive**: if the job stops, everything is gone 100 days later. Do not enable it before an alert on a stale backup exists.
+
+Purging through an append-only endpoint has its own trap: a compromised host can add snapshots, so a count-based policy (`--keep-last`, `--keep-daily`) can be made to delete the real ones. Use `forget --keep-within <duration>` and look at the snapshot list first ([restic documentation](https://restic.readthedocs.io/en/stable/060_forget.html#security-considerations-in-append-only-mode)).
+
 A snapshot then stays undeletable for at least 59 days. A bucket accepts 1,000 lock rules (5 per month). Lock and lifecycle rules are managed with an administrator credential that never reaches the host. A compromised host can still add objects (storage cost) and read its own backups. This layout has not been exercised against a real bucket.
 
 ## Repository password
@@ -50,7 +57,7 @@ On the replacement host, install with `backup_enabled: false`, provision the sec
 
 ```bash
 sudo /usr/local/sbin/trigenys-host-backup /etc/trigenys-backup/backup.conf restore /var/restore [snapshot]
-pg_restore --exit-on-error -d <new empty database> /var/restore/var/lib/trigenys-backup/stage/<label>.dump
+pg_restore --exit-on-error -d <new empty database> /var/restore/var/lib/trigenys-backup/stage/<label>.<database>.dump
 ```
 
 Apply `<label>.globals.sql` first when roles are needed. Files are under `/var/restore/<original path>`. For a rotating repository, set `BACKUP_MONTH=YYYY-MM` to read an earlier month. After a compromise, pick a snapshot older than the intrusion.

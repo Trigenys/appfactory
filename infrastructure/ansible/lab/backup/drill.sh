@@ -70,6 +70,27 @@ bash "$program" backup.conf backup
 second_seconds="$(since "$start")"
 pass "backup (first ${backup_seconds}s, unchanged rerun ${second_seconds}s)"
 
+# Incomplete configurations are refused rather than reported as a success.
+ln -s "$data/config" linked
+sed "s|^BACKUP_PATHS=.*|BACKUP_PATHS=($work/linked)|" backup.conf >linked.conf
+bash "$program" linked.conf backup 2>/dev/null && fail "symbolic link accepted as a source"
+sed "s|^BACKUP_DATABASES=.*|BACKUP_DATABASES=(shop=local:shop shop=local:postgres)|" backup.conf >duplicate.conf
+bash "$program" duplicate.conf backup 2>/dev/null && fail "duplicate database label accepted"
+pass "symbolic link and duplicate label refused"
+
+# A killed run leaves its lock behind; the next run must not stay blocked.
+mkfifo feed
+restic -r "$repo" backup --quiet --stdin <feed >/dev/null 2>&1 &
+killed=$!
+exec 8>feed
+for _ in $(seq 1 100); do [[ -n "$(find repo/host/locks -type f)" ]] && break; sleep 0.1; done
+[[ -n "$(find repo/host/locks -type f)" ]] || fail "no lock to leave behind"
+kill -9 "$killed"
+wait "$killed" 2>/dev/null || true
+exec 8>&-
+bash "$program" backup.conf backup
+pass "backup verified after a killed run"
+
 # The writer identity can neither forget nor prune history.
 count() { restic -r "$repo" snapshots --json | grep -o '"short_id"' | wc -l; }
 kept="$(count)"
