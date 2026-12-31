@@ -1,0 +1,140 @@
+---
+# Installs the host backup job. The timer stays disabled unless backup_enabled
+# is true. Secret files are provisioned beforehand by the AppFactory secret path
+# and are only checked here, never written or read. See HOST-BACKUP.md.
+- name: Install the encrypted host backup job
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    backup_enabled: false
+    backup_repository: ""
+    backup_password_file: /etc/trigenys-backup/repository-password
+    backup_credentials_file: ""
+    backup_databases: []
+    backup_paths: []
+    backup_schedule: "*-*-* 02:30:00 UTC"
+  tasks:
+    - name: Require an explicit approval and a supported system
+      ansible.builtin.assert:
+        that:
+          - backup_install_approved | default(false) | bool
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+          - backup_repository is not search('://[^/]*@')
+        fail_msg: Approval, Ubuntu 24.04 and a repository URL without embedded credentials are required.
+
+    - name: Require a complete configuration before enabling
+      ansible.builtin.assert:
+        that:
+          - backup_repository | length > 0
+          - (backup_paths | length) + (backup_databases | length) > 0
+        fail_msg: Set backup_repository and at least one path or database before enabling.
+      when: backup_enabled | bool
+
+    - name: Inspect the pre-provisioned secret files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        get_checksum: false
+      loop: "{{ [backup_password_file, backup_credentials_file] | select | list }}"
+      register: backup_secret_files
+      when: backup_enabled | bool
+
+    - name: Require private secret files before enabling
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.size > 0
+          - item.stat.uid == 0
+          - item.stat.mode in ['0600', '0400']
+        fail_msg: A secret file is missing or is not a private root file.
+      loop: "{{ backup_secret_files.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: backup_enabled | bool
+
+    - name: Install restic from the Ubuntu archive
+      ansible.builtin.apt:
+        name: restic
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create the private configuration and state directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      loop:
+        - /etc/trigenys-backup
+        - /var/lib/trigenys-backup
+
+    - name: Install the backup program
+      ansible.builtin.copy:
+        src: host-backup.sh
+        dest: /usr/local/sbin/trigenys-host-backup
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Write the backup configuration (no secret value)
+      ansible.builtin.copy:
+        dest: /etc/trigenys-backup/backup.conf
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          BACKUP_REPOSITORY={{ backup_repository | quote }}
+          BACKUP_PASSWORD_FILE={{ backup_password_file | quote }}
+          BACKUP_CREDENTIALS_FILE={{ backup_credentials_file | quote }}
+          BACKUP_STATE_DIR=/var/lib/trigenys-backup
+          BACKUP_DATABASES=({% for entry in backup_databases %}{{ entry | quote }} {% endfor %})
+          BACKUP_PATHS=({% for entry in backup_paths %}{{ entry | quote }} {% endfor %})
+
+    - name: Install the service and timer units
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: trigenys-backup.service
+          content: |
+            [Unit]
+            Description=Encrypted host backup
+            Wants=network-online.target
+            After=network-online.target docker.service postgresql.service
+
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/sbin/trigenys-host-backup /etc/trigenys-backup/backup.conf backup
+            Nice=10
+            IOSchedulingClass=idle
+            CPUQuota=100%
+            MemoryMax=1G
+            TimeoutStartSec=2h
+        - name: trigenys-backup.timer
+          content: |
+            [Unit]
+            Description=Daily encrypted host backup
+
+            [Timer]
+            OnCalendar={{ backup_schedule }}
+            RandomizedDelaySec=15min
+            Persistent=true
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Apply the requested timer state
+      ansible.builtin.systemd_service:
+        name: trigenys-backup.timer
+        enabled: "{{ backup_enabled | bool }}"
+        state: "{{ (backup_enabled | bool) | ternary('started', 'stopped') }}"
+        daemon_reload: true
+      when: not ansible_check_mode
