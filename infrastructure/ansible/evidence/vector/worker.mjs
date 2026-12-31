@@ -1,4 +1,6 @@
 // SEC-04 ingestion only. No public read/list/delete, no real account configuration.
+import {HostAlerts} from "./host-alerts.mjs";
+export {HostAlerts};
 const MAX_BYTES = 131072;
 const MAX_EVENTS = 100;
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -7,10 +9,20 @@ const SSH_TYPES = ["ssh_auth_success", "ssh_auth_success_password", "ssh_auth_su
 // Only these need an observer. Other batches, such as refused logins, are retained without any queue operation.
 const OBSERVED = new Set(["heartbeat", "ssh_auth_success_password", "ssh_auth_success_interactive"]);
 const SEND_ATTEMPTS = 3;
+// Optional direct alerts through Trigenys Notify (host-alerts.mjs), off unless NOTIFY_ALERTS is "true". Refused
+// logins are left out: CrowdSec reports the repeated ones.
+const QUIET_FALCO = new Set(["notice", "informational", "debug"]);
+function alertKind(e) {
+  if (e.event_type.startsWith("ssh_auth_success")) return "ssh_success";
+  if (e.event_type === "auditd_change") return "change";
+  if (e.event_type === "auditd_tamper") return "tamper";
+  if (e.event_type === "falco_alert" && !QUIET_FALCO.has(e.priority)) return "falco";
+  if (e.event_type === "crowdsec_alert") return "crowdsec";
+}
 const FIELDS = ["source_id", "source_timestamp", "event_id", "event_type"];
 // Closed vocabularies. A new value is added here, and the Worker deployed, before any sender emits it.
 const RULE_KEYS = new Set(["identity", "privilege", "ssh", "authkeys", "persistence", "preload", "profile",
-  "modules", "binaries", "audit", "other"].map(key => "trigenys_" + key));
+  "modules", "binaries", "runner", "audit", "other"].map(key => "trigenys_" + key));
 const TAMPER = new Set(["rule_removed", "audit_disabled", "auditd_stopped"]);
 const PRIORITIES = new Set(["emergency", "alert", "critical", "error", "warning", "notice", "informational", "debug"]);
 const SCENARIO = /^[A-Za-z0-9_.-]{1,64}(?:\/[A-Za-z0-9_.-]{1,64})?$/;
@@ -103,9 +115,16 @@ function canonicalBatch(body, source) {
   if (lines.at(-1) === "") lines.pop(); // Vector may terminate its last line.
   if (!lines.length || lines.length > MAX_EVENTS) throw new Error("batch");
   const events = lines.map(line => event(JSON.parse(line), source));
+  const alerts = {};
+  for (const e of events) {
+    const kind = alertKind(e);
+    if (kind) alerts[kind] = (alerts[kind] ?? 0) + (e.count ?? 1);
+  }
   return {
     body: encoder.encode(events.map(e => JSON.stringify(e)).join("\n") + "\n"),
-    observed: events.some(e => OBSERVED.has(e.event_type))
+    observed: events.some(e => OBSERVED.has(e.event_type)),
+    heartbeat: events.some(e => e.event_type === "heartbeat"),
+    alerts
   };
 }
 
@@ -120,6 +139,21 @@ async function announce(queue, bucket, key) {
     catch { /* retried below; the exception is never logged */ }
   }
   console.error("observed batch not queued");
+}
+
+/**
+ * Hands one retained batch to the alert outbox. Awaited so that an interrupted request is sent again by its sender;
+ * Notify is only called by the outbox, so its outage never delays or fails the ingestion.
+ */
+async function record(outbox, source, batch) {
+  for (let attempt = 1; attempt <= SEND_ATTEMPTS; attempt++) {
+    try {
+      const answer = await outbox.get(outbox.idFromName(source))
+        .fetch("https://alerts/record", { method: "POST", body: JSON.stringify(batch) });
+      if (answer.ok) return;
+    } catch { /* retried below; the exception is never logged */ }
+  }
+  console.error("alert not recorded");
 }
 
 async function retained(bucket, key, body, checksum) {
@@ -173,6 +207,10 @@ export default {
     if (!await retained(env.EVIDENCE, key, body, checksum)) return reply(503);
     // Optional: without the binding, this Worker only retains evidence.
     if (env.OBJECT_QUEUE && observed) context.waitUntil(announce(env.OBJECT_QUEUE, env.SECOPS_BUCKET_NAME, key));
+    const { heartbeat, alerts } = batch;
+    if (env.NOTIFY_ALERTS === "true" && (heartbeat || Object.keys(alerts).length)) {
+      await record(env.HOST_ALERTS, env.SECOPS_SOURCE_ID, { batch: hex(checksum), heartbeat, alerts });
+    }
     return reply(204);
   }
 };

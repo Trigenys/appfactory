@@ -26,8 +26,9 @@ mTLS receiver files are retained for optional lab use; see the earlier design in
   (`ssh_auth_success_password`, `ssh_auth_success_interactive`) from generic
   successful authentication. These are high-priority alert candidates on an
   intentionally key-only server; interactive authentication can also involve
-  MFA, so retain its separate type. The Worker stores the types but does not
-  itself send notifications. SSH failure includes authenticating-user
+  MFA, so retain its separate type. The Worker stores the types and sends no
+  notification unless the direct alerts of [ALERTS.md](ALERTS.md) are enabled
+  (off by default). SSH failure includes authenticating-user
   connection close/reset/disconnect and maximum-attempt messages. The sender
   extracts the terminal endpoint from recognized SSH log syntax, not a
   username-controlled embedded endpoint; unrecognized suffixes yield an empty
@@ -157,7 +158,8 @@ replaced after two refusals.
    read it back and verify its exact bytes/hash after the denied/no-op delete;
    record the API result and check separately that the lock remains configured.
    Never test destruction on real evidence.
-3. Deploy the reviewed Worker code in `worker.mjs` into a disposable Worker
+3. Deploy the reviewed Worker code in `worker.mjs`, with the two modules it
+   imports (`host-alerts.mjs`, `notify-receipts.mjs`), into a disposable Worker
    using the Cloudflare dashboard or a new `cf` project
    (https://developers.cloudflare.com/r2/get-started/workers-api/).
    Set compatibility date 2026-12-29; bind private test bucket as

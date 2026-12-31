@@ -1,0 +1,38 @@
+# Managed by playbooks/manage-falco.yml. Merged over the package falco.yaml:
+# each root key below replaces the packaged one; sequences are appended.
+engine:
+  kind: modern_ebpf
+  modern_ebpf:
+    cpus_for_each_buffer: 2
+    buf_size_preset: 4
+    drop_failed_exit: false
+    disable_iterators: false
+watch_config_files: false
+rule_matching: all
+priority: debug
+time_format_iso_8601: true
+json_output: true
+json_include_output_property: false
+json_include_message_property: false
+json_include_output_fields_property: true
+json_include_tags_property: true
+stdout_output: {enabled: true}
+syslog_output: {enabled: false}
+file_output: {enabled: false}
+http_output: {enabled: false}
+webserver: {enabled: false}
+log_stderr: true
+log_syslog: false
+metrics:
+  enabled: true
+  interval: {{ falco_metrics_interval }}
+  output_rule: true
+  rules_counters_enabled: false
+  resource_utilization_enabled: true
+  state_counters_enabled: false
+  kernel_event_counters_enabled: true
+  kernel_event_counters_per_cpu_enabled: false
+  libbpf_stats_enabled: false
+  plugins_metrics_enabled: false
+  convert_memory_to_mb: true
+  include_empty_values: false

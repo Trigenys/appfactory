@@ -1,5 +1,7 @@
 # SEC-03 — detector qualification (issue #328)
 
+Native Falco for CI runner hosts: [FALCO-HOST.md](FALCO-HOST.md).
+
 Status: candidate design, **not qualified or deployed**. Reuse the upstream security engines; do not implement a replacement IDS. The offline Python classifier only routes already-normalized events for review. It is not a parser, collector authentication boundary, or live detector.
 
 ## RAIDER — upstream and scope
