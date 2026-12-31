@@ -19,10 +19,11 @@ exact string `true`.
 | `host.change` | `auditd_change` | warning |
 | `host.tamper` | `auditd_tamper` | critical |
 | `host.falco` | `falco_alert` above `notice` | critical |
+| `host.crowdsec` | `crowdsec_alert`: the first at once, then at most one summary per hour | warning |
 
 A message holds a code, a count and the time of the first occurrence, never an
-address, account, rule key or path. CrowdSec alerts and refused logins are not
-sent. A message means "go and read the evidence"
+address, account, rule key, scenario or path. Refused logins are not sent:
+CrowdSec reports the repeated ones. A message means "go and read the evidence"
 ([READ-EVIDENCE.md](READ-EVIDENCE.md)). Do not enable it together with the SSH
 login observer of section 2, or each login is reported twice.
 
@@ -37,7 +38,7 @@ Notify answers `sent` for its `dedup_key`.
 
 | Answer | Effect |
 |---|---|
-| `sent` | cleared; the next message of this kind waits 15 minutes and counts what happened meanwhile |
+| `sent` | cleared; the next message of this kind waits 15 minutes (one hour for CrowdSec) and counts what happened meanwhile |
 | timeout, network, 5xx, 429, unreadable, `202` or `200` without receipt | kept; same key and body after 1, 2, 4, 8, then every 15 minutes, without limit |
 | `waiting` | kept; repeated when Notify says |
 | other 4xx, or no usable token | kept and logged (`alert refused by Notify, kept`); tried again every 6 hours |

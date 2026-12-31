@@ -91,11 +91,13 @@ test("one message per kind in the confirmed-group contract, without event conten
     event("auditd_change", { rule_key: "trigenys_ssh", result: "success", uid: 0, auid: 1000, count: 4 }), tamper(),
     event("falco_alert", { rule: "Terminal shell in container", priority: "warning", count: 3 }),
     event("falco_alert", { rule: "Quiet", priority: "notice", count: 9 }),
+    event("crowdsec_alert", { scenario: "crowdsecurity/ssh-bf", observed_ip: "192.0.2.10", count: 5 }),
     event("ssh_auth_failure", { observed_ip: "192.0.2.10" })), 204);
   assert.equal(r.calls.length, 0, "Notify is never called while the sender waits");
   await r.run(MINUTE);
   assert.deepEqual(r.calls.map(c => [c.alert.code, c.alert.severity, occurrences(c.alert)]), [
-    ["host.ssh_success", "warning", 2], ["host.change", "warning", 4], ["host.tamper", "critical", 1], ["host.falco", "critical", 3]]);
+    ["host.ssh_success", "warning", 2], ["host.change", "warning", 4], ["host.tamper", "critical", 1], ["host.falco", "critical", 3],
+    ["host.crowdsec", "warning", 5]]);
   for (const call of r.calls) {
     assert.equal(call.method, "POST");
     assert.equal(call.redirect, "manual");
@@ -108,7 +110,7 @@ test("one message per kind in the confirmed-group contract, without event conten
     assert.deepEqual(Object.keys(call.alert.events[0]), ["dedup_key", "ref"]);
     assert.match(call.alert.events[0].dedup_key, /^[A-Za-z0-9_.:@-]{1,160}$/);
     assert.match(call.alert.events[0].ref, /^[A-Za-z0-9-]{1,40}$/);
-    assert.doesNotMatch(call.body, /192\.0\.2|trigenys_|Terminal shell/);
+    assert.doesNotMatch(call.body, /192\.0\.2|trigenys_|Terminal shell|ssh-bf/);
   }
 });
 
@@ -210,6 +212,26 @@ test("after a delivery, later events wait for the grouping interval instead of b
   assert.equal(r.delivered.length, 1);
   await r.run(2 * MINUTE);
   assert.deepEqual(r.delivered.map(occurrences), [1, 2]);
+});
+
+test("CrowdSec detections: the first is sent at once, the next ones hourly in one message, none lost in an outage", async t => {
+  const r = rig(t);
+  const scan = () => event("crowdsec_alert", { scenario: "crowdsecurity/ssh-bf", observed_ip: "192.0.2.10", count: 1 });
+  await r.send(scan());
+  await r.run(MINUTE);
+  assert.deepEqual(r.delivered.map(occurrences), [1]);
+  for (let i = 0; i < 40; i++) await r.send(scan());
+  await r.run(58 * MINUTE);
+  assert.equal(r.delivered.length, 1);
+  await r.run(2 * MINUTE);
+  assert.deepEqual(r.delivered.map(occurrences), [1, 40]);
+  r.answer = OUTAGES["503"];
+  await r.send(scan());
+  await r.run(5 * HOUR);
+  assert.equal(r.delivered.length, 2);
+  r.answer = null;
+  await r.run(HOUR);
+  assert.deepEqual(r.delivered.map(occurrences), [1, 40, 1]);
 });
 
 test("a batch sent again by its sender is counted once", async t => {

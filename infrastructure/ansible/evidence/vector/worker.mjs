@@ -9,19 +9,20 @@ const SSH_TYPES = ["ssh_auth_success", "ssh_auth_success_password", "ssh_auth_su
 // Only these need an observer. Other batches, such as refused logins, are retained without any queue operation.
 const OBSERVED = new Set(["heartbeat", "ssh_auth_success_password", "ssh_auth_success_interactive"]);
 const SEND_ATTEMPTS = 3;
-// Optional direct alerts through Trigenys Notify (host-alerts.mjs), off unless NOTIFY_ALERTS is "true". CrowdSec and
-// refused logins are left out: they are frequent and already handled on the host.
+// Optional direct alerts through Trigenys Notify (host-alerts.mjs), off unless NOTIFY_ALERTS is "true". Refused
+// logins are left out: CrowdSec reports the repeated ones.
 const QUIET_FALCO = new Set(["notice", "informational", "debug"]);
 function alertKind(e) {
   if (e.event_type.startsWith("ssh_auth_success")) return "ssh_success";
   if (e.event_type === "auditd_change") return "change";
   if (e.event_type === "auditd_tamper") return "tamper";
   if (e.event_type === "falco_alert" && !QUIET_FALCO.has(e.priority)) return "falco";
+  if (e.event_type === "crowdsec_alert") return "crowdsec";
 }
 const FIELDS = ["source_id", "source_timestamp", "event_id", "event_type"];
 // Closed vocabularies. A new value is added here, and the Worker deployed, before any sender emits it.
 const RULE_KEYS = new Set(["identity", "privilege", "ssh", "authkeys", "persistence", "preload", "profile",
-  "modules", "binaries", "audit", "other"].map(key => "trigenys_" + key));
+  "modules", "binaries", "runner", "audit", "other"].map(key => "trigenys_" + key));
 const TAMPER = new Set(["rule_removed", "audit_disabled", "auditd_stopped"]);
 const PRIORITIES = new Set(["emergency", "alert", "critical", "error", "warning", "notice", "informational", "debug"]);
 const SCENARIO = /^[A-Za-z0-9_.-]{1,64}(?:\/[A-Za-z0-9_.-]{1,64})?$/;

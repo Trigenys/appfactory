@@ -6,6 +6,8 @@ const SILENCE_MS = 10 * 60000;
 const REPEAT_MS = 60 * 60000;
 // At most one message per kind in this interval; what happens meanwhile is counted in the next one.
 const GROUP_MS = 15 * 60000;
+// Scans of a public address never stop: tell the first one at once, then sum them up hourly.
+const CROWDSEC_GROUP_MS = 60 * 60000;
 // A refusal (bad token, caller not enabled, rejected body) is not fixed by retrying: keep the alert, look again rarely.
 const REFUSED_MS = 6 * 60 * 60000;
 // Notify never resends an alert whose outcome it does not know, and reports it itself after 10 minutes.
@@ -16,6 +18,7 @@ const KINDS = {
   change: ["warning", "change(s) on watched accounts, keys, tasks, services or binaries"],
   tamper: ["critical", "change(s) of the audit rules or audit service"],
   falco: ["critical", "Falco runtime alert(s)"],
+  crowdsec: ["warning", "CrowdSec detection(s)", CROWDSEC_GROUP_MS],
   silent: ["critical", "silence period(s): no heartbeat from the monitored host for 10 minutes"]
 };
 
@@ -61,12 +64,13 @@ async function send(env, kind, sealed) {
   }
 }
 
-function apply(k, { outcome, wait }, now) {
+function apply(kind, k, { outcome, wait }, now) {
   const sealed = k.sealed;
+  const group = KINDS[kind][2] ?? GROUP_MS;
   if (outcome === "sent") {
     k.unconfirmed -= sealed.carried;
     k.sealed = null;
-    k.due = now + GROUP_MS;
+    k.due = now + group;
     return;
   }
   if (outcome === "waiting" && wait) { k.due = now + wait * 1000; return; }
@@ -82,7 +86,7 @@ function apply(k, { outcome, wait }, now) {
     k.unconfirmed += sealed.count;
     if (sealed.count) k.pending ??= { count: 0, since: now };
     k.sealed = null;
-    k.due = now + GROUP_MS;
+    k.due = now + group;
     return;
   }
   console.error("alert not delivered, will retry");
@@ -152,7 +156,7 @@ export class HostAlerts {
       const result = await send(this.env, kind, sealed);
       // Batches may have been recorded during the request: apply to a fresh copy.
       state = await this.load();
-      apply(state.kinds[kind], result, Date.now());
+      apply(kind, state.kinds[kind], result, Date.now());
       await this.save(state);
     }
     await this.schedule(state);
