@@ -94,23 +94,23 @@ hash and root-only log directory/files. Other group values are refused.
 If stock package log policy differs, stop and review it rather than overriding
 or reducing retention blindly. Activation writes only a dedicated persistent
 helper and systemd drop-in. The drop-in replaces the package's default
-`augenrules --load` (which may globally clear rules) with eight owned watches
-on identity, sudo, SSH and scheduled/service configuration metadata. A pre-start check verifies the exact owned
+`augenrules --load` (which may globally clear rules) with owned watches
+(see "Watched surfaces" below). A pre-start check verifies the exact owned
 configuration and rule policy; reconcile checks the actual audit daemon PID.
 It verifies no unexpected startup/shutdown rule loader. No blanket execve, secrets paths,
 TTY, global -D, immutable policy, forced panic/halt or firewall changes.
 
 After owner approval, apply without check. The daemon should start, own the kernel
-audit PID and expose exactly the eight watches. Check locally:
+audit PID and expose exactly the planned rules (`watch_count` in the check). Check locally:
 `sudo auditctl -s`, `sudo auditctl -l`, `sudo systemctl is-active auditd`.
 Inspect lost/backlog baseline, service CPU/memory and bounded local logs. In the disposable VM create/chmod/remove an inert empty hidden file in a watched
 directory (for example `/etc/cron.d/.trigenys-sec02d-test.*`) and verify the
 `trigenys_persistence` event with `ausearch` locally, without printing raw records.
 Ensure the kernel lost counter did not increase; verify root-only log permissions.
-Reboot only the disposable VM once and verify enabled service, exactly eight
+Reboot only the disposable VM once and verify enabled service, the same
 rules and no unrelated changes. The hosted VM job cannot test console/reboot. Do not mutate real SSH/identity/service files solely to create an alert.
 Raw records can contain process context, and the daemon may also log kernel/PAM
-events beyond the eight explicit metadata watches. Never export raw records to GitHub.
+events beyond the explicit owned rules. Never export raw records to GitHub.
 This is not exhaustive process monitoring or a guarantee of forensic integrity.
 
 Rollback: set action `rollback`, review its own --check, obtain separate approval
@@ -126,6 +126,39 @@ ownership drift occurs, use console and review state. Do not clear all rules,
 reboot, purge package, delete logs, disable auditing of unrelated workloads or
 override kernel immutability. The private transaction directory must be archived
 under separate review before any new deployment.
+
+## Watched surfaces and upgrading an active installation
+
+Eight mandatory watches (identity, sudo, SSH server configuration, `/etc/cron.d`,
+`/etc/systemd/system`) must exist and be root-owned, or auditd does not start. The
+others are optional: a path is watched when its parent exists and no component is a
+symlink, including when the leaf does not exist yet, so that its creation is seen.
+
+| Key | Paths |
+|---|---|
+| `trigenys_identity` | `passwd`, `group`, `shadow`, `gshadow` |
+| `trigenys_privilege` | `sudoers`, `sudoers.d`, `pam.d` |
+| `trigenys_ssh` | `sshd_config`, `sshd_config.d` |
+| `trigenys_authkeys` | `~/.ssh` of root and each account under `/home` (uid 1000 and above) |
+| `trigenys_persistence` | crontabs, `cron.*`, `/var/spool/cron`, system and user units, linger, `rc.local`, `update-motd.d`, `~/.config/systemd` |
+| `trigenys_preload` | `ld.so.preload`, `ld.so.conf`, `ld.so.conf.d` |
+| `trigenys_profile` | `profile`, `profile.d`, `bash.bashrc`, `environment`, account shell profiles |
+| `trigenys_modules` | module configuration, plus module load or unload by a login session |
+| `trigenys_binaries` | `/usr/local/bin`, `/usr/local/sbin` |
+| `trigenys_audit` | `/etc/audit`, `/usr/local/libexec`, the evidence sender configuration |
+
+Home directories are not watched recursively (CI workspaces would flood the log).
+Before installing or upgrading, create any missing `~/.ssh` (mode 0700, owned by the
+account): a directory created later is only recorded as created until auditd is next
+restarted. An account added later is watched after `upgrade` is run again. Custom
+`AuthorizedKeysFile` locations and CI runner installation directories are not covered.
+
+`upgrade` moves an active installation to the current helper and rules without
+restarting auditd; `revert` restores the previous helper, state and rules. Both take
+`--check`. A failed upgrade reverts itself; an interrupted one is completed by running
+it again, or undone with `revert`. Do not reboot between an interruption and the
+rerun: the pre-start check refuses a half-written installation. `rollback` still
+removes the whole installation and is not the way to undo an upgrade.
 
 ## Interrupted installation and durable ownership recovery
 

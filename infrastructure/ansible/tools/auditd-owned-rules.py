@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SEC-02D local metadata watches; no broad exec or global audit operations."""
+"""SEC-02D local change watches; no broad exec or global audit operations."""
 import argparse
 import hashlib
 import json
@@ -19,6 +19,8 @@ LOGDIR = Path("/var/log/audit")
 MASK = Path("/etc/systemd/system/auditd.service")
 HELPER = Path("/usr/local/libexec/trigenys-auditd-rules.py")
 DROPIN = Path("/etc/systemd/system/auditd.service.d/60-trigenys-sec02d.conf")
+BEFORE_STATE = MARKER.parent / "rules.json.before"
+BEFORE_HELPER = MARKER.parent / "helper.before"
 VERSION = "1:3.1.2-2.1ubuntu0.1"
 DROPIN_BYTES = b"""[Unit]
 RefuseManualStop=no
@@ -37,6 +39,34 @@ WATCHES = (
     ("/etc/cron.d", "trigenys_persistence"),
     ("/etc/systemd/system", "trigenys_persistence"),
 )
+# WATCHES are mandatory: root-owned and present, or auditd does not start. Everything below is
+# watched when its parent exists and no component is a symlink; a missing leaf is still watched
+# so that its creation is recorded. The list resolved at install time is recorded in STATE.
+SYSTEM_WATCHES = tuple((path, "trigenys_" + key) for key, paths in (
+    ("identity", ("/etc/shadow", "/etc/gshadow")),
+    ("privilege", ("/etc/pam.d",)),
+    ("persistence", ("/etc/crontab", "/etc/cron.hourly", "/etc/cron.daily", "/etc/cron.weekly",
+                     "/etc/cron.monthly", "/var/spool/cron", "/etc/systemd/user",
+                     "/usr/lib/systemd/system", "/usr/lib/systemd/user", "/usr/local/lib/systemd",
+                     "/var/lib/systemd/linger", "/etc/rc.local", "/etc/update-motd.d")),
+    ("preload", ("/etc/ld.so.preload", "/etc/ld.so.conf", "/etc/ld.so.conf.d")),
+    ("profile", ("/etc/profile", "/etc/profile.d", "/etc/bash.bashrc", "/etc/environment")),
+    ("modules", ("/etc/modules", "/etc/modules-load.d", "/etc/modprobe.d")),
+    ("binaries", ("/usr/local/bin", "/usr/local/sbin")),
+    ("audit", ("/etc/audit", "/usr/local/libexec", "/etc/trigenys-vector-sender")),
+) for path in paths)
+# Per account (root and regular users). Never the whole home: CI workspaces would flood the log.
+USER_WATCHES = (
+    (".ssh", "trigenys_authkeys"),
+    (".config/systemd", "trigenys_persistence"),
+    (".bashrc", "trigenys_profile"),
+    (".profile", "trigenys_profile"),
+    (".bash_profile", "trigenys_profile"),
+)
+# Module loads by a logged-in session. Written exactly as `auditctl -l` prints them.
+SYSCALL_RULES = tuple(
+    f"-a always,exit -F arch={arch} -S init_module,delete_module,finit_module -F auid!=-1 -F key=trigenys_modules"
+    for arch in ("b64", "b32"))
 
 
 def run(*args):
@@ -110,8 +140,83 @@ def canonical_rules():
     return {line.strip() for line in lines if line.strip() not in ("", "No rules")}
 
 
-def expected():
-    return {f"-w {path} -p wa -k {key}" for path, key in WATCHES}
+def watch_line(path, key):
+    return f"-w {path} -p wa -k {key}"
+
+
+def required_rules():
+    return [watch_line(path, key) for path, key in WATCHES]
+
+
+def account_homes():
+    import pwd
+    return sorted({entry.pw_dir for entry in pwd.getpwall()
+                   if (entry.pw_uid == 0 or 1000 <= entry.pw_uid < 65534)
+                   and (entry.pw_dir == "/root" or entry.pw_dir.startswith("/home/"))})
+
+
+def watchable(path):
+    """An account owner controls paths in their home: never follow their symlinks."""
+    if not re.fullmatch(r"(?:/[A-Za-z0-9_.-]+)+", path) or "/.." in path:
+        return False
+    current = Path(path)
+    if not current.parent.is_dir():
+        return False
+    return not any(part.is_symlink() for part in (current, *current.parents))
+
+
+def desired_rules():
+    optional = list(SYSTEM_WATCHES)
+    optional += [(f"{home}/{name}", key) for home in account_homes() for name, key in USER_WATCHES]
+    rules = required_rules() + [watch_line(path, key) for path, key in optional if watchable(path)]
+    return list(dict.fromkeys(rules + list(SYSCALL_RULES)))
+
+
+def recorded_rules(state):
+    """State written before rules were recorded owns exactly the mandatory watches."""
+    rules = state.get("rules", required_rules())
+    require(isinstance(rules, list) and all(isinstance(line, str) and line.startswith(("-w /", "-a always,exit "))
+                                            and "trigenys_" in line for line in rules), "invalid recorded rules")
+    return rules
+
+
+def add_rules(rules, strict):
+    """Load missing rules. Outside strict mode, one optional path must not stop auditd at boot."""
+    present = canonical_rules()
+    added, skipped = [], 0
+    try:
+        for line in rules:
+            if line in present:
+                continue
+            optional = line not in required_rules()
+            if not strict and optional and line.startswith("-w ") and not watchable(line.split()[1]):
+                skipped += 1
+                continue
+            try:
+                run("/usr/sbin/auditctl", *line.split())
+            except RuntimeError:
+                if strict or not optional:
+                    raise
+                skipped += 1
+                continue
+            added.append(line)
+        require(canonical_rules() == present | set(added), "owned policy verification failed")
+    except Exception:
+        remove_rules(reversed(added), best_effort=True)
+        raise
+    if skipped:
+        print(json.dumps({"warning": "optional audit rules not loaded", "count": skipped}), file=sys.stderr)
+
+
+def remove_rules(rules, best_effort=False):
+    for line in rules:
+        args = line.split()
+        args[0] = {"-w": "-W", "-a": "-d"}[args[0]]
+        try:
+            run("/usr/sbin/auditctl", *args)
+        except RuntimeError:
+            if not best_effort:
+                raise
 
 
 def validate_paths():
@@ -122,29 +227,19 @@ def validate_paths():
 
 
 def reconcile():
-    verify_owned_boot()
+    state = verify_owned_boot()
+    require_owned_daemon()
+    validate_paths()
+    rules = recorded_rules(state)
+    require(canonical_rules() <= set(rules), "unmanaged policy detected; no rules changed")
+    add_rules(rules, strict=False)
+
+
+def require_owned_daemon():
     status = kernel()
     require(status["enabled"] == 1 and status["pid"] > 0, "auditd not enabled")
     main_pid = run("systemctl", "show", "auditd.service", "-p", "MainPID", "--value")
     require(main_pid.isdigit() and int(main_pid) == status["pid"], "daemon ownership mismatch")
-    validate_paths()
-    before = canonical_rules()
-    require(before <= expected(), "unmanaged policy detected; no rules changed")
-    added = []
-    try:
-        for path, key in WATCHES:
-            line = f"-w {path} -p wa -k {key}"
-            if line not in before:
-                run("/usr/sbin/auditctl", "-w", path, "-p", "wa", "-k", key)
-                added.append((path, key))
-        require(canonical_rules() == expected(), "owned policy verification failed")
-    except Exception:
-        for path, key in reversed(added):
-            try:
-                run("/usr/sbin/auditctl", "-W", path, "-p", "wa", "-k", key)
-            except Exception:
-                pass
-        raise
 
 
 def audit_config(allow_stock_group=False):
@@ -269,14 +364,16 @@ def plan_activate():
 
 def activate(check):
     data, original, updated = plan_activate()
+    rules = desired_rules()
     if check:
-        print(json.dumps({"changed": False, "plan": "activate", "watch_count": len(WATCHES), "normalize_log_group": original != updated}))
+        print(json.dumps({"changed": False, "plan": "activate", "watch_count": len(rules), "normalize_log_group": original != updated}))
         return
     # Persist ownership BEFORE service changes. On any interruption retain private state.
     helper_bytes = Path(__file__).read_bytes()
     write_new(STATE, json.dumps({"helper_sha256": sha(helper_bytes), "dropin_sha256": sha(DROPIN_BYTES),
                                  "initial_enabled": data["initial_enabled"],
-                                 "config_before_sha256": sha(original), "config_sha256": sha(updated)}).encode() + b"\n", 0o600)
+                                 "config_before_sha256": sha(original), "config_sha256": sha(updated),
+                                 "rules": rules}).encode() + b"\n", 0o600)
     write_new(CONFIG_BACKUP, original, 0o600)
     harden_log_config(original, updated)
     write_new(HELPER, helper_bytes, 0o755)
@@ -303,7 +400,7 @@ def activate(check):
                     "unexpected additional audit rule loader")
         run("systemctl", "enable", "--now", "auditd.service")
         require(run("systemctl", "is-active", "auditd.service") == "active", "daemon not active")
-        require(kernel()["pid"] > 0 and canonical_rules() == expected(), "runtime policy verification failed")
+        require(kernel()["pid"] > 0 and canonical_rules() == set(rules), "runtime policy verification failed")
         verify_log_paths(strict=True)
     except Exception:
         # Do not continue with an enabled daemon on failed qualification.
@@ -313,7 +410,7 @@ def activate(check):
         except Exception as repair_error:
             raise RuntimeError("activation failed; guarded rollback incomplete, console review required") from repair_error
         raise RuntimeError("activation failed; owned rollback completed; logs retained")
-    print(json.dumps({"changed": True, "watch_count": len(WATCHES), "active": True}))
+    print(json.dumps({"changed": True, "watch_count": len(rules), "active": True}))
 
 
 def owned_state(data):
@@ -337,7 +434,91 @@ def verify_owned_boot():
     require(sha(CONFIG.read_bytes()) == state["config_sha256"], "audit config drift")
     audit_config()
     verify_log_paths(strict=True)
-    require(canonical_rules() <= expected(), "unmanaged audit rules present")
+    require(canonical_rules() <= set(recorded_rules(state)), "unmanaged audit rules present")
+    return state
+
+
+def replace_file(path, data, mode):
+    tmp = path.with_name(path.name + ".new")
+    if os.path.lexists(tmp):
+        owned_file(tmp, mode)  # only our own interrupted write is removed
+        tmp.unlink()
+    write_new(tmp, data, mode)
+    os.replace(tmp, path)
+    fsync_dir(path.parent)
+
+
+def upgrade(check):
+    """Move an active installation to this helper and its rules, without restarting auditd."""
+    data = marker()
+    state = owned_state(data)
+    require(not mask_state(), "service is masked; nothing active to upgrade")
+    new_helper = Path(__file__).read_bytes()
+    old_helper = owned_file(HELPER, 0o755)
+    require(sha(old_helper) in (state["helper_sha256"], sha(new_helper)), "owned helper drift")
+    verify_owned_unit({**state, "helper_sha256": sha(old_helper)})
+    require(sha(CONFIG.read_bytes()) == state["config_sha256"], "audit config drift")
+    audit_config()
+    verify_log_paths(strict=True)
+    require_owned_daemon()
+    validate_paths()
+    previous, desired = recorded_rules(state), desired_rules()
+    current = canonical_rules()
+    require(current <= set(previous) | set(desired), "unmanaged policy detected; no rules changed")
+    stale, missing = sorted(current - set(desired)), set(desired) - current
+    installed = sha(old_helper) == state["helper_sha256"] == sha(new_helper) and previous == desired
+    if check or (installed and not stale and not missing):
+        print(json.dumps({"changed": False, "plan": "upgrade", "add": len(missing), "remove": len(stale)}))
+        return
+    # The revert point is replaced only from a consistent installation, never from a half upgrade.
+    consistent = sha(old_helper) == state["helper_sha256"] and current == set(previous)
+    if consistent or not (os.path.lexists(BEFORE_STATE) and os.path.lexists(BEFORE_HELPER)):
+        replace_file(BEFORE_STATE, owned_file(STATE), 0o600)
+        replace_file(BEFORE_HELPER, old_helper, 0o600)
+    try:
+        # Every step leaves the loaded rules inside the recorded set.
+        remove_rules(stale)
+        replace_file(HELPER, new_helper, 0o755)
+        replace_file(STATE, json.dumps({**state, "helper_sha256": sha(new_helper), "rules": desired}).encode() + b"\n", 0o600)
+        add_rules(desired, strict=True)
+        require(canonical_rules() == set(desired), "runtime policy verification failed")
+    except Exception:
+        try:
+            revert(False, quiet=True)
+        except Exception as repair_error:
+            raise RuntimeError("upgrade failed; revert incomplete, console review required") from repair_error
+        raise RuntimeError("upgrade failed; previous rules restored")
+    print(json.dumps({"changed": True, "watch_count": len(desired), "added": len(missing), "removed": len(stale)}))
+
+
+def revert(check, quiet=False):
+    """Undo the last upgrade: previous helper, state and rules. auditd keeps running."""
+    data = marker()
+    state = owned_state(data)
+    if not os.path.lexists(BEFORE_STATE):
+        print(json.dumps({"changed": False, "plan": "revert", "reason": "no upgrade to revert"}))
+        return
+    before_bytes, helper_bytes = owned_file(BEFORE_STATE), owned_file(BEFORE_HELPER)
+    before = json.loads(before_bytes)
+    require(before["helper_sha256"] == sha(helper_bytes), "revert point drift")
+    require(not mask_state(), "service is masked; use rollback")
+    require_owned_daemon()
+    previous = recorded_rules(before)
+    current = canonical_rules()
+    require(current <= set(previous) | set(recorded_rules(state)), "unmanaged policy detected; no rules changed")
+    stale = sorted(current - set(previous))
+    if check:
+        print(json.dumps({"changed": False, "plan": "revert", "remove": len(stale)}))
+        return
+    remove_rules(stale)
+    replace_file(STATE, before_bytes, 0o600)
+    replace_file(HELPER, helper_bytes, 0o755)
+    add_rules(previous, strict=False)
+    BEFORE_STATE.unlink()
+    BEFORE_HELPER.unlink()
+    fsync_dir(MARKER.parent)
+    if not quiet:
+        print(json.dumps({"changed": True, "watch_count": len(previous), "removed": len(stale)}))
 
 
 def mask_state():
@@ -406,7 +587,7 @@ def rollback(check):
     # Both check and apply validate the mask BEFORE any policy or unit change.
     masked = mask_state()
     current = canonical_rules()
-    require(current <= expected(), "external rules present; cannot stop shared daemon")
+    require(current <= set(recorded_rules(state)), "external rules present; cannot stop shared daemon")
     status = kernel()
     require(status["failure"] == data["initial_failure"], "kernel failure baseline changed")
     if masked:
@@ -419,9 +600,7 @@ def rollback(check):
     if check:
         print(json.dumps({"changed": False, "plan": "rollback", "owned_rules": len(current)}))
         return
-    for path, key in WATCHES:
-        if f"-w {path} -p wa -k {key}" in current:
-            run("/usr/sbin/auditctl", "-W", path, "-p", "wa", "-k", key)
+    remove_rules(sorted(current))
     require(not canonical_rules(), "rollback did not remove only owned policy")
     # Explicit rollback never purges logs or package. Unit is ours and was absent before install.
     if masked:
@@ -445,7 +624,7 @@ def rollback(check):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("activate", "rollback", "preflight", "reconcile"))
+    parser.add_argument("action", choices=("activate", "upgrade", "revert", "rollback", "preflight", "reconcile"))
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     require(os.geteuid() == 0, "root required")
@@ -461,6 +640,10 @@ def main():
         reconcile()
     elif args.action == "activate":
         activate(args.check)
+    elif args.action == "upgrade":
+        upgrade(args.check)
+    elif args.action == "revert":
+        revert(args.check)
     else:
         rollback(args.check)
 

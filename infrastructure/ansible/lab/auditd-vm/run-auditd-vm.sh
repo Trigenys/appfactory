@@ -18,11 +18,18 @@ cd "$ansible_root"
 version='1:3.1.2-2.1ubuntu0.1'
 tmp=$(mktemp -d "${RUNNER_TEMP:?}/sec02d-vm.XXXXXXXX")
 fixture=''
+sender_dir=''
 phase=preflight
 cleanup() {
   local rc=$?
   trap - EXIT
   if [[ -n $fixture ]]; then sudo -n rm -- "$fixture" >/dev/null 2>&1 || true; fi
+  if id trg-ci-sender >/dev/null 2>&1; then
+    sudo -n pkill -u trg-ci-sender || true
+    sleep 1
+    sudo -n userdel trg-ci-sender >/dev/null 2>&1 || true
+  fi
+  if [[ -n $sender_dir ]]; then sudo -n rm -rf -- "$sender_dir"; fi
   rm -rf -- "$tmp"
   if ((rc)); then printf 'FAIL: SEC-02D disposable VM phase %s (no raw output exported)\n' "$phase" >&2; fi
   exit "$rc"
@@ -278,25 +285,65 @@ PY
   echo 'PASS: rollback check/apply/replay after activation mask and rollback drop-in unlink interruptions'
   exit 0
 fi
-[[ ${1:-normal} == normal ]]
-phase=activation-check
-play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=activate
-[[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
-phase=activation-apply
-play manage-auditd-rules -e @"$tmp/rules.yml" -e auditd_rules_action=activate
-sudo -n systemctl is-active --quiet auditd.service
-pid=$(sudo -n /usr/sbin/auditctl -s | awk '$1=="pid"{print $2}')
-[[ $pid =~ ^[1-9][0-9]*$ && $pid == "$(sudo -n systemctl show -p MainPID --value auditd.service)" ]]
+mode=${1:-normal}
+[[ $mode == normal || $mode == upgrade ]]
 # Canonical policy source is the exact checked-out helper, not a duplicate rule list.
-expected=$(PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+# Root is required: the selection depends on which account directories exist.
+owned() {
+  sudo -n env PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 import importlib.util
 spec = importlib.util.spec_from_file_location("rules", "tools/auditd-owned-rules.py")
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-print("\n".join(sorted(mod.expected())))
+print("\n".join(sorted(mod.desired_rules())))
 PY
-)
-[[ -n $expected && $(sudo -n /usr/sbin/auditctl -l | sort) == "$expected" ]]
+}
+loaded() { sudo -n /usr/sbin/auditctl -l | LC_ALL=C sort; }
+unchanged() { grep -Eq 'changed=0 ' "$tmp/ansible.log"; }
+phase=activation-check
+play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=activate
+[[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
+phase=activation-apply
+if [[ $mode == upgrade ]]; then
+  # Start from the helper and rules of the revision before the extended selection.
+  git -C "$ansible_root" show \
+    1803fe748712f31c281cd481ec788e44e82fa6ce:infrastructure/ansible/tools/auditd-owned-rules.py \
+    >"$tmp/previous-helper.py"
+  sudo -n env PYTHONDONTWRITEBYTECODE=1 python3 "$tmp/previous-helper.py" activate >"$tmp/previous.log" 2>&1
+else
+  play manage-auditd-rules -e @"$tmp/rules.yml" -e auditd_rules_action=activate
+fi
+sudo -n systemctl is-active --quiet auditd.service
+pid=$(sudo -n /usr/sbin/auditctl -s | awk '$1=="pid"{print $2}')
+[[ $pid =~ ^[1-9][0-9]*$ && $pid == "$(sudo -n systemctl show -p MainPID --value auditd.service)" ]]
+if [[ $mode == upgrade ]]; then
+  phase=upgrade-check
+  previous_rules=$(loaded)
+  [[ $(wc -l <<<"$previous_rules") == 8 ]]
+  mkdir -p -m 700 -- "$HOME/.ssh"
+  play manage-auditd-rules --check -e @"$tmp/rules.yml" -e auditd_rules_action=upgrade
+  [[ $(loaded) == "$previous_rules" ]]
+  phase=upgrade-apply
+  play manage-auditd-rules -e @"$tmp/rules.yml" -e auditd_rules_action=upgrade
+  [[ $(loaded) == "$(owned)" && $(loaded) != "$previous_rules" ]]
+  phase=upgrade-replay
+  play manage-auditd-rules -e @"$tmp/rules.yml" -e auditd_rules_action=upgrade
+  unchanged
+  phase=revert
+  play manage-auditd-rules --check -e @"$tmp/rules.yml" -e "$d2_exception" -e auditd_rules_action=revert
+  [[ $(loaded) == "$(owned)" ]]
+  play manage-auditd-rules -e @"$tmp/rules.yml" -e "$d2_exception" -e auditd_rules_action=revert
+  [[ $(loaded) == "$previous_rules" ]]
+  play manage-auditd-rules -e @"$tmp/rules.yml" -e "$d2_exception" -e auditd_rules_action=revert
+  unchanged
+  phase=upgrade-again
+  play manage-auditd-rules -e @"$tmp/rules.yml" -e auditd_rules_action=upgrade
+  echo 'PASS: upgrade from the previous helper, replay without write, revert and upgrade again'
+fi
+sudo -n systemctl is-active --quiet auditd.service
+[[ $pid == "$(sudo -n /usr/sbin/auditctl -s | awk '$1=="pid"{print $2}')" ]]
+expected=$(owned)
+[[ -n $expected && $(loaded) == "$expected" ]]
 echo 'PASS: actual activation and exactly the owned kernel watches'
 
 phase=benign-event
@@ -325,12 +372,48 @@ for p in /var/log/audit /var/log/audit/audit.log; do
 done
 echo 'PASS: harmless metadata event recorded locally, private log permissions and no increase in kernel lost counter'
 
+if [[ $mode == upgrade ]]; then
+  # The real Vector binary reads this VM's journal as an account whose only extra
+  # right is the systemd-journal group, and posts to the Worker code on loopback.
+  phase=host-export
+  : >"$HOME/.ssh/trigenys-ci-fixture"
+  rm -- "$HOME/.ssh/trigenys-ci-fixture"
+  image='timberio/vector:0.64.0-debian@sha256:7082f74b3b403057f75fdde4233a61e91c665b3c94106cd1792b86c2a5042a63'
+  sender_dir=$(mktemp -d /tmp/trg-sender.XXXXXXXX)
+  docker pull --quiet "$image" >"$tmp/pull.log"
+  container=$(docker create "$image")
+  docker cp "$container:/usr/bin/vector" "$sender_dir/vector" >/dev/null
+  docker rm "$container" >/dev/null
+  sudo -n useradd --system --no-create-home --shell /usr/sbin/nologin --groups systemd-journal trg-ci-sender
+  sed "s#^data_dir = .*#data_dir = \"$sender_dir/data\"#" evidence/vector/sender.toml >"$sender_dir/sender.toml"
+  chmod 0755 "$sender_dir" "$sender_dir/vector"
+  chmod 0644 "$sender_dir/sender.toml"
+  sudo -n install -d -o trg-ci-sender -m 0700 "$sender_dir/data"
+  LISTEN=127.0.0.1 TIMEOUT_MS=150000 \
+    REQUIRE=auditd_change:trigenys_identity,auditd_change:trigenys_persistence,auditd_change:trigenys_authkeys,auditd_tamper:rule_removed,heartbeat: \
+    node evidence/vector/e2e/collector.mjs evidence/vector/worker.mjs >"$tmp/collector.log" 2>&1 &
+  collector=$!
+  sudo -n -u trg-ci-sender env VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION=true \
+    SECOPS_SOURCE_ID=synthetic-e2e SECOPS_COLLECTOR_URL=http://127.0.0.1:8787/v1/ingest \
+    SECOPS_INGEST_TOKEN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+    timeout 170 "$sender_dir/vector" --config "$sender_dir/sender.toml" >"$tmp/vector.log" 2>&1 &
+  if ! wait "$collector"; then
+    grep -E '^(timeout|answered)' "$tmp/collector.log" | tail -n 5 >&2 || true
+    grep -E ' (ERROR|WARN) ' "$tmp/vector.log" | tail -n 5 | cut -c1-200 >&2 || true
+    exit 1
+  fi
+  sudo -n pkill -u trg-ci-sender
+  wait || true
+  grep '^passed' "$tmp/collector.log"
+  echo 'PASS: live kernel records exported by an unprivileged journal reader'
+fi
+
 phase=rollback-check
 # Benign configuration drift is not ownership drift; preserve exact bytes.
 printf '\n# disposable VM rollback drift fixture\n' | sudo -n tee -a /etc/audit/auditd.conf >/dev/null
 drift_hash=$(sudo -n sha256sum /etc/audit/auditd.conf)
 play manage-auditd-rules --check -e @"$tmp/rules.yml" -e "$d2_exception" -e auditd_rules_action=rollback
-[[ $(sudo -n /usr/sbin/auditctl -l | sort) == "$expected" ]]
+[[ $(loaded) == "$expected" ]]
 phase=rollback-apply
 play manage-auditd-rules -e @"$tmp/rules.yml" -e "$d2_exception" -e auditd_rules_action=rollback
 [[ $(sudo -n readlink /etc/systemd/system/auditd.service) == /dev/null ]]
