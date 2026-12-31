@@ -13,7 +13,7 @@
   },
   "queues": {
     "consumers": [
-      { "queue": "REPLACE-dispatch", "max_batch_size": 5, "max_batch_timeout": 1, "max_concurrency": 1, "max_retries": 90, "dead_letter_queue": "REPLACE-dispatch-dlq" }
+      { "queue": "REPLACE-dispatch", "max_batch_size": 100, "max_batch_timeout": 30, "max_concurrency": 1, "max_retries": 90, "dead_letter_queue": "REPLACE-dispatch-dlq" }
     ]
   }
 }

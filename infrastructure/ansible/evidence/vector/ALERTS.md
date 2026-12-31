@@ -76,30 +76,43 @@ only a SHA-256 alert ID (source + event_id), the event type, a short reference
 than five minutes after the event. The operator finds the exact time and address
 by searching the reference in the evidence. Do not discard old source
 timestamps: a buffered login still matters. Fanout sends at most
-100 tiny messages in one queue operation. Dispatch uses one stable request ID
+100 tiny messages in one queue operation. Dispatch sends one stable ID
 per event, no username, IP, source identifier, time or evidence in Notify.
 Cloudflare queue delivery remains at-least-once; Notify owns durable dedup.
 Reject and rebuild messages left in a dispatch queue by an earlier three-field
 version of this candidate: the strict body check refuses them.
 
-Dispatch queue: `max_batch_size` 5, `max_concurrency` 1, `max_retries` 90.
+Grouping: a burst becomes one Telegram message. The dispatch queue waits up to
+30 seconds and hands over at most 100 alerts; the Worker makes one Notify call per
+event type. Notify then waits at least 5 minutes before the next message of the
+same type. The message gives the number of new events and the first 20 references.
+A single login is therefore announced after about 30 seconds, and one that follows
+another of the same type after 5 minutes at most, or longer when more than 100 are
+waiting (600 at once: 6 messages, the last after 25 minutes). The receipt stays per
+event: a retry may regroup alerts in any way without announcing one twice.
+
+Dispatch queue: `max_batch_size` 100, `max_batch_timeout` 30 s, `max_concurrency` 1,
+`max_retries` 90.
 Retries wait 1, 2, 4, 8, then 15 minutes, about 21 h 45 in total, so a Notify or
 Telegram outage does not lose the alert. This stays inside the 24-hour message
 retention of the free plan; with longer retention, `max_retries` accepts at most
-100. Object queue: `max_retries` 5, about 31 minutes, then the DLQ. A storm stays one alert per login: grouping
-would need extra state and lose exact deduplication. At 20 Telegram messages per
-minute, a burst is spread by the retries and can take tens of minutes.
+100. Object queue: `max_retries` 5, about 31 minutes, then the DLQ. An alert
+that waits for the 5-minute interval comes back when Notify says so; each return
+costs one queue operation. A long outage during a burst is expensive: 300 alerts over
+6 hours without Notify used about 6,400 operations in simulation, to compare with the
+daily limit of section 5.
 
 Reuse Trigenys Notify `POST /v1/alerts` and its independent Telegram channel,
 not WAHA on a monitored host. Existing legacy receipt is insufficient: it can
 return sent for a concurrent claim before Telegram acknowledges. Dependency:
 [Notify confirmed receipts PR #186](https://github.com/Trigenys/trigenys-notify/pull/186)
-(new opt-in `confirmed-v1`, migration 0021). Never set
+(new opt-in modes, migration 0021: `confirmed-group-v1` for logins, `confirmed-v1`
+for diagnostics). Never set
 `NOTIFY_CONFIRMED_RECEIPTS_VERIFIED=true` until the exact deployed endpoint,
 receipt header, scoped caller and actual consenting operator delivery are
 qualified. Use a dedicated alert-only caller, reviewed HTTPS endpoint and
 secret, in a separately approved deployment. A legacy 202 or 200 suppressed
-cannot ACK a dispatch. Every failure retries with the same ID. Notify never
+cannot ACK a dispatch. Every failure retries with the same event IDs. Notify never
 resends a pending/uncertain alert: it reports it to the operator after 10
 minutes, and the message reaches the DLQ once its retries are used up. Queue age
 and DLQs are watched independently (section 2b). Receipt = Telegram API acceptance plus
