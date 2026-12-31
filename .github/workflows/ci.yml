@@ -133,6 +133,8 @@ jobs:
         run: npm run test:interservice-secret
       - name: Validate Neon-to-Cloudflare secrets provisioning
         run: npm run test:neon-provisioning
+      - name: Validate lab secrets provisioning
+        run: npm run test:lab-secrets
       - name: Validate TypeScript/Wrangler Worker runtime
         run: npm run test:typescript-worker-runtime
       - name: Validate reusable R2 provisioning

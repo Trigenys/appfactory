@@ -610,6 +610,21 @@ export async function authenticateStudioFirstVersionUpload(request:Request,env:E
   return claims;
 }
 
+/** Dedicated audience and one manual AppFactory workflow for disposable lab secrets. */
+export function authorizeLabSecretsClaims(claims:GitHubOidcClaims,expectedRef:string):void{
+  const repo="Trigenys/appfactory";
+  if(expectedRef!=="refs/heads/main"||claims.ref!==expectedRef||claims.repository!==repo||
+     claims.workflow_ref!==repo+"/.github/workflows/lab-secrets.yml@"+expectedRef||
+     claims.event_name!=="workflow_dispatch")
+    throw new AuthenticationError(403,"LAB_SECRETS_CALLER_FORBIDDEN","Only the exact manual lab secrets workflow on main is allowed.");
+}
+export async function authenticateLabSecrets(request:Request,env:Env):Promise<GitHubOidcClaims>{
+  const {claims,expectedRef}=await verifyOidcToken(request,{...env,ENVIRONMENT:"production",
+    GITHUB_OIDC_AUDIENCE:"appfactory-lab-secrets",GITHUB_OIDC_REF:"refs/heads/main"});
+  authorizeLabSecretsClaims(claims,expectedRef);
+  return claims;
+}
+
 /** Exact legacy default branch exception, only for the fixed OpenPage migration route. */
 export function authorizeOpenPageCloudflareClaims(claims: GitHubOidcClaims): void {
   const repository = "Trigenys/appfactory-openpage-engine";
