@@ -1,0 +1,338 @@
+---
+# SEC-03 native Falco, alert only. Actions: install (package and frozen
+# configuration, service left stopped), activate, rollback. See FALCO-HOST.md.
+- name: SEC-03 native Falco staged lifecycle (no remediation)
+  hosts: all
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  environment:
+    LC_ALL: C
+  vars:
+    falco_version: '0.45.2'
+    falco_deb_sha256: cc237bf34e0886e1735bb4eb576b0a20a880f3afe158412522118f49fd260eb1
+    falco_key_sha256: b4ea2e03c13bd49f1fbbbcb10f7eec5404b6663218109cac7c3a08a6232c8c04
+    falco_rules_sha256: 30a1a60263ab97650c851011468da03b17fc0096a7cfa3b6686eba5de73b865b
+    falco_key_url: https://falco.org/repo/falcosecurity-packages.asc
+    falco_keyring: /usr/share/keyrings/trigenys-falco.asc
+    falco_source_list: /etc/apt/sources.list.d/trigenys-falco.list
+    falco_marker_dir: /var/lib/trigenys-falco
+    falco_follower_mask: /etc/systemd/system/falcoctl-artifact-follow.service
+    falco_dropin_dir: /etc/systemd/system/falco-modern-bpf.service.d
+    falco_memory_max: 512M
+    falco_cpu_quota: 100%
+    falco_metrics_interval: 1h
+    falco_ci_extra_write_dirs: []
+    falco_extra_secret_files: []
+  tasks:
+    - name: Require reviewed single host, action and approvals
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined and ansible_limit | length > 0
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - ansible_user | default('') == 'trigenys-admin'
+          - falco_action | default('') in ['install', 'activate', 'rollback']
+          - falco_review_approved | default(false) | bool
+          - ansible_check_mode or (falco_apply_approved | default(false) | bool)
+          - falco_target_kind | default('') in ['disposable_lab', 'production']
+          - falco_target_kind == 'disposable_lab' or (falco_lab_qualified | default(false) | bool)
+          - >-
+            (falco_console_verified | default(false) | bool) or
+            (falco_target_kind == 'production' and
+             (falco_d1_console_exception_approved | default(false) | bool) and
+             (falco_d1_owner_risk_accepted | default(false) | bool))
+          - falco_action == 'rollback' or falco_ci_user | default('') is match('^[a-z_][a-z0-9_-]*$')
+          - lookup('env', 'GITHUB_ACTIONS') | length == 0
+          - lookup('env', 'CI') | length == 0
+        fail_msg: Requires one reviewed host, an explicit action, approvals and a console or recorded exception.
+      no_log: true
+
+    - ansible.builtin.setup:
+        gather_subset: [min, virtual]
+    - ansible.builtin.stat:
+        path: /sys/kernel/btf/vmlinux
+      register: falco_btf
+    - name: Require the qualified platform
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '24.04'
+          - ansible_facts.architecture == 'x86_64'
+          - ansible_facts.virtualization_type not in ['docker', 'container', 'containerd', 'lxc', 'podman', 'openvz']
+          - ansible_facts.kernel is version('5.8', '>=')
+          - falco_btf.stat.exists
+          - falco_action == 'rollback' or ansible_facts.memtotal_mb >= 2048
+
+    - name: Read package state
+      ansible.builtin.command:
+        argv: [dpkg-query, -W, '-f=${db:Status-Status} ${Version}', falco]
+      register: falco_dpkg
+      failed_when: falco_dpkg.rc not in [0, 1]
+      changed_when: false
+      check_mode: false
+    - ansible.builtin.stat:
+        path: "{{ falco_marker_dir }}/installed"
+      register: falco_marker
+    - ansible.builtin.set_fact:
+        falco_installed: "{{ falco_dpkg.stdout.startswith('installed ') }}"
+        falco_owned: "{{ falco_marker.stat.exists }}"
+    - name: Refuse to adopt a Falco this playbook did not install
+      ansible.builtin.assert:
+        that:
+          - falco_owned or falco_dpkg.rc == 1 or falco_dpkg.stdout.startswith('not-installed')
+    - name: Refuse an unreviewed installed version
+      ansible.builtin.assert:
+        that: falco_dpkg.stdout == 'installed ' ~ falco_version
+      when: falco_installed and falco_action != 'rollback'
+
+    - name: Install the pinned package and frozen configuration
+      when: falco_action == 'install'
+      block:
+        - name: Read the CI account
+          ansible.builtin.getent:
+            database: passwd
+            key: "{{ falco_ci_user }}"
+        - name: Derive the CI account identifiers
+          ansible.builtin.set_fact:
+            falco_ci_uid: "{{ getent_passwd[falco_ci_user][1] }}"
+            falco_ci_write_dirs: >-
+              {{ [getent_passwd[falco_ci_user][4], '/tmp', '/var/tmp', '/dev', '/proc',
+                  '/run/user/' ~ getent_passwd[falco_ci_user][1]] + falco_ci_extra_write_dirs }}
+        - name: Refuse a root or system-wide CI home
+          ansible.builtin.assert:
+            that:
+              - falco_ci_uid | int > 0
+              - getent_passwd[falco_ci_user][4] not in ['/', '/root', '/home', '/usr', '/var', '/etc']
+
+        - name: Announce the package transaction in simulation
+          ansible.builtin.debug:
+            msg: "Would add the signed Falco repository and install falco={{ falco_version }} without starting it."
+          when: ansible_check_mode and not falco_installed
+
+        - name: Record ownership before the first change
+          ansible.builtin.file:
+            path: "{{ falco_marker_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: '0700'
+        - ansible.builtin.copy:
+            dest: "{{ falco_marker_dir }}/installed"
+            content: "falco={{ falco_version }}\n"
+            owner: root
+            group: root
+            mode: '0600'
+        - name: Mask automatic rule updates before the package can pull them in
+          ansible.builtin.file:
+            src: /dev/null
+            dest: "{{ falco_follower_mask }}"
+            state: link
+        - name: Add the pinned repository signing key
+          ansible.builtin.get_url:
+            url: "{{ falco_key_url }}"
+            dest: "{{ falco_keyring }}"
+            checksum: "sha256:{{ falco_key_sha256 }}"
+            owner: root
+            group: root
+            mode: '0644'
+        - ansible.builtin.copy:
+            dest: "{{ falco_source_list }}"
+            content: "deb [signed-by={{ falco_keyring }}] https://download.falco.org/packages/deb stable main\n"
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Install the exact package
+          when: not falco_installed and not ansible_check_mode
+          block:
+            - name: Refresh only the Falco index
+              ansible.builtin.command:
+                argv:
+                  - apt-get
+                  - update
+                  - -o
+                  - Dir::Etc::sourcelist={{ falco_source_list }}
+                  - -o
+                  - Dir::Etc::sourceparts=-
+                  - -o
+                  - APT::Get::List-Cleanup=0
+              changed_when: true
+            - ansible.builtin.command:
+                argv: [apt-cache, show, "falco={{ falco_version }}"]
+              register: falco_candidate
+              changed_when: false
+            - name: Require the reviewed package digest
+              ansible.builtin.assert:
+                that: "'SHA256: ' ~ falco_deb_sha256 in falco_candidate.stdout_lines"
+            - name: Install without driver, service or rule follower
+              ansible.builtin.apt:
+                name: "falco={{ falco_version }}"
+                state: present
+                update_cache: false
+                install_recommends: false
+                fail_on_autoremove: true
+                policy_rc_d: 101
+              environment:
+                FALCO_FRONTEND: noninteractive
+                FALCO_DRIVER_CHOICE: none
+                FALCOCTL_ENABLED: 'no'
+                NEEDRESTART_SUSPEND: '1'
+
+        - name: Configure the installed package
+          when: falco_installed or not ansible_check_mode
+          block:
+            - ansible.builtin.command:
+                argv: [apt-mark, showhold, falco]
+              register: falco_hold
+              changed_when: false
+              check_mode: false
+            - name: Hold the reviewed version
+              ansible.builtin.command:
+                argv: [apt-mark, hold, falco]
+              when: falco_hold.stdout | trim != 'falco'
+              changed_when: true
+            - ansible.builtin.stat:
+                path: /etc/falco/falco_rules.yaml
+                checksum_algorithm: sha256
+              register: falco_upstream_rules
+            - ansible.builtin.find:
+                paths: /etc/falco/rules.d
+                file_type: any
+              register: falco_rules_d
+            - name: Require frozen upstream rules and no unreviewed local rules
+              ansible.builtin.assert:
+                that:
+                  - falco_upstream_rules.stat.checksum == falco_rules_sha256
+                  - falco_rules_d.files | map(attribute='path') | reject('equalto', '/etc/falco/rules.d/trigenys_rules.yaml') | list | length == 0
+            - name: Write the resource, privilege and output limits
+              ansible.builtin.file:
+                path: "{{ falco_dropin_dir }}"
+                state: directory
+                owner: root
+                group: root
+                mode: '0755'
+            - ansible.builtin.template:
+                src: templates/falco/trigenys.conf.j2
+                dest: "{{ falco_dropin_dir }}/trigenys.conf"
+                owner: root
+                group: root
+                mode: '0644'
+              register: falco_dropin
+            - ansible.builtin.template:
+                src: templates/falco/zz-trigenys.yaml.j2
+                dest: /etc/falco/config.d/zz-trigenys.yaml
+                owner: root
+                group: root
+                mode: '0644'
+              register: falco_config
+            - name: Write the local rules after validating them against the upstream set
+              ansible.builtin.template:
+                src: templates/falco/trigenys_rules.yaml.j2
+                dest: /etc/falco/rules.d/trigenys_rules.yaml
+                owner: root
+                group: root
+                mode: '0600'
+                validate: /usr/bin/falco -V /etc/falco/falco_rules.yaml -V %s
+              register: falco_local_rules
+            - name: Load the complete configuration without capturing
+              ansible.builtin.command:
+                argv: [/usr/bin/falco, --dry-run]
+              changed_when: false
+              when: not ansible_check_mode
+            - ansible.builtin.systemd_service:
+                daemon_reload: true
+              when: falco_dropin is changed and not ansible_check_mode
+            - name: Read service state
+              ansible.builtin.command:
+                argv: [systemctl, is-active, falco-modern-bpf.service]
+              register: falco_active
+              failed_when: false
+              changed_when: false
+              check_mode: false
+            - name: Restart a running sensor only when its configuration changed
+              ansible.builtin.systemd_service:
+                name: falco-modern-bpf.service
+                state: restarted
+              when:
+                - falco_active.stdout == 'active'
+                - falco_dropin is changed or falco_config is changed or falco_local_rules is changed
+
+    - name: Activate the installed sensor
+      when: falco_action == 'activate'
+      block:
+        - name: Require a completed installation
+          ansible.builtin.stat:
+            path: /etc/falco/rules.d/trigenys_rules.yaml
+          register: falco_configured
+        - ansible.builtin.assert:
+            that:
+              - falco_installed or ansible_check_mode
+              - falco_configured.stat.exists or ansible_check_mode
+        - ansible.builtin.systemd_service:
+            name: falco-modern-bpf.service
+            enabled: true
+            state: started
+            daemon_reload: true
+          when: falco_installed
+        - name: Verify the sensor stays active and the rule follower stays masked
+          when: not ansible_check_mode
+          block:
+            - ansible.builtin.pause:
+                seconds: 15
+            - ansible.builtin.command:
+                argv: [systemctl, show, falco-modern-bpf.service, -p, ActiveState, -p, NRestarts]
+              register: falco_state
+              changed_when: false
+            - ansible.builtin.command:
+                argv: [systemctl, show, falcoctl-artifact-follow.service, -p, LoadState]
+              register: falco_follower
+              changed_when: false
+            - ansible.builtin.assert:
+                that:
+                  - "'ActiveState=active' in falco_state.stdout_lines"
+                  - "'NRestarts=0' in falco_state.stdout_lines"
+                  - falco_follower.stdout == 'LoadState=masked'
+
+    - name: Remove everything this playbook installed
+      when: falco_action == 'rollback' and falco_owned
+      block:
+        - ansible.builtin.stat:
+            path: /usr/lib/systemd/system/falco-modern-bpf.service
+          register: falco_unit
+        - name: Stop and disable the sensor
+          ansible.builtin.systemd_service:
+            name: falco-modern-bpf.service
+            enabled: false
+            state: stopped
+          when: falco_unit.stat.exists
+        - ansible.builtin.command:
+            argv: [apt-mark, showhold, falco]
+          register: falco_hold_rollback
+          changed_when: false
+          check_mode: false
+        - ansible.builtin.command:
+            argv: [apt-mark, unhold, falco]
+          when: falco_hold_rollback.stdout | trim == 'falco'
+          changed_when: true
+        - name: Purge the package (journal entries are kept as evidence)
+          ansible.builtin.apt:
+            name: falco
+            state: absent
+            purge: true
+        - name: Find the Falco repository index
+          ansible.builtin.find:
+            paths: /var/lib/apt/lists
+            patterns: 'download.falco.org_*'
+          register: falco_lists
+        - name: Remove owned files, then the ownership marker last
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop: >-
+            {{ [falco_dropin_dir, '/etc/falco', '/usr/share/falco', '/var/lib/falco',
+                falco_source_list, falco_keyring, falco_follower_mask]
+               + falco_lists.files | map(attribute='path') | list + [falco_marker_dir] }}
+        - ansible.builtin.systemd_service:
+            daemon_reload: true
+          when: not ansible_check_mode
