@@ -277,6 +277,22 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 
 **Prevention:** `host-alerts.test.mjs` requires delivery after each kind of outage and a restart. Any path to Notify that must not lose alerts uses `notify-receipts.mjs` and keeps the alert until `sent`.
 
+## 2027-01-01 — A detection rule alerted on the host's own scheduled check
+
+**What happened:** the rule on secret files raised one alert at every run of a service script that reads its own root-only configuration. The lab had every planned attack and the normal CI jobs, but none of the services already scheduled on a host.
+
+**Root cause:** the silent cases were derived from the rule, not from an inventory of what runs on the host (timers, services, the files they read).
+
+**Prevention:** `falco_expected_secret_readers` declares the exact file and script; `lab/falco-host/exercise.py` checks that the declared script is ignored and that another script, the same script outside systemd and another program still alert. General rule: before enabling a detection, list the active timers and services of the host and replay each of them in the lab.
+
+### Host rollout stopped three times before it completed, same day
+
+**What happened:** one step tested the wrong endpoint, one stopped on a 12-second SSH timeout over a slow link, and one waited for a confirmation that an operator-side watcher could never send. The automatic rollback or the stop before any change held each time.
+
+**Root cause:** the scripts on the operator side were not part of the rehearsal, only the playbooks were. Waits had no limit.
+
+**Prevention:** rehearse the exact script that will run, including its watcher, a cut in the middle and the resume; bound every wait; give SSH a long timeout and retries; the script that changes the host checks its own preconditions instead of relying on another terminal.
+
 ## 2026-12-31: the newest default is not what the target host can read
 
 **What happened:** the first broker tests refused every host. The `age-encryption` package generates a post-quantum identity by default, and the `age` shipped by Ubuntu 24.04 cannot read it.
