@@ -85,7 +85,8 @@ cat "$work"/*.jsonl | jq -sc 'group_by([.source_id, .event_id]) | {
 ```
 
 Host events (auditd, CrowdSec, Falco) carry a `count`: several occurrences in
-the same window are one line.
+the same window are one line. `agent_health` lines have none: one line is one
+report of one agent.
 
 References:
 - https://developers.cloudflare.com/r2/api/s3/api/

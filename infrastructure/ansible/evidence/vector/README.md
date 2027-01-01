@@ -9,8 +9,8 @@ mTLS receiver files are retained for optional lab use; see the earlier design in
 
 ## Contract and boundaries
 
-- Scope: redacted SSH authentication metadata, 60-second heartbeat and the
-  closed host event types below, from one registered source; no raw journals,
+- Scope: redacted SSH authentication metadata, 60-second heartbeat, the
+  closed host event types and agent health states below, from one registered source; no raw journals,
   command lines, file contents or paths, usernames, keys, credentials or
   application payloads.
 - Vector sends HTTPS POST batches to `/v1/ingest` (newline-delimited UTF-8 JSON,
@@ -90,6 +90,7 @@ mTLS receiver files are retained for optional lab use; see the earlier design in
 | `auditd_tamper` | `action` (`rule_removed`, `audit_disabled`, `auditd_stopped`), `result`, `auid`, `count` | same, CONFIG_CHANGE records |
 | `crowdsec_alert` | `scenario`, `observed_ip`, `count` | journal of `crowdsec.service`, overflow lines |
 | `falco_alert` | `rule`, `priority`, `count` | JSON output of `falco-modern-bpf.service` |
+| `agent_health` | `agent`, `state` | journal of `trigenys-agent-health.service` ([agent-health](agent-health/README.md)) |
 
 Every event also has `source_id`, `source_timestamp` and `event_id`, the SHA-256
 of the journal cursor (the cursor itself is not sent). `uid` and `auid` are
@@ -101,6 +102,8 @@ address is kept as evidence, it is not attribution.
 - Identical events of a 30-second window (closed after 5 quiet seconds) become
   one event with a `count`; the timestamp and `event_id` are the first ones.
   Nothing is sampled or dropped.
+- `agent_health` lines are sent one per agent every five minutes, never grouped:
+  about 9 000 more host batches and R2 writes a month.
 - At most 6 requests per minute, about 260 000 R2 writes a month in the worst
   case, plus the heartbeats (about 43 000); the free plan includes one million
   Class A operations. A longer burst waits in its own 256 MiB disk buffer, then
@@ -115,7 +118,8 @@ address is kept as evidence, it is not attribution.
 
 Not covered: events of a previous boot not read before the reboot, journal
 rotation, records journald itself drops under load, a silent host channel (only
-the SSH channel has a heartbeat) and the diagnostics timer, which watches the
+the SSH channel has a heartbeat; agent health reports cover it once the agent
+watch is enabled) and the diagnostics timer, which watches the
 `forward` sink only. An earlier audit rule outside our set can match first and
 keep its own key, so the change is not reported.
 
@@ -128,9 +132,14 @@ First run `check-host-sources.sh` on the host (read only, states and counts).
    (see [SEC02D](../../SEC02D-AUDITD-APPLY.md)).
 3. Sender configuration: `vector validate`, restart the sender, check a fresh
    heartbeat and the sender journal.
+4. [Agent health](agent-health/README.md): install the collector and take its
+   baseline last, since the baseline covers the installed sender configuration.
+   With sorting at ingestion (`OBJECT_QUEUE`), host batches never reach the SSH
+   observers; an R2 event rule would send them to the dead-letter queue.
 
-Rollback in reverse: previous sender configuration, then `revert` of the audit
-rules, then the previous Worker only if needed. Keep the new Worker while host
+Rollback in reverse: disable the agent health timer (with direct alerts enabled,
+each watched agent is then reported missing once), previous sender
+configuration, then `revert` of the audit rules, then the previous Worker only if needed. Keep the new Worker while host
 events are still buffered: an older one refuses them. `upgrade` and `revert`
 change audit rules, so `rule_removed` events are expected during these steps.
 

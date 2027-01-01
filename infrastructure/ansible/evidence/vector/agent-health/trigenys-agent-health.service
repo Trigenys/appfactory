@@ -1,0 +1,26 @@
+[Unit]
+Description=Report the health of the host security agents
+After=systemd-journald.service
+
+[Service]
+Type=oneshot
+# Root: listing audit rules and reading the agents' private configuration need it.
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/trigenys-agent-health.py report
+StateDirectory=trigenys-agent-health
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_AUDIT_CONTROL CAP_DAC_READ_SEARCH
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+TimeoutStartSec=90s
+MemoryMax=128M
+CPUQuota=50%
+TasksMax=16

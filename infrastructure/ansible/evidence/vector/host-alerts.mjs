@@ -13,28 +13,59 @@ const REFUSED_MS = 6 * 60 * 60000;
 // Notify never resends an alert whose outcome it does not know, and reports it itself after 10 minutes.
 const UNRESOLVED_MS = 30 * 60000;
 const SEEN = 100;
+// Agents report every five minutes (agent-health/): two reports may be lost before one is called missing.
+const AGENT_SILENCE_MS = 15 * 60000;
+// An agent is only missing while its host is heard from (a heartbeat a minute): a silent host is said once, by "silent".
+const HEARTBEAT_FRESH_MS = 3 * 60000;
+export const AGENTS = ["auditd", "crowdsec", "bouncer", "vector", "falco"];
 const KINDS = {
   ssh_success: ["warning", "successful SSH authentication(s)"],
   change: ["warning", "change(s) on watched accounts, keys, tasks, services or binaries"],
   tamper: ["critical", "change(s) of the audit rules or audit service"],
   falco: ["critical", "Falco runtime alert(s)"],
   crowdsec: ["warning", "CrowdSec detection(s)", CROWDSEC_GROUP_MS],
-  silent: ["critical", "silence period(s): no heartbeat from the monitored host for 10 minutes"]
+  silent: ["critical", "silence period(s): no heartbeat from the monitored host for 10 minutes"],
+  ...Object.fromEntries(AGENTS.flatMap(agent => [
+    ["agent_" + agent, ["critical", agent + " failure(s): stopped, neutralised or no report"]],
+    ["agent_" + agent + "_restored", ["warning", agent + " recovery(ies)"]]
+  ]))
 };
 
-function add(state, kind, occurrences, now) {
-  const k = state.kinds[kind] ??= { pending: null, sealed: null, attempts: 0, due: 0, unconfirmed: 0 };
+// Agent alerts live apart: a previous version of this class, restored by a rollback, must not meet an unknown kind.
+const outbox = (state, kind) => kind.startsWith("agent_") ? state.agentAlerts : state.kinds;
+
+function add(state, kind, occurrences, now, reason) {
+  const k = outbox(state, kind)[kind] ??= { pending: null, sealed: null, attempts: 0, due: 0, unconfirmed: 0 };
   k.pending ??= { count: 0, since: now };
   k.pending.count += occurrences;
+  if (reason) k.pending.reason = reason;
+}
+
+/** One report of one agent: the first bad one is told, then the first good one after it. */
+function judge(state, [agent, status, at], now) {
+  const known = state.agents[agent] ??= { at: 0, due: 0, down: false };
+  const sentAt = Math.min(at, now);
+  if (sentAt < known.at) return; // an older report delivered late says nothing about now
+  known.at = sentAt;
+  if (status === "ok") {
+    if (known.down) add(state, "agent_" + agent + "_restored", 1, now);
+    known.down = false;
+    known.due = now + AGENT_SILENCE_MS;
+  } else {
+    if (!known.down) add(state, "agent_" + agent, 1, now, status);
+    known.down = true;
+    known.due = 0; // already told: its silence adds nothing
+  }
 }
 
 /** Freezes what is pending into one message with its own idempotency key, kept identical across retries. */
 function seal(kind, k, source) {
   const [severity, label] = KINDS[kind];
   const id = crypto.randomUUID();
-  const { count, since } = k.pending;
+  const { count, since, reason } = k.pending;
   const parts = [];
   if (count) parts.push(count + " " + label + " since " + new Date(since).toISOString() + ".");
+  if (count && reason) parts.push("Last state: " + reason + ".");
   if (k.unconfirmed) parts.push(k.unconfirmed + " earlier " + label + " without confirmed delivery.");
   k.sealed = {
     key: "host." + kind + ":" + source + ":" + id,
@@ -101,7 +132,10 @@ export class HostAlerts {
   }
 
   async load() {
-    return await this.storage.get("state") ?? { silenceAt: null, seen: [], kinds: {} };
+    const state = await this.storage.get("state") ?? { silenceAt: null, seen: [], kinds: {} };
+    state.agents ??= {};
+    state.agentAlerts ??= {};
+    return state;
   }
 
   async save(state) {
@@ -109,17 +143,30 @@ export class HostAlerts {
   }
 
   async schedule(state) {
-    const times = Object.values(state.kinds).filter(k => k.sealed || k.pending).map(k => k.due);
+    const times = [...Object.values(state.kinds), ...Object.values(state.agentAlerts)]
+      .filter(k => k.sealed || k.pending).map(k => k.due);
     if (state.silenceAt) times.push(state.silenceAt);
+    times.push(...Object.values(state.agents).map(a => a.due).filter(Boolean));
     if (times.length) await this.storage.setAlarm(Math.max(Date.now(), Math.min(...times)));
   }
 
-  /** Records one retained batch: {batch: checksum, heartbeat, alerts: {kind: occurrences}}. Nothing is sent here. */
+  /**
+   * Records one retained batch: {batch: checksum, heartbeat, alerts: {kind: occurrences},
+   * agents: [[agent, state, sourceTimeMs]]}. Nothing is sent here.
+   */
   async fetch(request) {
-    const { batch, heartbeat, alerts } = await request.json();
+    const { batch, heartbeat, alerts, agents = [] } = await request.json();
     const now = Date.now();
     const state = await this.load();
-    if (heartbeat) state.silenceAt = now + SILENCE_MS;
+    if (heartbeat) {
+      // After a gap, each agent gets a full window again: its reports may still be queued behind the outage.
+      if (now - (state.heartbeatAt ?? 0) > HEARTBEAT_FRESH_MS) {
+        for (const known of Object.values(state.agents)) if (known.due) known.due = now + AGENT_SILENCE_MS;
+      }
+      state.heartbeatAt = now;
+      state.silenceAt = now + SILENCE_MS;
+    }
+    for (const report of [...agents].sort((a, b) => a[2] - b[2])) judge(state, report, now);
     // A sender that lost the reply sends the same batch again: count it once.
     const entries = Object.entries(alerts);
     if (entries.length && !state.seen.includes(batch)) {
@@ -135,8 +182,9 @@ export class HostAlerts {
     const now = Date.now();
     let state = await this.load();
     if (this.env.NOTIFY_ALERTS !== "true") {
-      // Disabled: pending alerts are kept for a later activation, the silence watch is disarmed.
+      // Disabled: pending alerts are kept for a later activation, the silence and agent watches are disarmed.
       state.silenceAt = null;
+      state.agents = {};
       return this.save(state);
     }
     if (state.silenceAt && state.silenceAt <= now) {
@@ -144,8 +192,15 @@ export class HostAlerts {
       if (!state.kinds.silent?.sealed && !state.kinds.silent?.pending) add(state, "silent", 1, now);
       state.silenceAt = now + REPEAT_MS;
     }
+    for (const [agent, known] of Object.entries(state.agents)) {
+      if (!known.due || known.due > now) continue;
+      if (now - (state.heartbeatAt ?? 0) > HEARTBEAT_FRESH_MS) { known.due = now + AGENT_SILENCE_MS; continue; }
+      add(state, "agent_" + agent, 1, now, "no report");
+      known.down = true;
+      known.due = 0;
+    }
     const due = [];
-    for (const [kind, k] of Object.entries(state.kinds)) {
+    for (const [kind, k] of [...Object.entries(state.kinds), ...Object.entries(state.agentAlerts)]) {
       if (k.due > now) continue;
       if (!k.sealed && k.pending) seal(kind, k, this.env.SECOPS_SOURCE_ID);
       if (k.sealed) due.push([kind, k.sealed]);
@@ -156,7 +211,7 @@ export class HostAlerts {
       const result = await send(this.env, kind, sealed);
       // Batches may have been recorded during the request: apply to a fresh copy.
       state = await this.load();
-      apply(kind, state.kinds[kind], result, Date.now());
+      apply(kind, outbox(state, kind)[kind], result, Date.now());
       await this.save(state);
     }
     await this.schedule(state);

@@ -25,6 +25,8 @@ tr -d '\r' < "$sender" \
   | sed -e '/^\[sources\.\(ssh\|host\)\]$/a journalctl_path = "/e2e/journalctl"' > "$work/sender.toml"
 sources=all
 grep -q '^\[sources\.host\]$' "$work/sender.toml" || sources=ssh
+agents=yes
+grep -q '^\[transforms\.agent_allowlist\]$' "$work/sender.toml" || agents=no
 workers=(/e2e/worker.mjs)
 if [[ -n $previous ]]; then
   cp "$previous" "$work/previous.mjs"
@@ -35,7 +37,7 @@ command -v cygpath >/dev/null && mount="$(cygpath -m "$work")"
 
 docker network create --internal "$name" >/dev/null
 docker run --detach --name "$name-collector" --network "$name" --network-alias collector \
-  --memory 512m --cpus 1 --env SOURCES="$sources" --volume "$mount:/e2e:ro" \
+  --memory 512m --cpus 1 --env SOURCES="$sources" --env AGENTS="$agents" --volume "$mount:/e2e:ro" \
   "$node_image" node /e2e/collector.mjs "${workers[@]}" >/dev/null
 docker run --detach --name "$name-vector" --network "$name" --memory 1g --cpus 1 \
   --tmpfs /var/lib/trigenys-vector-sender --volume "$mount:/e2e:ro" \
