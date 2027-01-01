@@ -179,7 +179,7 @@ uid_b=$(id -u ci-runner-b)
 since=$(date +%s)
 alerted() {
   sudo -n journalctl -u falco-modern-bpf.service -o cat --no-pager --since="@$since" \
-    | grep -F '"TG CI account wrote a persistence file"' | grep -qF " uid=$uid_b "
+    | grep -F '"TG CI account wrote a persistence file"' | grep -qE "\"user\.uid\": ?$uid_b[,}]"
 }
 for _ in $(seq 30); do
   sudo -n runuser -u ci-runner-b -- /bin/sh -c 'echo "# lab" >>/home/ci-runner-b/.bashrc'
