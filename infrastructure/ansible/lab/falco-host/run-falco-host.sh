@@ -167,6 +167,30 @@ exercise metrics
 [[ $(prop falco-modern-bpf.service ActiveState) == active && $(prop falco-modern-bpf.service NRestarts) == 0 ]]
 echo 'PASS: sensor alive with no restart after cases and load'
 
+# One runner moves to its own account, as after manage-runner-isolation.yml.
+phase=second-account
+sudo -n useradd --create-home --shell /usr/sbin/nologin ci-runner-b
+sudo -n chown -R -h ci-runner-b:ci-runner-b /opt/tg-runner-b
+refute play install
+sed 's/lab-b\.service}/lab-b.service, user: ci-runner-b}/' "$tmp/vars.yml" >"$tmp/vars-b.yml"
+grep -q 'user: ci-runner-b' "$tmp/vars-b.yml"
+play install -e "@$tmp/vars-b.yml"
+uid_b=$(id -u ci-runner-b)
+since=$(date +%s)
+alerted() {
+  sudo -n journalctl -u falco-modern-bpf.service -o cat --no-pager --since="@$since" \
+    | grep -F '"TG CI account wrote a persistence file"' | grep -qF " uid=$uid_b "
+}
+for _ in $(seq 30); do
+  sudo -n runuser -u ci-runner-b -- /bin/sh -c 'echo "# lab" >>/home/ci-runner-b/.bashrc'
+  sleep 2
+  if alerted; then break; fi
+done
+alerted
+play install -e "@$tmp/vars-b.yml"
+unchanged
+echo 'PASS: a second declared account is required, watched and converges'
+
 phase=rollback
 play rollback --check
 [[ $(prop falco-modern-bpf.service ActiveState) == active ]]

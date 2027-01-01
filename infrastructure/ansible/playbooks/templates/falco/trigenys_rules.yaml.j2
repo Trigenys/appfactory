@@ -42,7 +42,7 @@
 {% endfor %}
 
 - macro: tg_ci_process
-  condition: (user.uid={{ falco_ci_uid }} and container.id=host)
+  condition: (user.uid in ({{ falco_ci_uids | join(', ') }}) and container.id=host)
 
 - list: tg_ci_write_dirs
   items: [{{ falco_ci_write_dirs | map('to_json') | join(', ') }}]

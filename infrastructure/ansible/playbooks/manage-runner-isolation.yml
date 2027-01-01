@@ -1,0 +1,156 @@
+---
+# One account per self-hosted GitHub Actions runner: no sudo, no docker, no access
+# to each other's files, hardened by a drop-in. The unit installed by the runner is
+# never edited and no runner is registered again. See RUNNER-ISOLATION.md.
+- name: Isolate self-hosted CI runners
+  hosts: all
+  gather_facts: false
+  become: true
+  environment:
+    LC_ALL: C
+  vars:
+    # Every runner unit of the host: {unit: actions.runner.<...>.service, user: <new account>}
+    runner_isolation_runners: []
+    runner_isolation_settle_seconds: 15
+  tasks:
+    - name: Require reviewed single host, action and approvals
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined and ansible_limit | length > 0
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == approved_host_id | default('')
+          - ansible_user | default('') == 'trigenys-admin'
+          - runner_isolation_action | default('') in ['apply', 'rollback']
+          - runner_isolation_review_approved | default(false) | bool
+          - ansible_check_mode or (runner_isolation_apply_approved | default(false) | bool)
+          - lookup('env', 'GITHUB_ACTIONS') | length == 0
+          - lookup('env', 'CI') | length == 0
+        fail_msg: Requires one reviewed host, an explicit action and approvals.
+      no_log: true
+
+    - name: List the runner units of the host
+      ansible.builtin.find:
+        paths: /etc/systemd/system
+        patterns: 'actions.runner.*.service'
+        file_type: any
+      register: isolation_units
+    - name: Require one distinct account for every installed runner
+      ansible.builtin.assert:
+        that:
+          - runner_isolation_runners | length > 0
+          - >-
+            runner_isolation_runners | map(attribute='unit') | sort
+            == isolation_units.files | map(attribute='path') | map('basename') | sort
+          - runner_isolation_runners | map(attribute='user') | unique | length == runner_isolation_runners | length
+        fail_msg: Declare every actions.runner.*.service of this host, each with its own account.
+    - name: Require plain unit and account names
+      ansible.builtin.assert:
+        that:
+          - item.unit is match('^actions[.]runner[.][A-Za-z0-9._-]+[.]service$')
+          - item.user is match('^[a-z_][a-z0-9_-]{0,30}$')
+          - item.user != 'root'
+      loop: "{{ runner_isolation_runners }}"
+
+    - name: Read the installed units
+      ansible.builtin.slurp:
+        src: "/etc/systemd/system/{{ item.unit }}"
+      loop: "{{ runner_isolation_runners }}"
+      register: isolation_unit_files
+    - name: Derive directory and original account from each unit
+      ansible.builtin.set_fact:
+        isolation_runners: >-
+          {{ (isolation_runners | default([])) + [{
+               'unit': item.item.unit,
+               'user': item.item.user,
+               'dir': item.content | b64decode | regex_findall('(?m)^WorkingDirectory=(.*)$') | join('') | trim,
+               'legacy': item.content | b64decode | regex_findall('(?m)^User=(.*)$') | join('') | trim}] }}
+      loop: "{{ isolation_unit_files.results }}"
+      loop_control:
+        label: "{{ item.item.unit }}"
+    - name: Require separate installations run by another unprivileged account
+      ansible.builtin.assert:
+        that:
+          - item.dir is match('^/opt/[A-Za-z0-9_-][A-Za-z0-9._-]*$')
+          - item.legacy is match('^[a-z_][a-z0-9_-]*$')
+          - item.legacy != 'root'
+          - item.user not in isolation_runners | map(attribute='legacy') | list
+          - isolation_runners | map(attribute='dir') | unique | length == isolation_runners | length
+      loop: "{{ isolation_runners }}"
+    - name: Inspect the installations
+      ansible.builtin.stat:
+        path: "{{ item.dir }}"
+      loop: "{{ isolation_runners }}"
+      register: isolation_dirs
+    - name: Require real directories
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists and item.stat.isdir and not item.stat.islnk
+        quiet: true
+      loop: "{{ isolation_dirs.results }}"
+
+    - name: Read the accounts
+      ansible.builtin.getent:
+        database: passwd
+    - name: Read the groups of accounts that already exist
+      ansible.builtin.command:
+        argv: [id, -nG, "{{ item.user }}"]
+      loop: "{{ isolation_runners }}"
+      when: item.user in getent_passwd
+      register: isolation_groups
+      changed_when: false
+      check_mode: false
+    - name: Refuse to reuse a login, system or privileged account
+      ansible.builtin.assert:
+        that:
+          - getent_passwd[item.item.user][1] | int >= 1000
+          - getent_passwd[item.item.user][4] == '/home/' ~ item.item.user
+          - getent_passwd[item.item.user][5] == '/usr/sbin/nologin'
+          - item.stdout == item.item.user
+        quiet: true
+      loop: "{{ isolation_groups.results }}"
+      loop_control:
+        label: "{{ item.item.user }}"
+      when: item is not skipped
+
+    - name: Reconcile the runners one at a time
+      ansible.builtin.include_tasks: "tasks/runner-isolation-{{ runner_isolation_action }}.yml"
+      loop: "{{ isolation_runners }}"
+      loop_control:
+        loop_var: runner
+        label: "{{ runner.unit }}"
+
+    - name: Verify the isolation
+      when: runner_isolation_action == 'apply' and not ansible_check_mode
+      block:
+        - name: Read the groups of the runner accounts
+          ansible.builtin.command:
+            argv: [id, -nG, "{{ item.user }}"]
+          loop: "{{ isolation_runners }}"
+          register: isolation_final_groups
+          changed_when: false
+          failed_when: isolation_final_groups.stdout != item.user
+        - name: Refuse any sudo rule for a runner account
+          ansible.builtin.command:
+            argv: [sudo, -n, -l, -U, "{{ item.user }}"]
+          loop: "{{ isolation_runners }}"
+          register: isolation_sudo
+          changed_when: false
+          failed_when: "'is not allowed to run sudo' not in isolation_sudo.stdout"
+        - name: Require that no runner account can read another installation or home
+          ansible.builtin.command:
+            argv:
+              - runuser
+              - -u
+              - "{{ item.0.user }}"
+              - --
+              - sh
+              - -c
+              - 'test ! -r "$1" && test ! -r "$2"'
+              - sh
+              - "{{ item.1.dir }}"
+              - "/home/{{ item.1.user }}"
+          loop: "{{ isolation_runners | product(isolation_runners) | list }}"
+          loop_control:
+            label: "{{ item.0.user }} -> {{ item.1.user }}"
+          when: item.0.unit != item.1.unit
+          changed_when: false

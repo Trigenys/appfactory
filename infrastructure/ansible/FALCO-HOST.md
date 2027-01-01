@@ -45,15 +45,22 @@ Upgrading means changing the four pins together and running the lab again.
 | Standard input redirected to a network connection | Critical | loopback; stdout-only redirections |
 | CI account wrote / moved a persistence file | Critical | none |
 | CI account scheduled or enabled a task | Critical | `crontab -l` |
-| CI account wrote outside its work and temporary directories | Warning | CI home, `/tmp`, `/var/tmp`, `/dev`, `/proc`, own runtime directory, `falco_ci_extra_write_dirs` |
+| CI account wrote outside its work and temporary directories | Warning | CI homes, `/tmp`, `/var/tmp`, `/dev`, `/proc`, their runtime directories, `falco_ci_extra_write_dirs` |
 | Private key or secret file read | Warning | `systemd`, OpenSSH binaries, runner binaries on their own credential files |
 
 ## Runner installations
 
 Each runner of the host is declared in `falco_ci_runners`: `dir` (installation),
-`unit` (systemd service) and `work` (default `<dir>/_work`). `install` refuses an
-empty list or a directory not owned by `falco_ci_user`. Everything under `dir` is
-the installation, except `work` and `<dir>/_diag`.
+`unit` (systemd service), `work` (default `<dir>/_work`) and `user` (default
+`falco_ci_user`). `install` refuses an empty list or a directory not owned by its
+declared account. Everything under `dir` is the installation, except `work` and
+`<dir>/_diag`.
+
+Runners isolated with one account each ([RUNNER-ISOLATION.md](RUNNER-ISOLATION.md))
+declare that account in `user`; run `install` again after changing it. Every
+declared account, plus `falco_ci_user`, is covered by the CI account rules. Their
+homes form one common allowed set: a write from one account into another home is
+left to file permissions.
 
 | Rule (prefix `TG Runner`, all Critical) | Fires on | Not on |
 |---|---|---|
@@ -112,8 +119,9 @@ release upgrade and the target's own jobs are not proven.
 ## Before touching a server
 
 Run `playbooks/files/falco-preflight.sh` as root on the target (read-only). It
-must show no `BLOCK`. The `runner unit` lines give the account for `falco_ci_user`;
-the `falco_ci_runners entry` lines give one declaration per runner. If a runner
+must show no `BLOCK`. The `runner unit` lines give the account for `falco_ci_user`
+(any one of them if the runners have separate accounts); the `falco_ci_runners
+entry` lines give one declaration per runner. If a runner
 was configured with another work folder, add `work:`. Directories outside the
 home, `/tmp` and the runners' own `_work` go in `falco_ci_extra_write_dirs`.
 
@@ -130,7 +138,7 @@ falco_lab_qualified: true        # only after a green lab run on the merged revi
 falco_console_verified: true     # provider console tested
 falco_ci_user: <runner account>
 falco_ci_runners:
-  - {dir: <runner installation>, unit: <runner unit>.service}
+  - {dir: <runner installation>, unit: <runner unit>.service}  # user: <account> if it differs
 falco_ci_extra_write_dirs: []
 falco_extra_secret_files: []
 ```
@@ -207,7 +215,7 @@ carries the host name and the addresses of every network interface**, and Falco
   runner release upgrade and the kernel of the target are checked only at
   installation.
 - Renaming a parent directory of an installation is not matched.
-- Persistence detection covers the listed paths and commands, for the CI account
-  only. Auditd and integrity checks remain separate controls.
+- Persistence detection covers the listed paths and commands, for the declared CI
+  accounts only. Auditd and integrity checks remain separate controls.
 - No prevention, no network policy, no detection of what a CI job does inside its
   own working directory.

@@ -34,7 +34,7 @@ info 'docker or containerd socket' "$(ls /run/docker.sock /run/containerd/contai
 # Runner services decide the CI account and any extra writable directory.
 for unit in $(systemctl list-units --type=service --all --no-legend 'actions.runner.*' | awk '{print $1}'); do
   systemctl show "$unit" -p User -p WorkingDirectory -p ActiveState | tr '\n' ' ' | sed 's/^/INFO  runner unit: /'; echo
-  info 'falco_ci_runners entry' "{dir: $(systemctl show "$unit" -p WorkingDirectory --value), unit: $unit}"
+  info 'falco_ci_runners entry' "{dir: $(systemctl show "$unit" -p WorkingDirectory --value), unit: $unit, user: $(systemctl show "$unit" -p User --value)}"
 done
 info 'runner units found' "$(systemctl list-units --type=service --all --no-legend 'actions.runner.*' | wc -l)"
 exit "$ok"
