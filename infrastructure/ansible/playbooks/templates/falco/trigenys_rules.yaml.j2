@@ -353,7 +353,9 @@
                       /usr/bin/ssh, /usr/bin/ssh-add, /usr/bin/ssh-agent, /usr/bin/ssh-keygen) or
      ((fd.name endswith "/.credentials" or fd.name endswith "/.credentials_rsaparams") and
       (proc.exepath endswith "/Runner.Listener" or proc.exepath endswith "/Runner.Worker" or
-       proc.exepath endswith "/Runner.PluginHost")))
+       proc.exepath endswith "/Runner.PluginHost")){% for r in falco_expected_secret_readers %} or
+     (fd.name={{ r.file | to_json }} and proc.args={{ r.script | to_json }} and proc.ppid=1 and
+      proc.exepath in (/usr/bin/bash, /usr/bin/dash)){% endfor %})
 
 - rule: TG Private key or secret file read
   desc: A private key, runner credential or service secret file was opened for reading.

@@ -28,6 +28,9 @@
     falco_ci_runners: []
     falco_ci_extra_write_dirs: []
     falco_extra_secret_files: []
+    # Shell scripts started by systemd that source their own secret file:
+    # {file: <secret file>, script: <script path>}
+    falco_expected_secret_readers: []
   tasks:
     - name: Require reviewed single host, action and approvals
       ansible.builtin.assert:
@@ -117,6 +120,12 @@
               - item.unit == '' or item.unit is match('^[A-Za-z0-9@._-]+[.]service$')
               - not (item.dir ~ '/').startswith(item.work ~ '/')
           loop: "{{ falco_runners }}"
+        - name: Refuse unclear expected secret readers
+          ansible.builtin.assert:
+            that:
+              - item.file is match('^(/[A-Za-z0-9._-]+)+$')
+              - item.script is match('^(/[A-Za-z0-9._-]+)+$')
+          loop: "{{ falco_expected_secret_readers }}"
         - name: Inspect the runner installations
           ansible.builtin.stat:
             path: "{{ item.dir }}"

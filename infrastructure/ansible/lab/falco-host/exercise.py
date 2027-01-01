@@ -125,6 +125,9 @@ def setup():
     write(f"{HOME}/.ssh/id_ed25519.pub", "lab fixture, not a key\n")
     write(f"{HOME}/actions/.credentials_rsaparams", "lab fixture\n", 0o600)
     write("/etc/tg-lab.env", "LAB_FIXTURE=1\n", owner=None)
+    write("/etc/tg-health.env", "LAB_FIXTURE=1\n", owner=None)
+    write(f"{LAB}/health.sh", "#!/usr/bin/env bash\n. /etc/tg-health.env\n", 0o755, owner=None)
+    write(f"{LAB}/other.sh", "#!/usr/bin/env bash\n. /etc/tg-health.env\n", 0o755, owner=None)
     write(f"{LAB}/secret.conf", "lab fixture\n", owner=None)
     for name in ("xmrig", "xmrigx", "tgstratpos", "tgstratneg", "tgworkexec"):
         binary("/usr/bin/true", f"{WORK}/{name}")
@@ -171,6 +174,10 @@ def cases():
     as_user(f"/usr/bin/cat {HOME}/.ssh/id_ed25519 /etc/tg-lab.env {HOME}/actions/.credentials_rsaparams "
             f"{LAB}/secret.conf {HOME}/.ssh/id_ed25519.pub; true")
     as_user(f"./Runner.Listener {HOME}/actions/.credentials_rsaparams; true")
+    run(["/usr/bin/systemd-run", "--wait", "--collect", "--quiet", f"{LAB}/health.sh"])
+    run(["/usr/bin/systemd-run", "--wait", "--collect", "--quiet", "--uid=nobody", f"{LAB}/other.sh"])
+    run([f"{LAB}/health.sh"])
+    run(["/usr/bin/cat", "/etc/tg-health.env"])
     run(["/usr/bin/cat", "/etc/shadow"])
     run(["/usr/bin/cat", "/etc/hostname"])
     time.sleep(8)
@@ -193,6 +200,7 @@ def cases():
     task = "TG CI account scheduled or enabled a task"
     outside = "TG CI account wrote outside its work and temporary directories"
     secret = "TG Private key or secret file read"
+    health = field("fd.name", "/etc/tg-health.env")
     shm, sensitive = "Execution from /dev/shm", "Read sensitive file untrusted"
 
     table = [
@@ -225,6 +233,11 @@ def cases():
         ("other user outside", outside, field("fd.name", f"{LAB}/world/tgother"), False),
         ("SSH private key", secret, field("fd.name", f"{HOME}/.ssh/id_ed25519"), True),
         ("service .env file", secret, field("fd.name", "/etc/tg-lab.env"), True),
+        ("service script sourcing its own file", secret,
+         both(health, field("proc.pname", "systemd"), field("user.name", "root")), False),
+        ("other service script on that file", secret, both(health, field("user.name", "nobody")), True),
+        ("same script outside systemd", secret, both(health, field("proc.pname", "python3")), True),
+        ("other program on that file", secret, both(health, field("proc.name", "cat")), True),
         ("runner credential by cat", secret,
          both(field("fd.name", f"{HOME}/actions/.credentials_rsaparams"), field("proc.name", "cat")), True),
         ("declared secret file", secret, field("fd.name", f"{LAB}/secret.conf"), True),

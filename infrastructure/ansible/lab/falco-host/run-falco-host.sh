@@ -71,6 +71,8 @@ falco_console_verified: true
 falco_ci_user: ci-runner
 falco_metrics_interval: 15s
 falco_extra_secret_files: [/srv/tg-lab/secret.conf]
+falco_expected_secret_readers:
+  - {file: /etc/tg-health.env, script: /srv/tg-lab/health.sh}
 falco_ci_runners:
   - {dir: /opt/tg-runner-a, unit: actions.runner.lab-a.service}
   - {dir: /opt/tg-runner-b, unit: actions.runner.lab-b.service}
