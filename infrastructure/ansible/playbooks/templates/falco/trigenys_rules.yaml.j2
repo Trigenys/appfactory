@@ -113,11 +113,15 @@
 
 # --- Reverse shell. Upstream only covers containers. Only stdin is matched:
 # "echo > /dev/tcp/..." health checks redirect stdout, a shell needs stdin.
+# sshd hands every accepted connection to its child as stdin: without the exception,
+# each login attempt from the Internet would raise this alert. Only the system sshd,
+# started by sshd, on a connection it accepted, is ignored.
 - rule: TG Standard input redirected to a network connection
   desc: A socket to a non-loopback address became the standard input of a process.
   condition: >
     evt.type in (dup, dup2, dup3) and evt.rawres=0 and fd.type in (ipv4, ipv6)
     and not fd.sip in ("127.0.0.1", "::1")
+    and not (proc.exepath="/usr/sbin/sshd" and proc.pname=sshd and fd.is_server=true)
   output: >-
     evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
     parent=%proc.pname remote_ip=%fd.sip remote_port=%fd.sport container=%container.id
@@ -349,7 +353,9 @@
                       /usr/bin/ssh, /usr/bin/ssh-add, /usr/bin/ssh-agent, /usr/bin/ssh-keygen) or
      ((fd.name endswith "/.credentials" or fd.name endswith "/.credentials_rsaparams") and
       (proc.exepath endswith "/Runner.Listener" or proc.exepath endswith "/Runner.Worker" or
-       proc.exepath endswith "/Runner.PluginHost")))
+       proc.exepath endswith "/Runner.PluginHost")){% for r in falco_expected_secret_readers %} or
+     (fd.name={{ r.file | to_json }} and proc.args={{ r.script | to_json }} and proc.ppid=1 and
+      proc.exepath in (/usr/bin/bash, /usr/bin/dash)){% endfor %})
 
 - rule: TG Private key or secret file read
   desc: A private key, runner credential or service secret file was opened for reading.

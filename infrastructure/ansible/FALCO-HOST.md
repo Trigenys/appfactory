@@ -42,11 +42,11 @@ Upgrading means changing the four pins together and running the lab again.
 | Stratum protocol on command line | Critical | none |
 | Outbound connection to a usual mining pool port | Warning | loopback and private ranges |
 | Execution from a temporary directory | Warning | `go` build cache run by `go`; root `debconf` scripts |
-| Standard input redirected to a network connection | Critical | loopback; stdout-only redirections |
+| Standard input redirected to a network connection | Critical | loopback; stdout-only redirections; connections accepted by the system `sshd` (every login attempt) |
 | CI account wrote / moved a persistence file | Critical | none |
 | CI account scheduled or enabled a task | Critical | `crontab -l` |
 | CI account wrote outside its work and temporary directories | Warning | CI home, `/tmp`, `/var/tmp`, `/dev`, `/proc`, own runtime directory, `falco_ci_extra_write_dirs` |
-| Private key or secret file read | Warning | `systemd`, OpenSSH binaries, runner binaries on their own credential files |
+| Private key or secret file read | Warning | `systemd`, OpenSSH binaries, runner binaries on their own credential files, `falco_expected_secret_readers` (one script, started by systemd, on its own file) |
 
 ## Runner installations
 
@@ -133,6 +133,8 @@ falco_ci_runners:
   - {dir: <runner installation>, unit: <runner unit>.service}
 falco_ci_extra_write_dirs: []
 falco_extra_secret_files: []
+falco_expected_secret_readers:
+  - {file: /etc/<service>.env, script: <script sourcing it>}
 ```
 
 ```bash
