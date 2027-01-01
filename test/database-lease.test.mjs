@@ -210,8 +210,8 @@ test("Studio staging lease is distinct, explicit, and never falls back to produc
   assert.equal(issueDatabaseLease(config,production,{repository}).database,"trigenys_studio");
   assert.throws(()=>issueDatabaseLease({...config,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:undefined},staging,{repository,environment:"staging"}),e=>e.code==="DATABASE_LEASE_NOT_CONFIGURED");
   assert.throws(()=>issueDatabaseLease({...config,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING:config.HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_PRODUCTION},staging,{repository,environment:"staging"}),e=>e.code==="DATABASE_LEASE_INVALID_PROFILE");
-  for(const projectId of [undefined,"little-frog-93793324"])assert.throws(()=>issueDatabaseLease({...config,STUDIO_STAGING_NEON_PROJECT_ID:projectId},staging,{repository,environment:"staging"}),e=>e.code==="DATABASE_LEASE_NOT_CONFIGURED");
-  assert.throws(()=>issueDatabaseLease({...config,STUDIO_STAGING_NEON_BRANCH_ID:"br-twilight-star-b2orr8hw"},staging,{repository,environment:"staging"}),e=>e.code==="DATABASE_LEASE_NOT_CONFIGURED");
+  for(const projectId of [undefined,"little-frog-93793324","plain-queen-04303514"])assert.throws(()=>issueDatabaseLease({...config,STUDIO_STAGING_NEON_PROJECT_ID:projectId},staging,{repository,environment:"staging"}),e=>e.code==="DATABASE_LEASE_NOT_CONFIGURED");
+  for(const branchId of ["br-twilight-star-b2orr8hw","br-noisy-forest-bhb1okfi"])assert.throws(()=>issueDatabaseLease({...config,STUDIO_STAGING_NEON_BRANCH_ID:branchId},staging,{repository,environment:"staging"}),e=>e.code==="DATABASE_LEASE_NOT_CONFIGURED");
 });
 
 test("roadmap refresh binds signed workflow, source, main ref, event and commit",async()=>{
