@@ -20,12 +20,32 @@ exact string `true`.
 | `host.tamper` | `auditd_tamper` | critical |
 | `host.falco` | `falco_alert` above `notice` | critical |
 | `host.crowdsec` | `crowdsec_alert`: the first at once, then at most one summary per hour | warning |
+| `host.agent_<agent>` | that agent reports itself bad, or no longer reports while the host is heard | critical |
+| `host.agent_<agent>_restored` | its first good report afterwards | warning |
 
 A message holds a code, a count and the time of the first occurrence, never an
-address, account, rule key, scenario or path. Refused logins are not sent:
+address, account, rule key, scenario or path. An agent failure also names the
+agent and its last state, from the closed list of
+[agent-health](agent-health/README.md). Refused logins are not sent:
 CrowdSec reports the repeated ones. A message means "go and read the evidence"
 ([READ-EVIDENCE.md](READ-EVIDENCE.md)). Do not enable it together with the SSH
 login observer of section 2, or each login is reported twice.
+
+### Agent watch
+
+`<agent>` is `auditd`, `crowdsec`, `bouncer`, `vector` or `falco`; the reports
+come from [agent-health](agent-health/README.md), every five minutes.
+
+- One alert per outage and one on recovery: further bad reports add nothing.
+- An agent is missing after 15 minutes without a report, only while a heartbeat
+  arrived in the last 3 minutes. A silent host gives `host.silent` alone; when
+  heartbeats return, every agent gets 15 minutes again.
+- The watch of an agent starts with its first report. A report older than the
+  last one judged is ignored.
+- A stopped Vector shows as `host.silent`; its state follows if it reports late.
+- Root on the host can forge good reports: this proves an absence, not honesty.
+- A previous Worker refuses `agent_health` (400, retried by the sender). Its
+  alert object ignores the stored agent watch, so a rollback stays possible.
 
 ### Delivery
 
@@ -100,7 +120,7 @@ change and a D1 migration, every merge there deploys production, and its
 3. Trigger one SSH login and one silence on purpose, and check both arrive.
 
 Rollback: set `NOTIFY_ALERTS` to `false` (pending alerts stay stored, the silence
-watch is disarmed). Keep the code and the class: Cloudflare does not roll back
+and agent watches are disarmed). Keep the code and the class: Cloudflare does not roll back
 across a Durable Object class migration, so decide on this before step 2 if a
 version rollback must stay possible.
 

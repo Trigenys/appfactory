@@ -1,0 +1,11 @@
+[Unit]
+Description=Report the health of the host security agents every five minutes
+
+[Timer]
+OnBootSec=2min
+# The Worker reports an agent missing after 15 minutes: keep several reports inside.
+OnUnitInactiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

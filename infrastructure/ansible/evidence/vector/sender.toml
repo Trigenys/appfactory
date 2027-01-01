@@ -10,12 +10,13 @@ include_units = ["ssh.service", "sshd.service"]
 current_boot_only = true
 emit_cursor = true
 
-# Kernel audit records, CrowdSec and Falco. Reading them needs no privilege beyond
-# the systemd-journal group. The two filters are alternatives, not a conjunction.
+# Kernel audit records, CrowdSec, Falco and the agent health report. Reading them
+# needs no privilege beyond the systemd-journal group. The two filters are
+# alternatives, not a conjunction.
 [sources.host]
 type = "journald"
 include_matches._TRANSPORT = ["audit"]
-include_matches._SYSTEMD_UNIT = ["crowdsec.service", "falco-modern-bpf.service"]
+include_matches._SYSTEMD_UNIT = ["crowdsec.service", "falco-modern-bpf.service", "trigenys-agent-health.service"]
 current_boot_only = true
 emit_cursor = true
 
@@ -195,6 +196,35 @@ uid = "discard"
 auid = "discard"
 count = "sum"
 
+# One state per agent from trigenys-agent-health.service (agent-health/). Not
+# grouped: every report is a sign of life, and its absence is what the Worker judges.
+[transforms.agent_allowlist]
+type = "remap"
+inputs = ["host"]
+drop_on_error = true
+drop_on_abort = true
+source = '''
+if ._SYSTEMD_UNIT != "trigenys-agent-health.service" { abort }
+source_id = get_env_var!("SECOPS_SOURCE_ID")
+if !match(source_id, r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$') { abort }
+cursor = string!(.__CURSOR)
+source_timestamp = parse_timestamp!(.timestamp, format: "%+")
+report, err = parse_json(string!(.message))
+if err != null { abort }
+agent = to_string(report.agent) ?? ""
+state = to_string(report.state) ?? ""
+if !includes(["auditd", "crowdsec", "bouncer", "vector", "falco"], agent) { abort }
+if !includes(["ok", "stopped", "disabled", "rules_changed", "events_lost", "no_activity", "unknown"], state) { abort }
+. = {
+  "source_id": source_id,
+  "source_timestamp": source_timestamp,
+  "event_id": sha2(cursor, variant: "SHA-256"),
+  "event_type": "agent_health",
+  "agent": agent,
+  "state": state
+}
+'''
+
 # One-way HTTPS ingestion; the Worker returns 2xx only after R2 commit.
 [sinks.forward]
 type = "http"
@@ -230,7 +260,7 @@ status_codes = [401, 403, 404, 408, 425, 429, 500, 502, 503, 504, 520, 521, 522,
 # At most 6 requests a minute; a longer burst queues on disk.
 [sinks.forward_host]
 type = "http"
-inputs = ["host_grouped"]
+inputs = ["host_grouped", "agent_allowlist"]
 uri = "${SECOPS_COLLECTOR_URL:?private Worker HTTPS ingestion URL required}"
 method = "post"
 auth.strategy = "bearer"

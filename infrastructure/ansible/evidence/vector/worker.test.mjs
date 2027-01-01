@@ -219,7 +219,8 @@ const HOST = {
   auditd_change: { rule_key: "trigenys_runner", result: "success", uid: 0, auid: 1000, count: 3 },
   auditd_tamper: { action: "rule_removed", result: "success", auid: -1, count: 1 },
   crowdsec_alert: { scenario: "crowdsecurity/ssh-bf", observed_ip: "192.0.2.10", count: 2 },
-  falco_alert: { rule: "Terminal shell in container", priority: "warning", count: 1 }
+  falco_alert: { rule: "Terminal shell in container", priority: "warning", count: 1 },
+  agent_health: { agent: "falco", state: "ok" }
 };
 const stored = bucket => new TextDecoder().decode([...bucket.objects.values()][0].bytes);
 
@@ -245,7 +246,9 @@ test("host events: anything outside the closed vocabulary is refused without a w
     ["crowdsec_alert", { scenario: "a/b/c" }], ["crowdsec_alert", { scenario: ["crowdsecurity/ssh-bf"] }],
     ["crowdsec_alert", { observed_ip: "not-an-address" }], ["falco_alert", { priority: "Warning" }],
     ["falco_alert", { rule: "x\ny" }], ["falco_alert", { rule: "a".repeat(129) }],
-    ["falco_alert", { output: "proc.cmdline=..." }]
+    ["falco_alert", { output: "proc.cmdline=..." }],
+    ["agent_health", { agent: "sshd" }], ["agent_health", { agent: ["falco"] }],
+    ["agent_health", { state: "broken" }], ["agent_health", { count: 1 }], ["agent_health", { detail: "/etc" }]
   ];
   for (const [type, changes] of refused) {
     const { bucket, send } = setup();

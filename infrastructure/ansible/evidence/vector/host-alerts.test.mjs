@@ -349,3 +349,97 @@ test("disabled with alerts pending: kept and unsent, silence disarmed, sent afte
   await r.run(MINUTE);
   assert.deepEqual(r.delivered.map(b => b.code), ["host.ssh_success"]);
 });
+
+const health = (agent, state = "ok", at = Date.now()) =>
+  event("agent_health", { source_timestamp: new Date(at).toISOString(), agent, state });
+const codes = bodies => bodies.map(b => b.code);
+
+/** The host as it lives: a heartbeat every minute and, every five, one report per agent that still reports. */
+async function live(r, minutes, states = { auditd: "ok", crowdsec: "ok", vector: "ok", falco: "ok" }) {
+  for (let i = 0; i < minutes; i++) {
+    const reports = i % 5 ? [] : Object.entries(states).map(([agent, state]) => health(agent, state));
+    assert.equal(await r.send(heartbeat(), ...reports), 204);
+    await r.run(MINUTE);
+  }
+}
+
+for (const state of ["stopped", "disabled", "rules_changed", "events_lost", "no_activity", "unknown"]) {
+  test("agent " + state + ": one alert for the outage, one for the recovery, that agent only", async t => {
+    const r = rig(t);
+    await live(r, 30);
+    assert.equal(r.calls.length, 0);
+    await live(r, 120, { auditd: "ok", crowdsec: "ok", vector: "ok", falco: state });
+    assert.deepEqual(r.delivered.map(b => [b.code, b.severity]), [["host.agent_falco", "critical"]]);
+    assert.match(r.delivered[0].summary,
+      new RegExp("^1 falco failure\\(s\\): stopped, neutralised or no report since [0-9T:.-]+Z\\. Last state: " + state + "\\.$"));
+    await live(r, 120);
+    assert.deepEqual(r.delivered.map(b => [b.code, b.severity]),
+      [["host.agent_falco", "critical"], ["host.agent_falco_restored", "warning"]]);
+    assert.ok(!Object.keys(r.state().kinds).some(kind => kind.startsWith("agent_")), "unknown to a previous version");
+  });
+}
+
+test("agent whose reports stop while the host is heard: one alert after fifteen minutes, then its recovery", async t => {
+  const r = rig(t);
+  await live(r, 11);
+  await live(r, 5, { auditd: "ok", crowdsec: "ok", vector: "ok" });
+  assert.equal(r.calls.length, 0);
+  await live(r, 120, { auditd: "ok", crowdsec: "ok", vector: "ok" });
+  assert.deepEqual(codes(r.delivered), ["host.agent_falco"]);
+  assert.match(r.delivered[0].summary, /Last state: no report\.$/);
+  await live(r, 30);
+  assert.deepEqual(codes(r.delivered), ["host.agent_falco", "host.agent_falco_restored"]);
+});
+
+test("a silent host is told once for the host, never once per agent", async t => {
+  const r = rig(t);
+  await live(r, 30);
+  await r.run(3 * HOUR);
+  assert.deepEqual([...new Set(codes(r.delivered))], ["host.silent"]);
+  const silences = r.delivered.length;
+  // Back again, the agents a little later than the heartbeat: still nothing about them.
+  await live(r, 10, {});
+  await live(r, 60);
+  assert.equal(r.delivered.length, silences);
+  await r.run(HOUR);
+  await live(r, 30, { auditd: "ok" });
+  assert.deepEqual([...new Set(codes(r.delivered))].sort(),
+    ["host.agent_crowdsec", "host.agent_falco", "host.agent_vector", "host.silent"]);
+});
+
+test("a report delivered late does not contradict a newer one, and a batch is judged in time order", async t => {
+  const r = rig(t);
+  await r.send(heartbeat(), health("auditd"));
+  await r.run(5 * MINUTE);
+  await r.send(heartbeat(), health("auditd"));
+  await r.send(health("auditd", "stopped", START + 2 * MINUTE));
+  await r.run(MINUTE);
+  assert.equal(r.calls.length, 0);
+  await r.send(heartbeat(), health("auditd", "ok"), health("auditd", "disabled", Date.now() - 1000));
+  await r.run(MINUTE);
+  assert.deepEqual(codes(r.delivered), ["host.agent_auditd", "host.agent_auditd_restored"]);
+});
+
+test("agent watch: off by default, disarmed when disabled, armed again by the next report", async t => {
+  const r = rig(t);
+  r.env.NOTIFY_ALERTS = undefined;
+  await r.send(heartbeat(), health("falco", "stopped"));
+  assert.deepEqual([r.state(), r.storage.alarm], [undefined, null]);
+  r.env.NOTIFY_ALERTS = "true";
+  await live(r, 6);
+  r.env.NOTIFY_ALERTS = "false";
+  await r.run(HOUR);
+  assert.deepEqual([r.calls.length, r.state().agents, r.storage.alarm], [0, {}, null]);
+  r.env.NOTIFY_ALERTS = "true";
+  await live(r, 1, { falco: "stopped" });
+  assert.deepEqual(codes(r.delivered), ["host.agent_falco"]);
+});
+
+test("a record stored by the previous version gains the agent watch and keeps its pending alerts", async t => {
+  const r = rig(t);
+  await r.storage.put("state", { silenceAt: null, seen: [], kinds: { tamper:
+    { pending: { count: 2, since: START }, sealed: null, attempts: 0, due: 0, unconfirmed: 0 } } });
+  await r.send(heartbeat(), health("vector", "rules_changed"));
+  await r.run(MINUTE);
+  assert.deepEqual(codes(r.delivered), ["host.tamper", "host.agent_vector"]);
+});

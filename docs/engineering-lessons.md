@@ -282,3 +282,11 @@ Commerce replay 48473749529 returned provider HTTP 400 at build-trigger after su
 **What happened:** the first broker tests refused every host. The `age-encryption` package generates a post-quantum identity by default, and the `age` shipped by Ubuntu 24.04 cannot read it.
 
 **Resolution and prevention:** the catalog accepts classic X25519 recipients only, `host-secrets.test.mjs` refuses a post-quantum one, and the `host-secrets-agent` CI job decrypts with the distribution's own `age`. General rule: for a format crossing two implementations, test with the consumer's real version, not only the producer's library.
+
+## 2027-01-01: a new kind of stored state must survive the previous version
+
+**Context:** the direct alerts keep their pending messages in one Durable Object record, and the previous class walks every entry of `kinds` with a fixed table of labels.
+
+**Root cause (near miss, found in design):** adding the agent alerts to `kinds` would have made a rolled-back Worker fail in its alarm on an unknown entry, and block every other alert.
+
+**Prevention:** agent alerts live in their own field, which an older class carries along without reading; `host-alerts.test.mjs` checks that no agent entry appears in `kinds`. General rule: before adding to stored state, read how the version a rollback restores walks it.

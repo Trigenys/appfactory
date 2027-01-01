@@ -576,3 +576,89 @@ assert_eq!(.auid, 1000)
 assert_eq!(.event_id, sha2("h-16", variant: "SHA-256"))
 assert_eq!(length(object!(.)), 9)
 '''
+
+[[tests]]
+name = "agent health keeps the closed agent and state only"
+[[tests.inputs]]
+insert_at = "agent_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "a-1"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "trigenys-agent-health.service"
+message = '''{"agent":"falco","state":"rules_changed","detail":"SYNTHETIC_PATH","count":9}'''
+[[tests.outputs]]
+extract_from = "agent_allowlist"
+[[tests.outputs.conditions]]
+type = "vrl"
+source = '''
+assert_eq!(.source_id, "synthetic-ci")
+assert_eq!(.event_type, "agent_health")
+assert_eq!(.agent, "falco")
+assert_eq!(.state, "rules_changed")
+assert_eq!(.event_id, sha2("a-1", variant: "SHA-256"))
+assert_eq!(length(object!(.)), 6)
+'''
+
+[[tests]]
+name = "unknown agents, states, lines and units never pass as agent health"
+no_outputs_from = ["agent_allowlist"]
+[[tests.inputs]]
+insert_at = "agent_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "a-2"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "trigenys-agent-health.service"
+message = '''{"agent":"sshd","state":"ok"}'''
+[[tests.inputs]]
+insert_at = "agent_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "a-3"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "trigenys-agent-health.service"
+message = '''{"agent":"falco","state":"SYNTHETIC_STATE"}'''
+[[tests.inputs]]
+insert_at = "agent_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "a-4"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "trigenys-agent-health.service"
+message = '''Traceback SYNTHETIC_ERROR'''
+[[tests.inputs]]
+insert_at = "agent_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "a-5"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "trigenys-agent-health.service"
+message = '''["falco","ok"]'''
+[[tests.inputs]]
+insert_at = "agent_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "a-6"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "crowdsec.service"
+message = '''{"agent":"falco","state":"ok"}'''
+
+[[tests]]
+name = "agent health lines never become host events"
+no_outputs_from = ["host_allowlist"]
+[[tests.inputs]]
+insert_at = "host_allowlist"
+type = "log"
+[tests.inputs.log_fields]
+__CURSOR = "a-7"
+timestamp = "2026-01-01T00:00:00Z"
+_TRANSPORT = "stdout"
+_SYSTEMD_UNIT = "trigenys-agent-health.service"
+message = '''{"agent":"auditd","state":"ok"}'''

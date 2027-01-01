@@ -52,10 +52,13 @@ const HOST = [
   { event_type: "crowdsec_alert", scenario: "crowdsecurity/ssh-bf", observed_ip: "203.0.113.5", count: 1 },
   { event_type: "falco_alert", rule: "Terminal shell in container", priority: "warning", count: 1 }
 ];
-// SOURCES=ssh is used with a sender that has no host channel. REQUIRE replaces the
-// synthetic expectation on a live journal: a list of "type:rule_key|action".
+const AGENT = [{ event_type: "agent_health", agent: "falco", state: "rules_changed" }];
+// SOURCES=ssh is used with a sender that has no host channel, AGENTS=no with one
+// that does not forward agent health. REQUIRE replaces the synthetic expectation on
+// a live journal: a list of "type:rule_key|action".
 const required = process.env.REQUIRE?.split(",");
-const expected = [...SSH, ...(process.env.SOURCES === "ssh" ? [] : HOST)].map(summary).sort();
+const expected = [...SSH, ...(process.env.SOURCES === "ssh" ? [] : HOST),
+  ...(process.env.AGENTS === "no" ? [] : AGENT)].map(summary).sort();
 
 const label = e => `${e.event_type}:${e.rule_key ?? e.action ?? ""}`;
 const missing = () => required.filter(name => !events.some(e => label(e) === name));

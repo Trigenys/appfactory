@@ -1,5 +1,5 @@
 // SEC-04 ingestion only. No public read/list/delete, no real account configuration.
-import {HostAlerts} from "./host-alerts.mjs";
+import {AGENTS, HostAlerts} from "./host-alerts.mjs";
 export {HostAlerts};
 const MAX_BYTES = 131072;
 const MAX_EVENTS = 100;
@@ -27,6 +27,8 @@ const TAMPER = new Set(["rule_removed", "audit_disabled", "auditd_stopped"]);
 const PRIORITIES = new Set(["emergency", "alert", "critical", "error", "warning", "notice", "informational", "debug"]);
 const SCENARIO = /^[A-Za-z0-9_.-]{1,64}(?:\/[A-Za-z0-9_.-]{1,64})?$/;
 const FALCO_RULE = /^[A-Za-z0-9][A-Za-z0-9 _.,:()\/-]{0,127}$/;
+// Agent health reports (agent-health/): judged by host-alerts.mjs, never grouped or counted.
+const AGENT_STATES = new Set(["ok", "stopped", "disabled", "rules_changed", "events_lost", "no_activity", "unknown"]);
 const count = value => Number.isSafeInteger(value) && value >= 1 && value <= 1000000;
 const account = value => Number.isSafeInteger(value) && value >= -1 && value < 4294967295; // -1: unset
 const result = value => value === "success" || value === "failed";
@@ -64,7 +66,8 @@ const SHAPES = new Map([
   ["auditd_change", { rule_key: value => RULE_KEYS.has(value), result, uid: account, auid: account, count }],
   ["auditd_tamper", { action: value => TAMPER.has(value), result, auid: account, count }],
   ["crowdsec_alert", { scenario: text(SCENARIO), observed_ip: validIp, count }],
-  ["falco_alert", { rule: text(FALCO_RULE), priority: value => PRIORITIES.has(value), count }]
+  ["falco_alert", { rule: text(FALCO_RULE), priority: value => PRIORITIES.has(value), count }],
+  ["agent_health", { agent: value => AGENTS.includes(value), state: value => AGENT_STATES.has(value) }]
 ]);
 
 function event(value, source) {
@@ -124,6 +127,8 @@ function canonicalBatch(body, source) {
     body: encoder.encode(events.map(e => JSON.stringify(e)).join("\n") + "\n"),
     observed: events.some(e => OBSERVED.has(e.event_type)),
     heartbeat: events.some(e => e.event_type === "heartbeat"),
+    agents: events.filter(e => e.event_type === "agent_health")
+      .map(e => [e.agent, e.state, Date.parse(e.source_timestamp)]),
     alerts
   };
 }
@@ -207,9 +212,9 @@ export default {
     if (!await retained(env.EVIDENCE, key, body, checksum)) return reply(503);
     // Optional: without the binding, this Worker only retains evidence.
     if (env.OBJECT_QUEUE && observed) context.waitUntil(announce(env.OBJECT_QUEUE, env.SECOPS_BUCKET_NAME, key));
-    const { heartbeat, alerts } = batch;
-    if (env.NOTIFY_ALERTS === "true" && (heartbeat || Object.keys(alerts).length)) {
-      await record(env.HOST_ALERTS, env.SECOPS_SOURCE_ID, { batch: hex(checksum), heartbeat, alerts });
+    const { heartbeat, alerts, agents } = batch;
+    if (env.NOTIFY_ALERTS === "true" && (heartbeat || agents.length || Object.keys(alerts).length)) {
+      await record(env.HOST_ALERTS, env.SECOPS_SOURCE_ID, { batch: hex(checksum), heartbeat, alerts, agents });
     }
     return reply(204);
   }
