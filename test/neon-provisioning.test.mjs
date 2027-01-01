@@ -259,8 +259,8 @@ test("Editorial OS staging is a sealed AppFactory control-plane Neon target", ()
 
 test("Trigenys Studio production is a sealed control-plane Neon target created on first run", () => {
   assert.deepEqual(approvedNeonTarget({}, "Trigenys/trigenys-studio"), {
-    projectId: "little-frog-93793324",
-    branchId: "br-twilight-star-b2orr8hw",
+    projectId: "plain-queen-04303514",
+    branchId: "br-noisy-forest-bhb1okfi",
     databaseName: "trigenys_studio",
     roleName: "trigenys_studio_owner",
     workerName: "appfactory-api",
@@ -430,8 +430,8 @@ test("Studio staging reconciles only prequalified existing resources, never prod
   for(const bad of [{repository},{repository,environment:"production"}])
     await assert.rejects(provisionApprovedNeon(config,caller,bad,deps),e=>e.code==="NEON_STAGING_CALLER_FORBIDDEN");
   await assert.rejects(provisionApprovedNeon(config,{repository},body,deps));
-  await assert.rejects(provisionApprovedNeon({...config,STUDIO_STAGING_NEON_BRANCH_ID:"br-twilight-star-b2orr8hw"},caller,body,deps),e=>e.code==="NEON_STAGING_NOT_QUALIFIED");
-  for(const projectId of [undefined,"little-frog-93793324"])await assert.rejects(provisionApprovedNeon({...config,STUDIO_STAGING_NEON_PROJECT_ID:projectId},caller,body,deps),e=>e.code==="NEON_STAGING_NOT_QUALIFIED");
+  for(const branchId of ["br-twilight-star-b2orr8hw","br-noisy-forest-bhb1okfi"])await assert.rejects(provisionApprovedNeon({...config,STUDIO_STAGING_NEON_BRANCH_ID:branchId},caller,body,deps),e=>e.code==="NEON_STAGING_NOT_QUALIFIED");
+  for(const projectId of [undefined,"little-frog-93793324","plain-queen-04303514"])await assert.rejects(provisionApprovedNeon({...config,STUDIO_STAGING_NEON_PROJECT_ID:projectId},caller,body,deps),e=>e.code==="NEON_STAGING_NOT_QUALIFIED");
   assert.equal(calls.length,0);
   const result=await provisionApprovedNeon(config,caller,body,deps);
   assert.equal(result.database,"trigenys_studio_staging");

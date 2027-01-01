@@ -46,9 +46,10 @@ const EDITORIAL_OS_STAGING_TARGET: NeonTarget = {
 
 // Trigenys Studio production database: created on first reconciliation, then
 // leased to its migration workflow and exposed through a Hyperdrive profile.
+// It has its own Neon project: compute quota and idle suspend are per project.
 const STUDIO_PRODUCTION_TARGET: NeonTarget = {
-  projectId: "little-frog-93793324",
-  branchId: "br-twilight-star-b2orr8hw",
+  projectId: "plain-queen-04303514",
+  branchId: "br-noisy-forest-bhb1okfi",
   databaseName: "trigenys_studio",
   roleName: "trigenys_studio_owner",
   workerName: "appfactory-api",
@@ -208,8 +209,8 @@ function studioStagingTarget(env: Env): NeonTarget {
   const projectId = env.STUDIO_STAGING_NEON_PROJECT_ID?.trim();
   const branchId = env.STUDIO_STAGING_NEON_BRANCH_ID?.trim();
   const host = env.STUDIO_STAGING_NEON_HOST?.trim();
-  if (!projectId || !PROJECT_IDENTIFIER.test(projectId) || projectId === STUDIO_PRODUCTION_TARGET.projectId ||
-      !branchId || !/^br-[a-z0-9-]+$/.test(branchId) || branchId === STUDIO_PRODUCTION_TARGET.branchId ||
+  if (!projectId || !PROJECT_IDENTIFIER.test(projectId) || projectId === STUDIO_PRODUCTION_TARGET.projectId || projectId === SEO_TARGET.projectId ||
+      !branchId || !/^br-[a-z0-9-]+$/.test(branchId) || branchId === STUDIO_PRODUCTION_TARGET.branchId || branchId === SEO_TARGET.branchId ||
       !host || !/^ep-[a-z0-9-]+(?:\.[a-z0-9-]+)+\.neon\.tech$/.test(host)) {
     throw new NeonProvisioningError(503, "NEON_STAGING_NOT_QUALIFIED", "An independently qualified staging project, branch and endpoint are required.");
   }

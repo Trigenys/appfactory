@@ -86,7 +86,9 @@ sa connexion via le bail OIDC déjà implémenté.
 
 `Trigenys/trigenys-studio` est une cible scellée dans le code, sur le modèle
 d'Editorial OS :
-- Neon project `little-frog-93793324`, branche `br-twilight-star-b2orr8hw` ;
+- Neon project dédié `plain-queen-04303514`, branche `br-noisy-forest-bhb1okfi` : le quota de calcul
+  gratuit et la mise en veille s'appliquent par projet, Studio ne partage donc
+  plus ceux des autres produits ;
 - rôle `trigenys_studio_owner` et base `trigenys_studio`, **créés au premier
   run** (`createMissing=true`, création idempotente avec retry 409/423) ;
 - Worker Cloudflare `appfactory-api`, secret
@@ -97,6 +99,25 @@ d'Editorial OS :
 Le secret vit dans `appfactory-api` (et non dans `trigenys-studio-api`) pour
 que le bail et le profil Hyperdrive le lisent : aucun déploiement du Worker
 Studio n'est nécessaire avant le provisionnement.
+
+### Changer de projet Neon
+
+Le provisionnement ne remplace jamais un secret existant. Changer la cible dans
+le code ne déplace donc pas la production ; la bascule se fait dans cet ordre :
+
+1. copier la base dans le nouveau projet et comparer contenu et schéma ;
+2. remplacer `HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_PRODUCTION` dans
+   `appfactory-api`, sans afficher la valeur ;
+3. relancer `appfactory-infrastructure.yml` sur `main` : la configuration
+   Hyperdrive est mise à jour en gardant son identifiant ;
+4. vérifier `/health/ready`, puis qu'aucune écriture n'est arrivée dans
+   l'ancienne base après la copie.
+
+Retour arrière : remettre l'ancienne adresse et relancer le même workflow, après
+avoir repris les écritures reçues entre-temps par la nouvelle base.
+
+L'ancienne base `trigenys_studio` du projet partagé `little-frog-93793324` est gardée
+pour ce retour arrière. Le staging refuse les deux projets de production.
 
 ## Ajouter un futur projet
 

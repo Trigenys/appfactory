@@ -96,7 +96,9 @@ test("Studio staging Hyperdrive requires its dedicated exact origin and never th
     {...valid,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME:"postgresql://trigenys_studio_staging_owner:fixture@"+host+"/trigenys_studio_staging"},
     {...valid,STUDIO_STAGING_NEON_PROJECT_ID:undefined},
     {...valid,STUDIO_STAGING_NEON_PROJECT_ID:"little-frog-93793324"},
+    {...valid,STUDIO_STAGING_NEON_PROJECT_ID:"plain-queen-04303514"},
     {...valid,STUDIO_STAGING_NEON_BRANCH_ID:"br-twilight-star-b2orr8hw"},
+    {...valid,STUDIO_STAGING_NEON_BRANCH_ID:"br-noisy-forest-bhb1okfi"},
     {...valid,STUDIO_STAGING_NEON_HOST:"ep-other.neon.tech"},
     {...valid,HYPERDRIVE_DATABASE_URL__TRIGENYS_STUDIO_STAGING_RUNTIME:"postgresql://trigenys_studio_owner:fixture@"+host+"/trigenys_studio"}
   ])assert.throws(()=>managedDatabaseUrl(env,profile),e=>e.code==="HYPERDRIVE_STAGING_PROFILE_NOT_QUALIFIED"&&!e.message.includes("fixture"));
