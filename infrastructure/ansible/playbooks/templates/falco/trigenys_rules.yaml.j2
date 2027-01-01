@@ -113,11 +113,15 @@
 
 # --- Reverse shell. Upstream only covers containers. Only stdin is matched:
 # "echo > /dev/tcp/..." health checks redirect stdout, a shell needs stdin.
+# sshd hands every accepted connection to its child as stdin: without the exception,
+# each login attempt from the Internet would raise this alert. Only the system sshd,
+# started by sshd, on a connection it accepted, is ignored.
 - rule: TG Standard input redirected to a network connection
   desc: A socket to a non-loopback address became the standard input of a process.
   condition: >
     evt.type in (dup, dup2, dup3) and evt.rawres=0 and fd.type in (ipv4, ipv6)
     and not fd.sip in ("127.0.0.1", "::1")
+    and not (proc.exepath="/usr/sbin/sshd" and proc.pname=sshd and fd.is_server=true)
   output: >-
     evt=%evt.type uid=%user.uid user=%user.name proc=%proc.name exe=%proc.exepath
     parent=%proc.pname remote_ip=%fd.sip remote_port=%fd.sport container=%container.id

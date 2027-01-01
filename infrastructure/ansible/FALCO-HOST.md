@@ -42,7 +42,7 @@ Upgrading means changing the four pins together and running the lab again.
 | Stratum protocol on command line | Critical | none |
 | Outbound connection to a usual mining pool port | Warning | loopback and private ranges |
 | Execution from a temporary directory | Warning | `go` build cache run by `go`; root `debconf` scripts |
-| Standard input redirected to a network connection | Critical | loopback; stdout-only redirections |
+| Standard input redirected to a network connection | Critical | loopback; stdout-only redirections; connections accepted by the system `sshd` (every login attempt) |
 | CI account wrote / moved a persistence file | Critical | none |
 | CI account scheduled or enabled a task | Critical | `crontab -l` |
 | CI account wrote outside its work and temporary directories | Warning | CI home, `/tmp`, `/var/tmp`, `/dev`, `/proc`, own runtime directory, `falco_ci_extra_write_dirs` |
