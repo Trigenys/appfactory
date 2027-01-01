@@ -15,6 +15,8 @@ on:
       - 'infrastructure/ansible/playbooks/manage-falco.yml'
       - 'infrastructure/ansible/playbooks/templates/falco/**'
       - 'infrastructure/ansible/playbooks/files/falco-preflight.sh'
+      - 'infrastructure/ansible/playbooks/manage-runner-isolation.yml'
+      - 'infrastructure/ansible/playbooks/tasks/runner-isolation-*.yml'
       - '.github/workflows/secops-lab.yml'
   workflow_dispatch:
 permissions:
@@ -116,6 +118,16 @@ jobs:
           persist-credentials: false
       - name: Exercise the operator playbook, rules and rollback on a disposable VM
         run: bash infrastructure/ansible/lab/falco-host/run-falco-host.sh
+  runner-isolation:
+    name: Lab / runner isolation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Move two stand-in runners to their own accounts and back on a disposable VM
+        run: bash infrastructure/ansible/lab/runner-isolation/run.sh
   r2-preflight:
     name: Lab / R2 offline lock qualification
     runs-on: ubuntu-24.04

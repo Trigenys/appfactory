@@ -93,6 +93,7 @@ All eight SEC workstreams now have reference deliverables, not operational quali
 - [Unified rollout and completion checklist](SECOPS-ROLLOUT.md)
 - [SEC-02C2 CrowdSec staged native application](SEC02-C2-DEPLOY.md)
 - [SEC-02D Auditd staged application](SEC02D-AUDITD-APPLY.md)
+- [One account per self-hosted CI runner](RUNNER-ISOLATION.md)
 - [Independent Vector collector candidate](evidence/vector/README.md)
 
 These files are candidates for an authorized local operator, not proof of deployment. Never commit private inventory, approvals, reports or logs.

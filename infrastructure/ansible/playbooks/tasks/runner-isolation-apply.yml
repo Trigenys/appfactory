@@ -1,0 +1,190 @@
+---
+# One runner, included by manage-runner-isolation.yml with the variable `runner`.
+- name: Describe the hardening drop-in
+  ansible.builtin.set_fact:
+    isolation_dropin: "/etc/systemd/system/{{ runner.unit }}.d/50-isolation.conf"
+    isolation_content: |
+      # Managed by playbooks/manage-runner-isolation.yml
+      [Service]
+      User={{ runner.user }}
+      Group={{ runner.user }}
+      SupplementaryGroups=
+      # The account has no login shell; jobs and their tools keep a usable one.
+      Environment=SHELL=/bin/bash
+      KillMode=mixed
+      NoNewPrivileges=yes
+      CapabilityBoundingSet=
+      PrivateTmp=yes
+      PrivateDevices=yes
+      ProtectSystem=strict
+      ProtectHome=tmpfs
+      BindPaths=/home/{{ runner.user }}
+      ReadWritePaths={{ runner.dir }}
+      {% for other in isolation_runners if other.unit != runner.unit %}
+      InaccessiblePaths=-{{ other.dir }}
+      {% endfor %}
+      ProtectProc=invisible
+      ProtectKernelTunables=yes
+      ProtectKernelModules=yes
+      ProtectKernelLogs=yes
+      ProtectControlGroups=yes
+      RestrictSUIDSGID=yes
+
+- name: Inspect the installation directory
+  ansible.builtin.stat:
+    path: "{{ runner.dir }}"
+  register: isolation_dir
+- name: Look for a file the runner account does not own
+  ansible.builtin.command:
+    argv: [find, "{{ runner.dir }}", '!', -user, "{{ runner.user }}", -print, -quit]
+  when: runner.user in getent_passwd
+  register: isolation_foreign
+  changed_when: false
+  check_mode: false
+- name: Inspect the drop-in
+  ansible.builtin.stat:
+    path: "{{ isolation_dropin }}"
+  register: isolation_dropin_stat
+- name: Read the drop-in
+  ansible.builtin.slurp:
+    src: "{{ isolation_dropin }}"
+  when: isolation_dropin_stat.stat.exists
+  register: isolation_dropin_now
+- name: Read the service state
+  ansible.builtin.command:
+    argv: [systemctl, is-active, "{{ runner.unit }}"]
+  register: isolation_active
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Compare with the desired state
+  ansible.builtin.set_fact:
+    isolation_change: >-
+      {{ runner.user not in getent_passwd
+         or isolation_foreign.stdout | default('') != ''
+         or isolation_dir.stat.mode != '0750'
+         or not isolation_dropin_stat.stat.exists
+         or isolation_dropin_now.content | default('') | b64decode != isolation_content
+         or isolation_active.stdout != 'active' }}
+- name: Announce the plan of this runner
+  ansible.builtin.debug:
+    msg: >-
+      {{ runner.unit }}: {{ 'converged' if not isolation_change | bool else
+         'run ' ~ runner.dir ~ ' as ' ~ runner.user ~ ' instead of ' ~ runner.legacy ~ ' (restarts this runner)' }}
+  changed_when: isolation_change | bool
+
+- name: Check that the runner can be moved
+  when: isolation_change | bool
+  block:
+    - name: Look for a running job
+      ansible.builtin.command:
+        argv: [pgrep, -f, "^{{ runner.dir }}/bin[^/ ]*/Runner[.]Worker"]
+      register: isolation_job
+      failed_when: isolation_job.rc not in [0, 1]
+      changed_when: false
+      check_mode: false
+    - name: Look for a dependency on the home of the original account
+      ansible.builtin.command:
+        argv: [grep, -qsF, "/home/{{ runner.legacy }}", "{{ runner.dir }}/.env", "{{ runner.dir }}/.path"]
+      register: isolation_homeref
+      failed_when: false
+      changed_when: false
+      check_mode: false
+    - name: Refuse a busy runner or a runner tied to the original home
+      ansible.builtin.assert:
+        that:
+          - isolation_job.rc == 1
+          - isolation_homeref.rc != 0
+        fail_msg: >-
+          {{ runner.unit }}: a job is running, or .env/.path still point into
+          /home/{{ runner.legacy }} (move that tool out of the home first).
+
+- name: Move the runner to its own account
+  when: isolation_change | bool and not ansible_check_mode
+  block:
+    - name: Create the account without login, sudo or extra group
+      ansible.builtin.user:
+        name: "{{ runner.user }}"
+        home: "/home/{{ runner.user }}"
+        shell: /usr/sbin/nologin
+        create_home: true
+    # A regular account with ~/.ssh present so that auditd account watches cover it.
+    - name: Close the home directory
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ runner.user }}"
+        group: "{{ runner.user }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: "/home/{{ runner.user }}", mode: '0750'}
+        - {path: "/home/{{ runner.user }}/.ssh", mode: '0700'}
+    - name: Note the resource ceilings
+      ansible.builtin.command:
+        argv: [systemctl, show, "{{ runner.unit }}", -p, MemoryMax, -p, CPUQuotaPerSecUSec]
+      register: isolation_limits_before
+      changed_when: false
+    - name: Write the drop-in directory
+      ansible.builtin.file:
+        path: "{{ isolation_dropin | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Write the drop-in
+      ansible.builtin.copy:
+        dest: "{{ isolation_dropin }}"
+        content: "{{ isolation_content }}"
+        owner: root
+        group: root
+        mode: '0644'
+    # Reload before stopping: KillMode=mixed then leaves no process of the old account.
+    - name: Stop the runner
+      ansible.builtin.systemd_service:
+        name: "{{ runner.unit }}"
+        state: stopped
+        daemon_reload: true
+    - name: Give the installation to the account without following links
+      ansible.builtin.command:
+        argv: [chown, -R, -h, "{{ runner.user }}:{{ runner.user }}", "{{ runner.dir }}"]
+      changed_when: true
+    - name: Close the installation to other accounts
+      ansible.builtin.file:
+        path: "{{ runner.dir }}"
+        mode: '0750'
+    - name: Start the runner
+      ansible.builtin.systemd_service:
+        name: "{{ runner.unit }}"
+        state: started
+    - name: Let the listener settle
+      ansible.builtin.pause:
+        seconds: "{{ runner_isolation_settle_seconds }}"
+    - name: Read the started service
+      ansible.builtin.command:
+        argv: [systemctl, show, "{{ runner.unit }}", -p, ActiveState, -p, NRestarts, -p, MainPID]
+      register: isolation_state
+      changed_when: false
+    - name: Read the resource ceilings again
+      ansible.builtin.command:
+        argv: [systemctl, show, "{{ runner.unit }}", -p, MemoryMax, -p, CPUQuotaPerSecUSec]
+      register: isolation_limits_after
+      changed_when: false
+    - name: Require a running service with unchanged ceilings
+      ansible.builtin.assert:
+        that:
+          - "'ActiveState=active' in isolation_state.stdout_lines"
+          - "'NRestarts=0' in isolation_state.stdout_lines"
+          - isolation_limits_after.stdout == isolation_limits_before.stdout
+    - name: Read the account of the main process
+      ansible.builtin.command:
+        argv: [ps, -o, 'user:32=', -p, "{{ isolation_state.stdout | regex_findall('MainPID=([0-9]+)') | first }}"]
+      register: isolation_owner
+      changed_when: false
+      failed_when: isolation_owner.stdout | trim != runner.user
+  rescue:
+    - name: Restore the original account of this runner
+      ansible.builtin.include_tasks: runner-isolation-rollback.yml
+    - name: Report the restored runner
+      ansible.builtin.fail:
+        msg: "{{ runner.unit }}: isolation failed, original account restored. Read its journal before retrying."

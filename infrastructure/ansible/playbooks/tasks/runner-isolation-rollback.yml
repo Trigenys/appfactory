@@ -1,0 +1,68 @@
+---
+# One runner, included by manage-runner-isolation.yml (or by a failed apply) with
+# the variable `runner`. The new account and its home are kept, unused.
+- name: Read the accounts again
+  ansible.builtin.getent:
+    database: passwd
+- name: Look for a file owned by the runner account
+  ansible.builtin.command:
+    argv: [find, "{{ runner.dir }}", -user, "{{ runner.user }}", -print, -quit]
+  when: runner.user in getent_passwd
+  register: isolation_owned
+  changed_when: false
+  check_mode: false
+- name: Inspect the drop-in to remove
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ runner.unit }}.d/50-isolation.conf"
+  register: isolation_present
+- name: Compare with the original state
+  ansible.builtin.set_fact:
+    isolation_restore: "{{ isolation_present.stat.exists or isolation_owned.stdout | default('') != '' }}"
+- name: Announce the restoration of this runner
+  ansible.builtin.debug:
+    msg: >-
+      {{ runner.unit }}: {{ 'already on its original unit' if not isolation_restore | bool
+         else 'run ' ~ runner.dir ~ ' as ' ~ runner.legacy ~ ' again (restarts this runner)' }}
+  changed_when: isolation_restore | bool
+
+- name: Look for a running job before restoring
+  ansible.builtin.command:
+    argv: [pgrep, -f, "^{{ runner.dir }}/bin[^/ ]*/Runner[.]Worker"]
+  when: isolation_restore | bool
+  register: isolation_restore_job
+  failed_when: isolation_restore_job.rc not in [0, 1] or (isolation_restore_job.rc == 0 and not ansible_check_mode)
+  changed_when: false
+  check_mode: false
+
+- name: Put the runner back on its original unit
+  when: isolation_restore | bool and not ansible_check_mode
+  block:
+    - name: Stop the isolated runner
+      ansible.builtin.systemd_service:
+        name: "{{ runner.unit }}"
+        state: stopped
+        daemon_reload: true
+    - name: Remove the drop-in
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ runner.unit }}.d/50-isolation.conf"
+        state: absent
+    - name: Give the installation back without following links
+      ansible.builtin.command:
+        argv: [chown, -R, -h, "{{ runner.legacy }}:{{ runner.legacy }}", "{{ runner.dir }}"]
+      changed_when: true
+    - name: Restore the usual directory mode
+      ansible.builtin.file:
+        path: "{{ runner.dir }}"
+        mode: '0755'
+    - name: Start the original unit
+      ansible.builtin.systemd_service:
+        name: "{{ runner.unit }}"
+        state: started
+        daemon_reload: true
+    - name: Let the original listener settle
+      ansible.builtin.pause:
+        seconds: "{{ runner_isolation_settle_seconds }}"
+    - name: Require the original service to run
+      ansible.builtin.command:
+        argv: [systemctl, is-active, "{{ runner.unit }}"]
+      changed_when: false

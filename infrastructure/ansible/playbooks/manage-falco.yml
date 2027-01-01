@@ -93,10 +93,9 @@
     - name: Install the pinned package and frozen configuration
       when: falco_action == 'install'
       block:
-        - name: Read the CI account
+        - name: Read the local accounts
           ansible.builtin.getent:
             database: passwd
-            key: "{{ falco_ci_user }}"
         - name: Require declared runner installations with plain paths
           ansible.builtin.assert:
             that:
@@ -107,7 +106,7 @@
           ansible.builtin.set_fact:
             falco_runners: >-
               {{ (falco_runners | default([])) + [{'dir': item.dir, 'unit': item.unit | default(''),
-                  'work': item.work | default(item.dir ~ '/_work')}] }}
+                  'work': item.work | default(item.dir ~ '/_work'), 'user': item.user | default(falco_ci_user)}] }}
           loop: "{{ falco_ci_runners }}"
         - name: Refuse paths that would change the meaning of a rule
           ansible.builtin.assert:
@@ -116,32 +115,41 @@
               - item.work is match('^(/[A-Za-z0-9._-]+)+$')
               - item.unit == '' or item.unit is match('^[A-Za-z0-9@._-]+[.]service$')
               - not (item.dir ~ '/').startswith(item.work ~ '/')
+              - item.user in getent_passwd
           loop: "{{ falco_runners }}"
         - name: Inspect the runner installations
           ansible.builtin.stat:
             path: "{{ item.dir }}"
           loop: "{{ falco_runners }}"
           register: falco_runner_dirs
-        - name: Require runner installations owned by the CI account
+        - name: Require runner installations owned by their account
           ansible.builtin.assert:
             that:
               - item.stat.exists and item.stat.isdir
-              - item.stat.pw_name | default('') == falco_ci_user
+              - item.stat.pw_name | default('') == item.item.user
             quiet: true
           loop: "{{ falco_runner_dirs.results }}"
+        # falco_ci_user is always watched; a runner may declare its own account.
+        - name: List the CI accounts
+          ansible.builtin.set_fact:
+            falco_ci_accounts: "{{ ([falco_ci_user] + (falco_runners | map(attribute='user') | list)) | unique }}"
         - name: Derive the CI account identifiers
           ansible.builtin.set_fact:
-            falco_ci_uid: "{{ getent_passwd[falco_ci_user][1] }}"
+            falco_ci_uids: "{{ falco_ci_accounts | map('extract', getent_passwd) | map(attribute=1) | list }}"
             falco_ci_write_dirs: >-
-              {{ [getent_passwd[falco_ci_user][4], '/tmp', '/var/tmp', '/dev', '/proc',
-                  '/run/user/' ~ getent_passwd[falco_ci_user][1]] + falco_ci_extra_write_dirs
-                 + falco_runners | map(attribute='work') | list
-                 + falco_runners | map(attribute='dir') | map('regex_replace', '$', '/_diag') | list }}
+              {{ (falco_ci_accounts | map('extract', getent_passwd) | map(attribute=4) | list)
+                 + ['/tmp', '/var/tmp', '/dev', '/proc']
+                 + (falco_ci_accounts | map('extract', getent_passwd) | map(attribute=1)
+                    | map('regex_replace', '^', '/run/user/') | list)
+                 + falco_ci_extra_write_dirs
+                 + (falco_runners | map(attribute='work') | list)
+                 + (falco_runners | map(attribute='dir') | map('regex_replace', '$', '/_diag') | list) }}
         - name: Refuse a root or system-wide CI home
           ansible.builtin.assert:
             that:
-              - falco_ci_uid | int > 0
-              - getent_passwd[falco_ci_user][4] not in ['/', '/root', '/home', '/usr', '/var', '/etc']
+              - getent_passwd[item][1] | int > 0
+              - getent_passwd[item][4] not in ['/', '/root', '/home', '/usr', '/var', '/etc']
+          loop: "{{ falco_ci_accounts }}"
 
         - name: Announce the package transaction in simulation
           ansible.builtin.debug:
